@@ -7,26 +7,32 @@ What it does, in order:
 
 1. translate the studio's validated params JSON into a geohazard CLI argument
    list (pure function, unit-tested):
-   - the curated config fields are nested back into PipelineConfig sections
-     and written to ``<run_dir>/config_overrides.json``, passed via --config;
+   - the form's fields are nested back into PipelineConfig sections and
+     written to ``<run_dir>/config_overrides.json``, passed via --config;
    - ``--runs-dir`` is THE STUDIO RUN FOLDER (decided 2026-08-27), so
      geohazard's native ``<stamp>/`` folder - its own manifest.json, stage
      subfolders, _DONE.json checkpoints - is created nested inside it;
-   - for ``redo_stage`` the picked report artifact leads to the previous
-     native folder (--resume) and the original cloud path is re-read from
-     that run's manifest ``input_file`` entry;
+   - for ``redo_stage`` the picked run_card artifact (``resolved_run.json``)
+     leads to the previous native folder (--resume) and the original cloud
+     path is re-read from that run's manifest ``input_file`` entry;
 2. invoke the pipeline **in-process** (``geohazard_pipeline.main.main``) with
    the sibling repo on sys.path - no pip install, zero changes inside
    ../geohazard-pipeline. The pipeline asks its questions in the console
    window the studio launches this adapter in (mapping, spacing, radius,
    normals, joint-set review, set roles, friction);
-3. on success, find the native run folder and write ``<run_dir>/outputs.json``
-   = ``{output_key: [files relative to run_dir]}`` by scanning the stage
-   subfolders - registration is read-only bookkeeping, files are not moved.
+3. record the pipeline's git commit in ``<run_dir>/engine_version.json``
+   (never fatal), then find the native run folder and write
+   ``<run_dir>/outputs.json`` = ``{output_key: [files relative to run_dir]}``
+   by scanning the stage subfolders - registration is read-only bookkeeping,
+   files are not moved.
 
 G1 (2026-11-08, ../geohazard-pipeline at dd806ff; docs/specs/engine-geohazard-v2.md
 section 2.1): the config keys the pipeline renamed, retired or now requires -
-see ``_CONFIG_MAP`` and ``RETIRED_CONFIG_KEYS``. The console path is unchanged.
+see ``RETIRED_CONFIG_KEYS``. G2 (2026-11-08, spec sections 2.3, 2.4, 2.8): the
+complete audited form - every scalar in ``_CONFIG_MAP``, the tick-box lists
+(methods, criteria, wedge categories, grid modes), the record lists (exclusions
+and the two family lists), the hidden-field gates (``_GATES``) and the full
+artifact registration. The console path is unchanged.
 
 Stdlib only.
 """
@@ -38,6 +44,7 @@ import datetime
 import json
 import math
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,6 +54,7 @@ GEOHAZARD_REPO = Path(__file__).resolve().parents[3] / "geohazard-pipeline"
 OUTPUTS_NAME = "outputs.json"
 CONFIG_NAME = "config_overrides.json"
 ERROR_NAME = "adapter_error.txt"
+VERSION_NAME = "engine_version.json"
 
 STAGES = (
     "01_ingest",
@@ -64,7 +72,7 @@ class AdapterError(ValueError):
     """Bad parameter combination - reported before the pipeline is invoked."""
 
 
-def _write_error_file(run_dir: "str | Path", error: Exception) -> None:
+def _write_error_file(run_dir: "str | Path", error: "Exception | str") -> None:
     """Persist an early failure so it stays readable after a console closes.
 
     Best-effort: writing must never mask the original error.
@@ -79,36 +87,174 @@ def _write_error_file(run_dir: "str | Path", error: Exception) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# config.py constants at dd806ff (transcribed; the sibling-dependent test
+# compares every tuple with the pipeline's own)
+# --------------------------------------------------------------------------- #
+
+JOINT_SET_METHODS = ("watson", "spherical_kmeans", "gmm")
+JOINT_SET_CRITERIA = (
+    "silhouette_axial",
+    "elbow_kneedle",
+    "calinski_harabasz_axial",
+    "bootstrap_stability",
+)
+WEDGE_EDGE_CATEGORIES = (
+    "joint-joint",
+    "joint-face",
+    "face-face",
+    "joint-unresolved",
+    "face-unresolved",
+    "unresolved-unresolved",
+)
+GRID_MODES = ("face", "plan")
+#: the entry form of exclusions and family declarations (config.py FAMILY_ENTRY_KEYS)
+RECORD_KEYS = ("id", "dip", "dip_direction", "tolerance_deg")
+
+#: tick boxes -> list entries, in the pipeline's own order (its consumers
+#: iterate in that order whatever the list says)
+METHOD_FIELDS = {
+    "joint_sets_method_watson": "watson",
+    "joint_sets_method_spherical_kmeans": "spherical_kmeans",
+    "joint_sets_method_gmm": "gmm",
+}
+CRITERION_FIELDS = {
+    "joint_sets_crit_silhouette": "silhouette_axial",
+    "joint_sets_crit_elbow": "elbow_kneedle",
+    "joint_sets_crit_ch": "calinski_harabasz_axial",
+    "joint_sets_crit_bootstrap": "bootstrap_stability",
+}
+CATEGORY_FIELDS = {
+    "stereonet_cat_jj": "joint-joint",
+    "stereonet_cat_jf": "joint-face",
+    "stereonet_cat_ff": "face-face",
+    "stereonet_cat_ju": "joint-unresolved",
+    "stereonet_cat_fu": "face-unresolved",
+    "stereonet_cat_uu": "unresolved-unresolved",
+}
+GRID_MODE_FIELDS = {
+    "hazard_grid_mode_face": "face",
+    "hazard_grid_mode_plan": "plan",
+}
+
+
+# --------------------------------------------------------------------------- #
 # Config overrides
 # --------------------------------------------------------------------------- #
 
 #: params key -> (config section, field). Values pass through unchanged unless
-#: a parser is named in _CONFIG_PARSERS. Renamed at dd806ff (gap analysis
-#: section 1.1): stereonet.display_friction_deg -> kinematics.friction_deg,
-#: stereonet.min_chain_length_m -> edges.min_chain_length_m,
-#: facets.joint_set_max_k -> joint_sets.k_max, facets.joint_set_fixed_k ->
-#: joint_sets.fixed_k (+ k_mode, handled in build_config_overrides).
+#: a parser is named in _CONFIG_PARSERS (a parser returning None omits the
+#: key: "empty = engine default"). A key named in _GATES is written only while
+#: its controller makes it live.
 _CONFIG_MAP = {
+    # ingest
+    "ingest_allow_prefix_matching": ("ingest", "allow_prefix_matching"),
+    "ingest_allow_legacy_resume": ("ingest", "allow_legacy_resume"),
+    "ingest_allow_unverified_fingerprint": ("ingest", "allow_unverified_fingerprint"),
+    "ingest_allow_damaged_source_provenance": ("ingest", "allow_damaged_source_provenance"),
+    # orientation (reference is built separately)
+    "orientation_rotation_angle_deg": ("orientation", "rotation"),
+    "orientation_min_reference_margin": ("orientation", "min_reference_margin"),
+    "orientation_allow_unverified_outward": ("orientation", "allow_unverified_outward"),
+    # facets
     "facets_normal_radius_mult": ("facets", "normal_radius_mult"),
+    "facets_use_input_normals": ("facets", "use_input_normals"),
+    "facets_input_normal_orientation": ("facets", "input_normal_orientation"),
+    "facets_invalid_input_normal_policy": ("facets", "invalid_input_normal_policy"),
+    "facets_allow_input_sign_conflict": ("facets", "allow_input_sign_conflict"),
+    "facets_multiscale_radii_mult": ("facets", "multiscale_radii_mult"),
     "facets_rg_angle_deg": ("facets", "rg_angle_deg"),
     "facets_rg_knn": ("facets", "rg_knn"),
     "facets_rg_min_facet_points": ("facets", "rg_min_facet_points"),
-    "joint_sets_k_max": ("joint_sets", "k_max"),
-    "facets_use_input_normals": ("facets", "use_input_normals"),
+    "facets_max_neighbors": ("facets", "max_neighbors"),
+    "facets_residual_mad_mult": ("facets", "residual_mad_mult"),
+    "facets_joint_set_min_facets": ("facets", "joint_set_min_facets"),
+    "facets_sliver_planarity_rel": ("facets", "sliver_planarity_rel"),
     "facets_flip_normals": ("facets", "flip_normals"),
+    "facets_max_undefined_pca_normal_fraction": ("facets", "max_undefined_pca_normal_fraction"),
+    "facets_allow_legacy_normal_validity": ("facets", "allow_legacy_normal_validity"),
+    # joint_sets (methods, criteria, adopt are built separately)
+    "joint_sets_em_min_starts": ("joint_sets", "em_min_starts"),
+    "joint_sets_em_max_starts": ("joint_sets", "em_max_starts"),
+    "joint_sets_em_min_recoveries": ("joint_sets", "em_min_recoveries"),
+    "joint_sets_em_final_window": ("joint_sets", "em_final_window"),
+    "joint_sets_competitive_margin": ("joint_sets", "competitive_margin"),
+    "joint_sets_kappa_precision_deg": ("joint_sets", "kappa_precision_deg"),
+    "joint_sets_downstream_source": ("joint_sets", "downstream_source"),
+    "joint_sets_k_mode": ("joint_sets", "k_mode"),
+    "joint_sets_fixed_k": ("joint_sets", "fixed_k"),
+    "joint_sets_k_min": ("joint_sets", "k_min"),
+    "joint_sets_k_max": ("joint_sets", "k_max"),
+    "joint_sets_kmeans_n_init_min": ("joint_sets", "kmeans_n_init_min"),
+    "joint_sets_kmeans_n_init_max": ("joint_sets", "kmeans_n_init_max"),
+    "joint_sets_kmeans_tol": ("joint_sets", "kmeans_tol"),
+    "joint_sets_stability_bootstraps": ("joint_sets", "stability_bootstraps"),
+    "joint_sets_criteria_subsample": ("joint_sets", "criteria_subsample"),
+    "joint_sets_bootstrap_restarts": ("joint_sets", "bootstrap_restarts"),
+    # edges
     "edges_adjacency_tol_mult": ("edges", "adjacency_tol_mult"),
     "edges_min_internormal_angle_deg": ("edges", "min_internormal_angle_deg"),
+    "edges_nms_enabled": ("edges", "nms_enabled"),
     "edges_min_edge_length_mult": ("edges", "min_edge_length_mult"),
     "edges_min_chain_length_m": ("edges", "min_chain_length_m"),
+    # convexity
+    "convexity_allow_unaudited_estimator": ("convexity", "allow_unaudited_estimator"),
+    # sectors
     "sectors_mode": ("sectors", "mode"),
     "sectors_max_drift_deg": ("sectors", "max_drift_deg"),
-    "kinematics_friction_deg": ("kinematics", "friction_deg"),
+    "sectors_local_face_radius_m": ("sectors", "local_face_radius_m"),
+    # stereonet (exclude_sets, wedge_edge_categories are built separately)
     "stereonet_length_weighted": ("stereonet", "length_weighted"),
+    "stereonet_face_override_dip_dipdir": ("stereonet", "face_override_dip_dipdir"),
+    "stereonet_toppling_strike_window_deg": ("stereonet", "toppling_strike_window_deg"),
+    "stereonet_planar_dipdir_window_deg": ("stereonet", "planar_dipdir_window_deg"),
+    "stereonet_hinge_max_plunge_deg": ("stereonet", "hinge_max_plunge_deg"),
+    "stereonet_hinge_strike_window_deg": ("stereonet", "hinge_strike_window_deg"),
     "stereonet_dpi": ("stereonet", "dpi"),
-    "hazard_grid_cell_m": ("hazard", "grid_cell_m"),
+    "stereonet_save_pdf": ("stereonet", "save_pdf"),
+    # kinematics (the two family lists are built separately)
+    "kinematics_face_side_margin_deg": ("kinematics", "face_side_margin_deg"),
+    "kinematics_face_parallel_candidate_deg": ("kinematics", "face_parallel_candidate_deg"),
+    "kinematics_friction_deg": ("kinematics", "friction_deg"),
+    "kinematics_wedge_min_dihedral_deg": ("kinematics", "wedge_min_dihedral_deg"),
+    "kinematics_wedge_intersection_tolerance_deg": ("kinematics", "wedge_intersection_tolerance_deg"),
+    "kinematics_local_face_fallback": ("kinematics", "local_face_fallback"),
+    "kinematics_vertical_ambiguity_margin_deg": ("kinematics", "vertical_ambiguity_margin_deg"),
+    "kinematics_interactive_role_tolerance_deg": ("kinematics", "interactive_role_tolerance_deg"),
+    # point_density
     "point_density_enabled": ("point_density", "enabled"),
     "point_density_radius_m": ("point_density", "radius_m"),
+    "point_density_radius_mult_spacing": ("point_density", "radius_mult_spacing"),
+    "point_density_kernel": ("point_density", "kernel"),
+    "point_density_max_query_nodes": ("point_density", "max_query_nodes"),
+    # hazard (grid_modes is built separately)
+    "hazard_grid_cell_m": ("hazard", "grid_cell_m"),
+    "hazard_min_cell_points": ("hazard", "min_cell_points"),
+    "hazard_min_cell_resultant": ("hazard", "min_cell_resultant"),
+    "hazard_set_spacing_gap_floor_m": ("hazard", "set_spacing_gap_floor_m"),
+    "hazard_set_spacing_min_facets": ("hazard", "set_spacing_min_facets"),
+    "hazard_dpi": ("hazard", "dpi"),
+    "hazard_save_pdf": ("hazard", "save_pdf"),
 }
+
+#: (section, field) pairs built outside _CONFIG_MAP (lists, records, dicts)
+_BUILT_KEYS = (
+    ("orientation", "reference"),
+    ("joint_sets", "methods"),
+    ("joint_sets", "criteria"),
+    ("joint_sets", "adopt"),
+    ("stereonet", "exclude_sets"),
+    ("stereonet", "wedge_edge_categories"),
+    ("kinematics", "declared_joint_families"),
+    ("kinematics", "face_surface_families"),
+    ("hazard", "grid_modes"),
+)
+
+
+def writable_config_keys() -> tuple[tuple[str, str], ...]:
+    """Every (section, field) this adapter can write - the sibling-dependent
+    test checks each one against the dataclass fields of config.py."""
+    return tuple(sorted(set(_CONFIG_MAP.values()) | set(_BUILT_KEYS)))
+
 
 #: Keys this plug may NEVER write (gap analysis section 1.1): the legacy
 #: alias, the key 04 now owns, the two deprecated facet aliases, the
@@ -127,6 +273,33 @@ RETIRED_CONFIG_KEYS = (
     "assume_yes",
 )
 
+#: Hidden-field gates: params key -> (controller key, the controller's
+#: default, the controller values under which the field is LIVE). They mirror
+#: the visible_when rules of params_run.json (a test compares them). The shell
+#: keeps the value of a hidden field (A2), so the adapter gates on the
+#: controller, never on emptiness: a field that is not live is not written and
+#: not applied.
+_GATES = {
+    "joint_sets_fixed_k": ("joint_sets_k_mode", "auto", ("fixed",)),
+    "joint_sets_k_min": ("joint_sets_k_mode", "auto", ("auto",)),
+    "joint_sets_k_max": ("joint_sets_k_mode", "auto", ("auto",)),
+    "joint_sets_stability_bootstraps": ("joint_sets_crit_bootstrap", False, (True,)),
+    "joint_sets_bootstrap_restarts": ("joint_sets_crit_bootstrap", False, (True,)),
+    "facets_input_normal_orientation": ("facets_use_input_normals", False, (True,)),
+    "facets_invalid_input_normal_policy": ("facets_use_input_normals", False, (True,)),
+    "stereonet_ask_exclusion": ("batch_yes", False, (False,)),
+}
+
+
+def is_live(key: str, params: dict) -> bool:
+    """Whether *key* is shown by the form for these values (see _GATES)."""
+    gate = _GATES.get(key)
+    if gate is None:
+        return True
+    controller, default, live_values = gate
+    return params.get(controller, default) in live_values
+
+
 #: orientation.reference forms the plug builds (config.py ORIENTATION_REFERENCE_KEYS)
 REFERENCE_MODES = ("reference_point", "direction")
 
@@ -143,25 +316,45 @@ ADOPT_HELP = (
     "{\"method\": \"watson\", \"K\": 3}"
 )
 
+RECORD_ROW_HELP = "'id dip dipdir tolerance' (four numbers; rows separated by ';')"
+
+
+def _split_numbers(text: str) -> list[str]:
+    return [part for part in re.split(r"[\s,]+", text.strip()) if part]
+
+
+def _finite(token: str, *, what: str) -> float:
+    try:
+        value = float(token)
+    except ValueError:
+        raise AdapterError("{0}: {1!r} is not a number".format(what, token)) from None
+    if not math.isfinite(value):
+        raise AdapterError("{0}: {1!r} is not a finite number".format(what, token))
+    return value
+
+
+def _whole(token: str, *, what: str) -> int:
+    if not re.fullmatch(r"[+-]?\d+", str(token).strip()):
+        raise AdapterError("{0}: {1!r} is not a whole number".format(what, token))
+    return int(token)
+
 
 def _int_or_none(text, *, what: str):
-    if str(text).strip() == "":
+    if text is None or str(text).strip() == "":
         return None
-    try:
-        return int(str(text).strip())
-    except ValueError:
-        raise AdapterError(
-            "{0}: {1!r} is not a whole number (or empty)".format(what, text)
-        ) from None
+    if isinstance(text, bool):
+        raise AdapterError("{0}: expected a whole number, got {1!r}".format(what, text))
+    if isinstance(text, int):
+        return text
+    if isinstance(text, float) and text.is_integer():
+        return int(text)
+    return _whole(str(text), what=what)
 
 
 def _float_or_none(text, *, what: str):
-    if str(text).strip() == "":
+    if text is None or str(text).strip() == "":
         return None
-    try:
-        return float(str(text).strip())
-    except ValueError:
-        raise AdapterError("{0}: {1!r} is not a number (or empty)".format(what, text)) from None
+    return _finite(str(text).strip(), what=what)
 
 
 def parse_reference_xyz(text) -> list[float]:
@@ -227,59 +420,230 @@ def parse_adopt(text):
     return value
 
 
-#: fields whose text form needs parsing before it enters the config JSON.
+def parse_records(text, *, what: str) -> list[dict]:
+    """Rows 'id dip dipdir tolerance' separated by ';' -> config.py entries
+    ``{"id", "dip", "dip_direction", "tolerance_deg"}`` with the loader's own
+    bounds: id a whole number >= 0, dip in [0, 90], dip_direction in [0, 360),
+    tolerance_deg in (0, 90]. Empty -> []."""
+    raw = str(text).strip()
+    if not raw:
+        return []
+    entries: list[dict] = []
+    for row in (part.strip() for part in raw.split(";")):
+        if not row:
+            continue
+        tokens = _split_numbers(row)
+        if len(tokens) != 4:
+            raise AdapterError(
+                "{0}: row {1!r} must be {2}".format(what, row, RECORD_ROW_HELP)
+            )
+        where = "{0}: row {1!r}".format(what, row)
+        set_id = _whole(tokens[0], what=where + ": id")
+        if set_id < 0:
+            raise AdapterError(where + ": id must be a whole number >= 0")
+        dip = _finite(tokens[1], what=where + ": dip")
+        if not 0.0 <= dip <= 90.0:
+            raise AdapterError(where + ": dip must lie in [0, 90]")
+        dip_direction = _finite(tokens[2], what=where + ": dipdir")
+        if not 0.0 <= dip_direction < 360.0:
+            raise AdapterError(where + ": dip_direction must lie in [0, 360)")
+        tolerance = _finite(tokens[3], what=where + ": tolerance")
+        if not 0.0 < tolerance <= 90.0:
+            raise AdapterError(where + ": tolerance_deg must lie in (0, 90]")
+        entries.append(
+            {"id": set_id, "dip": dip, "dip_direction": dip_direction, "tolerance_deg": tolerance}
+        )
+    return entries
+
+
+def ticked(fields: dict, params: dict, *, what: str) -> list[str]:
+    """The config names of the ticked boxes, in the order of *fields* (= the
+    pipeline's own order). None ticked is an early error."""
+    names = [name for key, name in fields.items() if params.get(key, False) is True]
+    if not names:
+        raise AdapterError("{0}: tick at least one of {1}".format(what, ", ".join(fields.values())))
+    return names
+
+
+# -- parsers for the text fields of _CONFIG_MAP (None = key omitted) -------- #
+
+
+def _parse_max_neighbors(value):
+    raw = str(value).strip()
+    if raw in ("auto", "fixed_radius"):
+        return raw
+    if not re.fullmatch(r"\d+", raw):
+        raise AdapterError(
+            "facets_max_neighbors: expected 'auto', 'fixed_radius' or a whole number >= 1, "
+            "got {0!r}".format(raw)
+        )
+    cap = int(raw)
+    if cap < 1:
+        raise AdapterError("facets_max_neighbors: {0} is not a positive whole number".format(cap))
+    return cap
+
+
+def _parse_multiscale(value):
+    raw = str(value).strip()
+    if not raw:
+        return None
+    return [_finite(tok, what="facets_multiscale_radii_mult") for tok in _split_numbers(raw)]
+
+
+def _parse_rotation(value):
+    angle = _float_or_none(value, what="orientation_rotation_angle_deg")
+    if angle is None:
+        return None
+    return {"angle_deg": angle, "pivot": "centroid"}
+
+
+def _parse_face_override(value):
+    raw = str(value).strip()
+    if not raw:
+        return None
+    tokens = _split_numbers(raw)
+    if len(tokens) != 2:
+        raise AdapterError(
+            "stereonet_face_override_dip_dipdir: expected 'dip, dipdir' (two numbers), "
+            "got {0!r}".format(raw)
+        )
+    return [_finite(tok, what="stereonet_face_override_dip_dipdir") for tok in tokens]
+
+
+def _parse_radius_m(value):
+    radius = _float_or_none(value, what="point_density_radius_m")
+    if radius is not None and radius <= 0.0:
+        raise AdapterError("point_density_radius_m: {0} must be > 0 (metres)".format(radius))
+    return radius
+
+
+def _parse_k_mode(value):
+    mode = str(value).strip()
+    if mode not in ("auto", "fixed"):
+        raise AdapterError("joint_sets_k_mode: expected 'auto' or 'fixed', got {0!r}".format(mode))
+    return mode
+
+
+def _parse_fixed_k(value):
+    fixed_k = _int_or_none(value, what="joint_sets_fixed_k")
+    if fixed_k is None:
+        raise AdapterError("joint_sets_fixed_k: K mode 'fixed' needs a whole number >= 1")
+    if fixed_k < 1:
+        raise AdapterError(
+            "joint_sets_fixed_k: must be a whole number >= 1, got {0}".format(fixed_k)
+        )
+    return fixed_k
+
+
 _CONFIG_PARSERS = {
-    "point_density_radius_m": lambda v: _float_or_none(v, what="point_density radius_m"),
+    "facets_max_neighbors": _parse_max_neighbors,
+    "facets_multiscale_radii_mult": _parse_multiscale,
+    "orientation_rotation_angle_deg": _parse_rotation,
+    "stereonet_face_override_dip_dipdir": _parse_face_override,
+    "point_density_radius_m": _parse_radius_m,
+    "joint_sets_k_mode": _parse_k_mode,
+    "joint_sets_fixed_k": _parse_fixed_k,
 }
 
 
 def build_config_overrides(params: dict) -> dict:
-    """Nest the curated flat params back into PipelineConfig sections.
+    """Nest the form's flat params back into PipelineConfig sections.
 
-    Every exposed field is written explicitly (defaults included) so a run's
-    config_overrides.json is a complete record of what the form sent; unexposed
-    fields stay at pipeline defaults (PipelineConfig.from_json merges over
-    them). G1 (dd806ff) rules:
+    Every live field is written explicitly (defaults included) so a run's
+    config_overrides.json is a complete record of what the form sent;
+    unexposed fields stay at pipeline defaults (PipelineConfig.from_json
+    merges over them). Rules (G1 + G2, dd806ff):
 
-    * ``joint_sets_fixed_k`` non-empty -> ``joint_sets.fixed_k`` AND
-      ``joint_sets.k_mode = "fixed"``; empty -> neither key (a null would
-      still be sent and the loader would read it);
+    * a field hidden by the form (``_GATES``) is not written: ``fixed_k`` only
+      under k_mode 'fixed', ``k_min`` / ``k_max`` only under 'auto', the two
+      bootstrap keys only with the bootstrap criterion, the two input-normal
+      keys only with input normals, ``ask_exclusion`` only outside batch mode;
+    * text fields: empty = key omitted (rotation, multiscale radii, face
+      override, density radius); the record lists send ``[]`` when empty;
+    * tick boxes -> ``joint_sets.methods``, ``joint_sets.criteria``,
+      ``stereonet.wedge_edge_categories``, ``hazard.grid_modes`` in the
+      pipeline's order; none ticked is an error; ``downstream_source`` must
+      be a ticked method;
     * ``orientation.reference`` is built from ``reference_mode`` +
       ``reference_xyz`` and is REQUIRED (empty -> AdapterError before launch);
-    * ``stereonet.exclude_sets`` is the constant ``[-1]`` (exclude nothing,
-      recorded; ``[]`` would make --yes stop on an undecided candidate);
+    * ``stereonet.exclude_sets``: the rows as entries; empty -> ``[-1]``
+      (exclude nothing, recorded), or ``[]`` when ``ask_exclusion`` is ticked
+      in an interactive run;
     * ``joint_sets.adopt`` only when ``adopt`` is non-empty;
     * the top-level ``assume_yes`` is never written: --yes is a CLI flag.
     """
     p = dict(params)
     config: dict = {"random_seed": p.get("random_seed", 42)}
+
+    def put(section: str, field: str, value) -> None:
+        config.setdefault(section, {})[field] = value
+
     for key, (section, field) in _CONFIG_MAP.items():
-        if key not in p:
+        if key not in p or not is_live(key, p):
             continue
         value = p[key]
         if key in _CONFIG_PARSERS:
             value = _CONFIG_PARSERS[key](value)
-        config.setdefault(section, {})[field] = value
+            if value is None:
+                continue
+        put(section, field, value)
 
-    fixed_k = _int_or_none(p.get("joint_sets_fixed_k", ""), what="joint_sets_fixed_k")
-    if fixed_k is not None:
-        if fixed_k < 1:
-            raise AdapterError(
-                "joint_sets_fixed_k: must be a whole number >= 1, got {0}".format(fixed_k)
+    joint_sets = config.setdefault("joint_sets", {})
+    methods = ticked(METHOD_FIELDS, p, what="joint_sets.methods")
+    joint_sets["methods"] = methods
+    joint_sets["criteria"] = ticked(CRITERION_FIELDS, p, what="joint_sets.criteria")
+    source = joint_sets.get("downstream_source", "watson")
+    if source not in methods:
+        raise AdapterError(
+            "joint_sets_downstream_source: {0!r} is not a ticked method ({1}); the set ids "
+            "stages 04-06 read come from one of the methods that ran".format(
+                source, ", ".join(methods)
             )
-        joint_sets = config.setdefault("joint_sets", {})
-        joint_sets["fixed_k"] = fixed_k
-        joint_sets["k_mode"] = "fixed"
+        )
+    k_mode = joint_sets.setdefault("k_mode", "auto")
+    if k_mode == "fixed" and "fixed_k" not in joint_sets:
+        raise AdapterError("joint_sets_fixed_k: K mode 'fixed' needs a whole number >= 1")
 
     config.setdefault("orientation", {})["reference"] = orientation_reference(p)
-    config.setdefault("stereonet", {})["exclude_sets"] = [-1]
+
+    stereonet = config.setdefault("stereonet", {})
+    stereonet["wedge_edge_categories"] = ticked(
+        CATEGORY_FIELDS, p, what="stereonet.wedge_edge_categories"
+    )
+    exclusions = parse_records(p.get("stereonet_exclude_sets", ""), what="stereonet_exclude_sets")
+    if exclusions:
+        stereonet["exclude_sets"] = exclusions
+    elif is_live("stereonet_ask_exclusion", p) and p.get("stereonet_ask_exclusion", False) is True:
+        stereonet["exclude_sets"] = []            # no decision: the role question offers 'x'
+    else:
+        stereonet["exclude_sets"] = [-1]          # exclude nothing, recorded
+
+    kinematics = config.setdefault("kinematics", {})
+    kinematics["declared_joint_families"] = parse_records(
+        p.get("kinematics_declared_joint_families", ""), what="kinematics_declared_joint_families"
+    )
+    kinematics["face_surface_families"] = parse_records(
+        p.get("kinematics_face_surface_families", ""), what="kinematics_face_surface_families"
+    )
+
+    config.setdefault("hazard", {})["grid_modes"] = ticked(
+        GRID_MODE_FIELDS, p, what="hazard.grid_modes"
+    )
 
     adopt = parse_adopt(p.get("adopt", ""))
     if adopt is not None:
-        config.setdefault("joint_sets", {})["adopt"] = adopt
+        joint_sets["adopt"] = adopt
 
-    # self-check: nothing on the blocklist (the batch switch included) is sent
+    # self-checks: nothing on the blocklist (the batch switch included) is
+    # sent, and nothing outside the declared writable keys
     assert not set(flat_config_keys(config)) & set(RETIRED_CONFIG_KEYS)
+    written = {
+        (section, field)
+        for section, value in config.items()
+        if isinstance(value, dict)
+        for field in value
+    }
+    assert written <= set(writable_config_keys()), written - set(writable_config_keys())
     return config
 
 
@@ -300,10 +664,11 @@ def flat_config_keys(config: dict) -> list[str]:
 
 
 def _native_run_dir_of(artifact_file: str) -> Path:
-    """Walk up from a picked artifact file to geohazard's native run folder
-    (the directory holding manifest.json next to stage subfolders)."""
+    """Walk up from a picked artifact file (normally the run_card,
+    resolved_run.json) to geohazard's native run folder - the directory
+    holding manifest.json next to stage subfolders."""
     if not artifact_file:
-        raise AdapterError("redo_stage: pick the previous run's report artifact")
+        raise AdapterError("redo_stage: pick the previous run's run_card artifact (resolved_run.json)")
     node = Path(artifact_file).resolve()
     for parent in [node] + list(node.parents):
         if parent.is_dir() and (parent / "manifest.json").is_file():
@@ -345,19 +710,16 @@ def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path
     p = dict(params)
 
     if action == "run":
-        cloud = inputs.get("cloud", "")
-        in_file = str(p.get("in_file", "")).strip()
-        if bool(cloud) == bool(in_file):
+        input_path = str(inputs.get("cloud", "") or "").strip()
+        if not input_path:
             raise AdapterError(
-                "run: give exactly ONE input - pick a pointcloud artifact or "
-                "fill the 'in_file' parameter"
+                "run: pick the point cloud - the 'cloud' input (an artifact, or Browse to a file)"
             )
-        input_path = cloud or in_file
         resume: str | None = None
         redo: str | None = None
 
     elif action == "redo_stage":
-        native = _native_run_dir_of(inputs.get("previous", ""))
+        native = _native_run_dir_of(inputs.get("previous_run", ""))
         input_path = _input_file_from(native)
         resume = str(native)
         redo = p["redo"]
@@ -381,7 +743,7 @@ def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path
 
 
 # --------------------------------------------------------------------------- #
-# outputs.json
+# outputs.json (spec section 2.8)
 # --------------------------------------------------------------------------- #
 
 
@@ -395,13 +757,25 @@ def find_native_run_dir(run_dir: Path) -> "Path | None":
     return candidates[-1] if candidates else None
 
 
-def collect_outputs(run_dir: Path) -> dict:
-    """``{output_key: [files relative to run_dir]}`` from the stage folders.
+#: per joint-set method folder (03_facets/joint_sets/<method>/), in this order
+JOINT_SET_SEARCH_FILES = (
+    "centres.csv",
+    "assignments.csv",
+    "per_k.csv",
+    "criteria.csv",
+    "manifest.json",
+    "criteria_plot_data.json",
+)
 
-    Keys for stages that were not run are simply absent - the shell logs its
-    'declared output missing' warning for them, which is accurate.
+
+def collect_outputs(run_dir: Path) -> dict:
+    """``{output_key: [files relative to run_dir]}`` from the native folder,
+    with the keys of spec section 2.8. Missing files are skipped silently
+    (a --to 04_edges run has no 05/06); a key with no file is absent. Never
+    registered: the labeled clouds, the .pdf twins, point_attrs.npz.
     """
-    native = find_native_run_dir(Path(run_dir))
+    run_dir = Path(run_dir)
+    native = find_native_run_dir(run_dir)
     if native is None:
         return {}
 
@@ -416,33 +790,110 @@ def collect_outputs(run_dir: Path) -> dict:
 
     outputs: dict[str, list[str]] = {}
 
-    def put(key: str, files: list[str], primary: "str | None" = None) -> None:
-        if files and (primary is None or any(f.endswith(primary) for f in files)):
+    def put(key: str, files: list[str]) -> None:
+        if files:
             outputs[key] = files
 
+    # the run's records
+    put("run_card", existing("resolved_run.json"))
+    run_manifest = existing("manifest.json")
+    version_file = run_dir / VERSION_NAME
+    if run_manifest and version_file.is_file():
+        run_manifest.append(rel(version_file))
+    put("run_manifest", run_manifest)
+    put("config_used", existing("config_used.json"))
+    put("stage_reports", existing(*["{0}/_DONE.json".format(stage) for stage in STAGES]))
+    # 01 / 02 / 03
+    put("ingest", existing("01_ingest/columns.json", "01_ingest/spacing.json"))
+    put("orientation", existing("02_orientation/orientation.json", "03_facets/outward_orientation.json"))
     put("facets", existing("03_facets/facets.csv"))
-    put("joint_sets", existing("03_facets/joint_sets.csv"))
+    put("joint_sets", existing("03_facets/joint_sets.csv", "03_facets/joint_set_membership.csv"))
+    search: list[str] = []
+    for folder in sorted(native.glob("03_facets/joint_sets/*")):
+        if folder.is_dir():
+            search.extend(
+                existing(*["03_facets/joint_sets/{0}/{1}".format(folder.name, name)
+                           for name in JOINT_SET_SEARCH_FILES])
+            )
+    search.extend(existing("03_facets/joint_sets/comparison.csv"))
+    put("joint_set_search", search)
+    put(
+        "joint_set_figures",
+        globbed("03_facets/joint_sets/*/stereonet_*.png") + globbed("03_facets/joint_sets/*/criteria_*.png"),
+    )
+    # 04
     put(
         "edges",
-        existing("04_edges/edges.csv", "04_edges/chains.csv"),
-        primary="edges.csv",
+        existing("04_edges/edges.csv", "04_edges/chains.csv", "04_edges/merge_candidates.csv",
+                 "04_edges/degenerate_contacts.csv"),
+    )
+    # 05
+    put(
+        "kinematics",
+        existing("05_stereonet/kinematic_summary.json", "05_stereonet/kinematics_record.json",
+                 "05_stereonet/face_orientation.json"),
+    )
+    put(
+        "kinematic_tables",
+        existing("05_stereonet/wedge_chains.csv", "05_stereonet/facet_kinematics.csv",
+                 "05_stereonet/lineations.csv", "05_stereonet/edges_wedge_feasible.csv",
+                 "05_stereonet/sectors.csv", "05_stereonet/centreline.csv"),
     )
     put("stereonet_figures", globbed("05_stereonet/*.png"))
-    # dd806ff writes no 05 table beside the summary that v1 looked for
-    # (sector_kinematics.csv is gone; edge_lengths.csv moved to 06_hazard)
-    put("kinematics", existing("05_stereonet/kinematic_summary.json"))
-    put("hazard_maps", globbed("06_hazard/map_*.png"))
+    # 06
     put(
         "hazard_tables",
-        globbed("06_hazard/grid_cells_*.csv") + existing("06_hazard/edge_lengths.csv"),
+        existing("06_hazard/grid_cells_face.csv", "06_hazard/grid_cells_plan.csv",
+                 "06_hazard/nodes.csv", "06_hazard/edge_lengths.csv", "06_hazard/set_spacing.csv"),
     )
-    # the run's record: the manifest, the identity card, the resolved config
-    put(
-        "report",
-        existing("manifest.json", "resolved_run.json", "config_used.json"),
-        primary="manifest.json",
-    )
+    put("hazard_maps", globbed("06_hazard/map_*.png") + existing("06_hazard/edge_length_distribution.png"))
+    put("layer_guide", existing("06_hazard/LAYER_GUIDE.txt"))
     return outputs
+
+
+# --------------------------------------------------------------------------- #
+# Provenance: the pipeline's git commit
+# --------------------------------------------------------------------------- #
+
+
+def pipeline_version() -> dict:
+    """``{"engine": "geohazard", "pipeline_commit": <HEAD or None>, "dirty":
+    <tracked changes, or None>}`` read with git in the sibling repo. Never
+    raises: without git (or outside a checkout) the two values are null and
+    ``git_error`` says why."""
+    info: dict = {"engine": "geohazard", "pipeline_commit": None, "dirty": None}
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(GEOHAZARD_REPO),
+            capture_output=True, text=True, timeout=30,
+        )
+        if head.returncode != 0:
+            info["git_error"] = head.stderr.strip() or "git rev-parse failed"
+            return info
+        info["pipeline_commit"] = head.stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=str(GEOHAZARD_REPO),
+            capture_output=True, text=True, timeout=30,
+        )
+        if status.returncode == 0:
+            info["dirty"] = bool(status.stdout.strip())
+        else:
+            info["git_error"] = status.stderr.strip() or "git status failed"
+    except (OSError, subprocess.SubprocessError) as exc:
+        info["git_error"] = str(exc)
+    return info
+
+
+def write_engine_version(run_dir: "str | Path") -> "Path | None":
+    """Write ``<run_dir>/engine_version.json`` (registered under run_manifest).
+    Best-effort: a failure here never fails the run."""
+    try:
+        path = Path(run_dir) / VERSION_NAME
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(pipeline_version(), handle, indent=2)
+        return path
+    except OSError:
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -489,13 +940,13 @@ def main(argv: "list[str] | None" = None) -> int:
     parser.add_argument("--params", required=True)
     parser.add_argument("--out", required=True, help="the studio run folder")
     parser.add_argument("--cloud", default="")
-    parser.add_argument("--previous", default="")
+    parser.add_argument("--previous", default="", help="the run_card artifact of the previous run")
     args = parser.parse_args(argv)
 
     run_dir = Path(args.out)
     with open(args.params, "r", encoding="utf-8") as handle:
         params = json.load(handle)
-    inputs = {"cloud": args.cloud, "previous": args.previous}
+    inputs = {"cloud": args.cloud, "previous_run": args.previous}
 
     try:
         config = build_config_overrides(params)
@@ -510,6 +961,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
     print("geohazard_pipeline.main " + " ".join(cli_argv), flush=True)
     code = run_geohazard(cli_argv, run_dir)
+    write_engine_version(run_dir)          # provenance, whatever the outcome
     if code != 0:
         return code
 
