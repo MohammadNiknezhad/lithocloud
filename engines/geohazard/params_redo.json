@@ -36,14 +36,29 @@
       "label": "Run tag",
       "type": "str",
       "default": "",
-      "help": "Suffix for geohazard's native run folder name (CLI --tag). Empty = none."
+      "help": "Suffix for geohazard's native run folder name (CLI --tag); the launch time _HHMMSS is appended. Empty = none."
     },
     {
       "key": "batch_yes",
       "label": "Batch mode (--yes)",
       "type": "bool",
       "default": false,
-      "help": "Accept proposed defaults (non-interactive where safe). Still HARD-STOPS if north cannot be verified."
+      "help": "Answer every prompt automatically. The run STOPS (exit 1) where a human decision is required: unverified north, unresolved joint sets without 'adopt', or an undecided face-parallel set. Prefer running without it."
+    },
+    {
+      "key": "reference_mode",
+      "label": "Orientation reference",
+      "type": "choice",
+      "default": "reference_point",
+      "choices": ["reference_point", "direction"],
+      "help": "How outward normals are oriented. reference_point = a position on the free side of the face (scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock."
+    },
+    {
+      "key": "reference_xyz",
+      "label": "Reference E N Z (or dx dy dz)",
+      "type": "str",
+      "default": "",
+      "help": "Three numbers E N Z (or dx dy dz), separated by spaces or commas. Required unless the cloud has verified normals. [0, 0, 0] is wrong for a UTM cloud."
     },
     {
       "key": "random_seed",
@@ -83,19 +98,26 @@
       "help": "Discard smaller facets."
     },
     {
-      "key": "facets_joint_set_max_k",
-      "label": "Facets: joint-set max k",
+      "key": "joint_sets_k_max",
+      "label": "Joint sets: max K",
       "type": "int",
       "default": 8,
       "min": 1,
-      "help": "BIC search upper bound for joint-set clustering."
+      "help": "Largest K of the joint-set search (joint_sets.k_max); the facet count caps it further."
     },
     {
-      "key": "facets_joint_set_fixed_k",
-      "label": "Facets: fixed joint-set count",
+      "key": "joint_sets_fixed_k",
+      "label": "Joint sets: fixed K",
       "type": "str",
       "default": "",
-      "help": "Force an exact number of joint sets (skips BIC). Empty = let BIC choose. Use when the set count is known from field mapping."
+      "help": "Force an exact number of joint sets (joint_sets.fixed_k with k_mode 'fixed'). Empty = search K automatically. Use when the set count is known from field mapping."
+    },
+    {
+      "key": "adopt",
+      "label": "Joint sets: adopt (batch runs)",
+      "type": "str",
+      "default": "",
+      "help": "Joint-set adoption for a run without the review prompt (--yes): selected_valid, {\"K\": N} or {\"method\": \"watson\", \"K\": N}. Leave empty to decide at the review."
     },
     {
       "key": "facets_use_input_normals",
@@ -152,25 +174,21 @@
       "help": "New sector when the face drifts this far."
     },
     {
-      "key": "stereonet_display_friction_deg",
-      "label": "Stereonet: display friction (deg)",
+      "key": "kinematics_friction_deg",
+      "label": "Kinematics: friction angle (deg)",
       "type": "float",
-      "default": 30.0,
-      "help": "Friction angle for the envelope DRAWN on the stereonet (S6 still sweeps the full range)."
+      "default": 34.0,
+      "min": 0.01,
+      "max": 89.99,
+      "help": "Friction angle for every stage-05 kinematic test (engine default 30; the audited example config uses 34)."
     },
     {
-      "key": "stereonet_min_chain_length_m",
-      "label": "Stereonet: min chain length (m)",
+      "key": "edges_min_chain_length_m",
+      "label": "Edges: min chain length (m)",
       "type": "float",
-      "default": 0.0,
-      "help": "0 = keep all chains."
-    },
-    {
-      "key": "stereonet_exclude_sets",
-      "label": "Stereonet: exclude sets",
-      "type": "str",
-      "default": "",
-      "help": "Joint sets to keep out of the kinematic tests (e.g. the excavated face), space-separated integers. Empty = ask at run time; -1 = exclude nothing."
+      "default": 0.4,
+      "min": 0,
+      "help": "Minimum chain length in metres, owned by stage 04 (edges)."
     },
     {
       "key": "stereonet_length_weighted",
@@ -193,20 +211,6 @@
       "type": "float",
       "default": 2.0,
       "help": "Grid cell size in metres (physical - hazard concerns real block scales)."
-    },
-    {
-      "key": "hazard_friction_sweep_deg",
-      "label": "Hazard: friction sweep (deg)",
-      "type": "str",
-      "default": "25 30 35 40",
-      "help": "Wedge layers are computed at every angle, space-separated."
-    },
-    {
-      "key": "hazard_toppling_phi_deg",
-      "label": "Hazard: toppling phi (deg)",
-      "type": "float",
-      "default": 30.0,
-      "help": "Toppling friction angle."
     },
     {
       "key": "point_density_enabled",

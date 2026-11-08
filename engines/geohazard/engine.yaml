@@ -9,21 +9,26 @@
 # history; artifacts register from the nested stage folders.
 id: geohazard
 name: Geohazard (structure & hazard)
-version: 1.0.0   # the sibling package has no __version__ string; adapter version
+version: 1.1.0   # G1 (2026-11-08): plug fixed for ../geohazard-pipeline at dd806ff; adapter version
 icon: icon.svg   # card icon (A3), relative to this folder
 description: >
   Staged rock-slope pipeline: ingest, orientation, facets, edges, stereonet,
-  hazard layers. Interactive by design (column mapping, north confirmation) -
-  runs attached to its own console window, exactly as today.
+  hazard layers. Interactive by design: the pipeline asks its questions in
+  the console window (mapping, spacing, radius, normals, joint-set review,
+  set roles, friction) - runs attached to its own console window.
 
 actions:
   - id: run
     label: Run pipeline (up to a chosen stage)
     description: >
       Fresh run on a cloud. Pick a pointcloud artifact OR type a raw file path
-      into the 'in_file' parameter (exactly one of the two). Prompts appear in
-      the console window; 'batch mode' passes --yes (still hard-stops if north
-      cannot be verified).
+      into the 'in_file' parameter (exactly one of the two). Fill the
+      orientation reference (E N Z of the scanner or UAV position on the free
+      side of the face, or a direction away from the rock) - without it the
+      pipeline cannot orient computed normals. The pipeline asks its questions
+      in the console window (mapping, spacing, radius, normals, joint-set
+      review, set roles, friction); 'batch mode' passes --yes, which answers
+      them automatically and STOPS where a human decision is required.
     interactive: true
     inputs:
       - {key: cloud, type: pointcloud, optional: true}

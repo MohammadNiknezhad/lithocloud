@@ -17,12 +17,16 @@ What it does, in order:
      that run's manifest ``input_file`` entry;
 2. invoke the pipeline **in-process** (``geohazard_pipeline.main.main``) with
    the sibling repo on sys.path - no pip install, zero changes inside
-   ../geohazard-pipeline. Interactive prompts (column mapping, north
-   confirmation) work because the studio launches this adapter in its own
-   console window;
+   ../geohazard-pipeline. The pipeline asks its questions in the console
+   window the studio launches this adapter in (mapping, spacing, radius,
+   normals, joint-set review, set roles, friction);
 3. on success, find the native run folder and write ``<run_dir>/outputs.json``
    = ``{output_key: [files relative to run_dir]}`` by scanning the stage
    subfolders - registration is read-only bookkeeping, files are not moved.
+
+G1 (2026-11-08, ../geohazard-pipeline at dd806ff; docs/specs/engine-geohazard-v2.md
+section 2.1): the config keys the pipeline renamed, retired or now requires -
+see ``_CONFIG_MAP`` and ``RETIRED_CONFIG_KEYS``. The console path is unchanged.
 
 Stdlib only.
 """
@@ -30,7 +34,10 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
+import math
+import re
 import sys
 from pathlib import Path
 
@@ -76,32 +83,65 @@ def _write_error_file(run_dir: "str | Path", error: Exception) -> None:
 # --------------------------------------------------------------------------- #
 
 #: params key -> (config section, field). Values pass through unchanged unless
-#: a parser is named in _CONFIG_PARSERS.
+#: a parser is named in _CONFIG_PARSERS. Renamed at dd806ff (gap analysis
+#: section 1.1): stereonet.display_friction_deg -> kinematics.friction_deg,
+#: stereonet.min_chain_length_m -> edges.min_chain_length_m,
+#: facets.joint_set_max_k -> joint_sets.k_max, facets.joint_set_fixed_k ->
+#: joint_sets.fixed_k (+ k_mode, handled in build_config_overrides).
 _CONFIG_MAP = {
     "facets_normal_radius_mult": ("facets", "normal_radius_mult"),
     "facets_rg_angle_deg": ("facets", "rg_angle_deg"),
     "facets_rg_knn": ("facets", "rg_knn"),
     "facets_rg_min_facet_points": ("facets", "rg_min_facet_points"),
-    "facets_joint_set_max_k": ("facets", "joint_set_max_k"),
-    "facets_joint_set_fixed_k": ("facets", "joint_set_fixed_k"),
+    "joint_sets_k_max": ("joint_sets", "k_max"),
     "facets_use_input_normals": ("facets", "use_input_normals"),
     "facets_flip_normals": ("facets", "flip_normals"),
     "edges_adjacency_tol_mult": ("edges", "adjacency_tol_mult"),
     "edges_min_internormal_angle_deg": ("edges", "min_internormal_angle_deg"),
     "edges_min_edge_length_mult": ("edges", "min_edge_length_mult"),
+    "edges_min_chain_length_m": ("edges", "min_chain_length_m"),
     "sectors_mode": ("sectors", "mode"),
     "sectors_max_drift_deg": ("sectors", "max_drift_deg"),
-    "stereonet_display_friction_deg": ("stereonet", "display_friction_deg"),
-    "stereonet_min_chain_length_m": ("stereonet", "min_chain_length_m"),
-    "stereonet_exclude_sets": ("stereonet", "exclude_sets"),
+    "kinematics_friction_deg": ("kinematics", "friction_deg"),
     "stereonet_length_weighted": ("stereonet", "length_weighted"),
     "stereonet_dpi": ("stereonet", "dpi"),
     "hazard_grid_cell_m": ("hazard", "grid_cell_m"),
-    "hazard_friction_sweep_deg": ("hazard", "friction_sweep_deg"),
-    "hazard_toppling_phi_deg": ("hazard", "toppling_phi_deg"),
     "point_density_enabled": ("point_density", "enabled"),
     "point_density_radius_m": ("point_density", "radius_m"),
 }
+
+#: Keys this plug may NEVER write (gap analysis section 1.1): the legacy
+#: alias, the key 04 now owns, the two deprecated facet aliases, the
+#: legacy-only keys a default stage 06 refuses when given, the retired
+#: waiver, and the batch switch (--yes stays a CLI flag). A test scans every
+#: built config for them.
+RETIRED_CONFIG_KEYS = (
+    "stereonet.display_friction_deg",
+    "stereonet.min_chain_length_m",
+    "facets.joint_set_max_k",
+    "facets.joint_set_fixed_k",
+    "hazard.friction_sweep_deg",
+    "hazard.toppling_phi_deg",
+    "point_density.area_mode",
+    "joint_sets.allow_provisional_sets",
+    "assume_yes",
+)
+
+#: orientation.reference forms the plug builds (config.py ORIENTATION_REFERENCE_KEYS)
+REFERENCE_MODES = ("reference_point", "direction")
+
+#: The early error for an empty reference (gap analysis section 3.4: stage 03
+#: cannot orient computed normals without it; written to adapter_error.txt).
+EMPTY_REFERENCE_MESSAGE = (
+    "Fill the reference point (E N Z of the scanner or UAV position, on the "
+    "free side of the face). The pipeline cannot orient computed normals "
+    "without it."
+)
+
+ADOPT_HELP = (
+    "'selected_valid' or a JSON object such as {\"K\": 3} or "
+    "{\"method\": \"watson\", \"K\": 3}"
+)
 
 
 def _int_or_none(text, *, what: str):
@@ -124,33 +164,71 @@ def _float_or_none(text, *, what: str):
         raise AdapterError("{0}: {1!r} is not a number (or empty)".format(what, text)) from None
 
 
-def _int_list(text, *, what: str):
-    out = []
-    for item in str(text).split():
+def parse_reference_xyz(text) -> list[float]:
+    """'E N Z' / 'dx dy dz' (spaces or commas) -> three finite floats.
+
+    Empty raises the EMPTY_REFERENCE_MESSAGE so main() writes it to
+    adapter_error.txt and exits 2 before the pipeline is launched.
+    """
+    raw = str(text).strip()
+    if not raw:
+        raise AdapterError(EMPTY_REFERENCE_MESSAGE)
+    parts = [part for part in re.split(r"[\s,;]+", raw) if part]
+    if len(parts) != 3:
+        raise AdapterError(
+            "reference_xyz: expected three numbers 'E N Z' (or 'dx dy dz'), "
+            "separated by spaces or commas, got {0!r}".format(raw)
+        )
+    values: list[float] = []
+    for part in parts:
         try:
-            out.append(int(item))
+            value = float(part)
         except ValueError:
             raise AdapterError(
-                "{0}: {1!r} is not a whole number".format(what, item)
+                "reference_xyz: {0!r} is not a number (in {1!r})".format(part, raw)
             ) from None
-    return out
+        if not math.isfinite(value):
+            raise AdapterError("reference_xyz: {0!r} is not a finite number".format(part))
+        values.append(value)
+    return values
 
 
-def _float_list(text, *, what: str):
-    out = []
-    for item in str(text).split():
-        try:
-            out.append(float(item))
-        except ValueError:
-            raise AdapterError("{0}: {1!r} is not a number".format(what, item)) from None
-    return out
+def orientation_reference(params: dict) -> dict:
+    """The orientation.reference dict: {"reference_point": [E, N, Z]} or
+    {"direction": [dx, dy, dz]} (config.py O1 form, exactly one key)."""
+    mode = str(params.get("reference_mode", "reference_point")).strip()
+    if mode not in REFERENCE_MODES:
+        raise AdapterError(
+            "reference_mode: expected one of {0}, got {1!r}".format(
+                " / ".join(REFERENCE_MODES), mode
+            )
+        )
+    xyz = parse_reference_xyz(params.get("reference_xyz", ""))
+    if mode == "direction" and all(value == 0.0 for value in xyz):
+        raise AdapterError("reference_xyz: a direction cannot be the zero vector")
+    return {mode: xyz}
+
+
+def parse_adopt(text):
+    """'' -> None (key omitted); 'selected_valid' -> that string; otherwise a
+    JSON object ({"K": N} / {"method": m, "K": N} / {"method": m, "criterion": c}).
+    The pipeline's loader validates the object itself."""
+    raw = str(text).strip()
+    if not raw:
+        return None
+    if raw == "selected_valid":
+        return raw
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        raise AdapterError("adopt: expected {0}, got {1!r}".format(ADOPT_HELP, raw)) from None
+    if not isinstance(value, dict):
+        raise AdapterError("adopt: expected {0}, got {1!r}".format(ADOPT_HELP, raw))
+    return value
 
 
 #: fields whose text form needs parsing before it enters the config JSON.
 _CONFIG_PARSERS = {
-    "facets_joint_set_fixed_k": lambda v: _int_or_none(v, what="joint_set_fixed_k"),
-    "stereonet_exclude_sets": lambda v: _int_list(v, what="exclude_sets"),
-    "hazard_friction_sweep_deg": lambda v: _float_list(v, what="friction_sweep_deg"),
     "point_density_radius_m": lambda v: _float_or_none(v, what="point_density radius_m"),
 }
 
@@ -161,21 +239,59 @@ def build_config_overrides(params: dict) -> dict:
     Every exposed field is written explicitly (defaults included) so a run's
     config_overrides.json is a complete record of what the form sent; unexposed
     fields stay at pipeline defaults (PipelineConfig.from_json merges over
-    them). One exception: an empty 'exclude_sets' is left out of the JSON -
-    empty means 'ask at run time' and the omission keeps that intent visible
-    in the file.
+    them). G1 (dd806ff) rules:
+
+    * ``joint_sets_fixed_k`` non-empty -> ``joint_sets.fixed_k`` AND
+      ``joint_sets.k_mode = "fixed"``; empty -> neither key (a null would
+      still be sent and the loader would read it);
+    * ``orientation.reference`` is built from ``reference_mode`` +
+      ``reference_xyz`` and is REQUIRED (empty -> AdapterError before launch);
+    * ``stereonet.exclude_sets`` is the constant ``[-1]`` (exclude nothing,
+      recorded; ``[]`` would make --yes stop on an undecided candidate);
+    * ``joint_sets.adopt`` only when ``adopt`` is non-empty;
+    * the top-level ``assume_yes`` is never written: --yes is a CLI flag.
     """
-    config: dict = {"random_seed": params.get("random_seed", 42)}
+    p = dict(params)
+    config: dict = {"random_seed": p.get("random_seed", 42)}
     for key, (section, field) in _CONFIG_MAP.items():
-        if key not in params:
+        if key not in p:
             continue
-        value = params[key]
+        value = p[key]
         if key in _CONFIG_PARSERS:
             value = _CONFIG_PARSERS[key](value)
-        if key == "stereonet_exclude_sets" and value == []:
-            continue  # empty = ask at run time (the config default)
         config.setdefault(section, {})[field] = value
+
+    fixed_k = _int_or_none(p.get("joint_sets_fixed_k", ""), what="joint_sets_fixed_k")
+    if fixed_k is not None:
+        if fixed_k < 1:
+            raise AdapterError(
+                "joint_sets_fixed_k: must be a whole number >= 1, got {0}".format(fixed_k)
+            )
+        joint_sets = config.setdefault("joint_sets", {})
+        joint_sets["fixed_k"] = fixed_k
+        joint_sets["k_mode"] = "fixed"
+
+    config.setdefault("orientation", {})["reference"] = orientation_reference(p)
+    config.setdefault("stereonet", {})["exclude_sets"] = [-1]
+
+    adopt = parse_adopt(p.get("adopt", ""))
+    if adopt is not None:
+        config.setdefault("joint_sets", {})["adopt"] = adopt
+
+    # self-check: nothing on the blocklist (the batch switch included) is sent
+    assert not set(flat_config_keys(config)) & set(RETIRED_CONFIG_KEYS)
     return config
+
+
+def flat_config_keys(config: dict) -> list[str]:
+    """'section.key' for every entry of a built config (top-level scalars bare)."""
+    keys: list[str] = []
+    for section, value in config.items():
+        if isinstance(value, dict):
+            keys.extend("{0}.{1}".format(section, key) for key in value)
+        else:
+            keys.append(section)
+    return keys
 
 
 # --------------------------------------------------------------------------- #
@@ -216,6 +332,13 @@ def _input_file_from(native_dir: Path) -> str:
     return str(input_file)
 
 
+def _tag_suffix(now: "datetime.datetime | None" = None) -> str:
+    """HHMMSS of the launch, appended to the operator's --tag (G1 2c): the
+    pipeline's run folder is <stamp>[_tag] with exist_ok=False, so a tag
+    repeated within one second would raise there."""
+    return (now or datetime.datetime.now()).strftime("%H%M%S")
+
+
 def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path") -> list[str]:
     """The geohazard_pipeline.main argv for one run (positional input first)."""
     run_dir = Path(run_dir)
@@ -249,8 +372,9 @@ def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path
     if redo:
         argv.extend(["--redo", redo])
     argv.extend(["--runs-dir", str(run_dir)])
-    if str(p.get("tag", "")).strip():
-        argv.extend(["--tag", str(p["tag"]).strip()])
+    tag = str(p.get("tag", "")).strip()
+    if tag:
+        argv.extend(["--tag", "{0}_{1}".format(tag, _tag_suffix())])
     if p.get("batch_yes", False):
         argv.append("--yes")
     return argv
@@ -304,18 +428,20 @@ def collect_outputs(run_dir: Path) -> dict:
         primary="edges.csv",
     )
     put("stereonet_figures", globbed("05_stereonet/*.png"))
-    put(
-        "kinematics",
-        existing(
-            "05_stereonet/kinematic_summary.json",
-            "05_stereonet/sector_kinematics.csv",
-            "05_stereonet/edge_lengths.csv",
-        ),
-        primary="kinematic_summary.json",
-    )
+    # dd806ff writes no 05 table beside the summary that v1 looked for
+    # (sector_kinematics.csv is gone; edge_lengths.csv moved to 06_hazard)
+    put("kinematics", existing("05_stereonet/kinematic_summary.json"))
     put("hazard_maps", globbed("06_hazard/map_*.png"))
-    put("hazard_tables", globbed("06_hazard/grid_cells_*.csv"))
-    put("report", existing("manifest.json"))
+    put(
+        "hazard_tables",
+        globbed("06_hazard/grid_cells_*.csv") + existing("06_hazard/edge_lengths.csv"),
+    )
+    # the run's record: the manifest, the identity card, the resolved config
+    put(
+        "report",
+        existing("manifest.json", "resolved_run.json", "config_used.json"),
+        primary="manifest.json",
+    )
     return outputs
 
 
@@ -324,7 +450,7 @@ def collect_outputs(run_dir: Path) -> dict:
 # --------------------------------------------------------------------------- #
 
 
-def run_geohazard(cli_argv: list[str]) -> int:
+def run_geohazard(cli_argv: list[str], run_dir: "str | Path | None" = None) -> int:
     """Invoke the pipeline in-process. Its prompts use this console."""
     if not (GEOHAZARD_REPO / "geohazard_pipeline" / "main.py").is_file():
         print(
@@ -341,7 +467,19 @@ def run_geohazard(cli_argv: list[str]) -> int:
     try:
         geohazard_main(cli_argv)
     except SystemExit as exc:  # argparse errors, explicit exits
-        return int(exc.code or 0)
+        code = exc.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        # dd806ff stops with SystemExit("<message>") wherever a decision is
+        # required or a config / upstream check fails (gap analysis section
+        # 3.4). Python itself would print the text and exit 1; do the same and
+        # keep the text readable after the console window closes (G1 smoke run).
+        print(str(code), file=sys.stderr, flush=True)
+        if run_dir is not None:
+            _write_error_file(run_dir, str(code))
+        return 1
     return 0
 
 
@@ -371,7 +509,7 @@ def main(argv: "list[str] | None" = None) -> int:
         json.dump(config, handle, indent=2)
 
     print("geohazard_pipeline.main " + " ".join(cli_argv), flush=True)
-    code = run_geohazard(cli_argv)
+    code = run_geohazard(cli_argv, run_dir)
     if code != 0:
         return code
 
