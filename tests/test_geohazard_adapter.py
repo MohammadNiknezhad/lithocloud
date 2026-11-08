@@ -6,15 +6,20 @@ hand-written correct commands.
 
 G1 (2026-11-08): the plug speaks ../geohazard-pipeline at dd806ff
 (docs/specs/engine-geohazard-v2.md section 2.1; docs/specs/geohazard-v2-gap-analysis.md
-section 1). The sibling-dependent tests feed every built config to the
-pipeline's own strict loader and are skipped when the sibling is absent.
+section 1). G2 (2026-11-08): the complete audited form (spec sections 2.3, 2.4;
+params schema v2, two groups) and the full artifact registration (section 2.8).
+The sibling-dependent tests feed every built config to the pipeline's own
+strict loader, check every writable key against its dataclasses, and are
+skipped when the sibling is absent.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -28,6 +33,7 @@ SIBLING_CONFIG = ENGINE_DIR.parents[2] / "geohazard-pipeline" / "geohazard_pipel
 
 #: a plausible UTM reference point (the form's placeholder in configs/README.md)
 REFERENCE = "607760.0 5047840.0 -10.0"
+CLOUD = r"D:\clouds\francon south face.txt"
 
 
 def _load_adapter():
@@ -51,13 +57,67 @@ def engine():
     return load_manifest(ENGINE_DIR)
 
 
-def defaults_for(action: str) -> dict:
+def spec_for(action: str):
     engine = load_manifest(ENGINE_DIR)
-    return load_params(engine.params_path(action)).defaults()
+    return load_params(engine.params_path(action))
+
+
+def defaults_for(action: str) -> dict:
+    return spec_for(action).defaults()
 
 
 def params_with_reference(action: str = "run", **overrides) -> dict:
     return {**defaults_for(action), "reference_xyz": REFERENCE, **overrides}
+
+
+#: the "Frequently used" section, in the order Mohammad gave for G2
+FREQUENT_ORDER = (
+    "to_stage",
+    "reference_mode",
+    "reference_xyz",
+    "facets_use_input_normals",
+    "joint_sets_method_watson",
+    "joint_sets_method_spherical_kmeans",
+    "joint_sets_method_gmm",
+    "joint_sets_k_mode",
+    "joint_sets_fixed_k",
+    "joint_sets_crit_silhouette",
+    "joint_sets_crit_elbow",
+    "joint_sets_crit_ch",
+    "joint_sets_crit_bootstrap",
+    "edges_min_chain_length_m",
+    "stereonet_cat_jj",
+    "stereonet_cat_jf",
+    "stereonet_cat_ff",
+    "stereonet_cat_ju",
+    "stereonet_cat_fu",
+    "stereonet_cat_uu",
+    "stereonet_exclude_sets",
+    "stereonet_ask_exclusion",
+    "kinematics_friction_deg",
+)
+
+#: the eight waivers of gap analysis sections 2.12 / 9.2 (the legacy-mode
+#: waivers are deliberately absent: Audited mode only in G2)
+WAIVER_KEYS = (
+    "orientation_allow_unverified_outward",
+    "facets_allow_input_sign_conflict",
+    "ingest_allow_prefix_matching",
+    "ingest_allow_legacy_resume",
+    "ingest_allow_unverified_fingerprint",
+    "ingest_allow_damaged_source_provenance",
+    "facets_allow_legacy_normal_validity",
+    "convexity_allow_unaudited_estimator",
+)
+
+#: the registered keys of spec section 2.8 (prompt_log and the stand-alone
+#: engine_version key arrive with the driven mode; engine_version.json is
+#: registered under run_manifest in G2)
+OUTPUT_KEYS = (
+    "run_card", "run_manifest", "config_used", "stage_reports", "ingest", "orientation",
+    "facets", "joint_sets", "joint_set_search", "joint_set_figures", "edges", "kinematics",
+    "kinematic_tables", "stereonet_figures", "hazard_tables", "hazard_maps", "layer_guide",
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -72,17 +132,41 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.1.0"                 # G1: the plug fix for dd806ff
+    assert engine.version == "1.2.0"                 # G2: complete form + full registration
     assert engine.action_ids == ("run", "redo_stage")
     assert all(a.interactive for a in engine.actions)  # prompts need a console
     assert "joint-set review" in engine.description
     assert "column mapping, north confirmation" not in engine.description
+    assert "STOPS where a human decision is required" in engine.action("run").description
+    assert "RUN CARD" in engine.action("redo_stage").description
+
+
+def test_the_cloud_input_is_required_and_the_redo_input_is_the_run_card(engine) -> None:
+    (cloud,) = engine.action("run").inputs
+    assert (cloud.key, cloud.type, cloud.optional) == ("cloud", "pointcloud", False)
+    (previous,) = engine.action("redo_stage").inputs
+    assert (previous.key, previous.type) == ("previous_run", "report")
+    assert "{input:previous_run}" in engine.run.command
+    assert "{input:cloud}" in engine.run.command
 
 
 def test_every_params_file_loads(engine) -> None:
     for action in engine.actions:
         spec = load_params(engine.params_path(action))
         assert spec.validate(spec.defaults()) == spec.defaults()
+
+
+@pytest.mark.parametrize("action", ["run", "redo_stage"])
+def test_the_form_has_two_groups_and_a_collapsed_advanced_section(action: str) -> None:
+    spec = spec_for(action)
+    assert spec.groups() == (None, "Advanced")
+    assert spec.is_collapsed("Advanced")
+    frequent = tuple(f.key for f in spec.fields_in(None))
+    expected = FREQUENT_ORDER if action == "run" else ("redo",) + FREQUENT_ORDER
+    assert frequent == expected
+    assert len(spec.fields_in("Advanced")) == 80
+    for field in spec:
+        assert field.help.strip(), field.key                      # every field has help
 
 
 def test_config_defaults_are_transcribed_faithfully() -> None:
@@ -95,72 +179,161 @@ def test_config_defaults_are_transcribed_faithfully() -> None:
     assert p["facets_rg_angle_deg"] == 12.0
     assert p["facets_rg_knn"] == 12
     assert p["facets_rg_min_facet_points"] == 30
-    assert p["joint_sets_k_max"] == 8                 # joint_sets.k_max (was facets.joint_set_max_k)
-    assert p["joint_sets_fixed_k"] == ""              # empty = search K automatically
+    assert p["facets_max_neighbors"] == "auto"
+    assert p["joint_sets_k_mode"] == "auto"
+    assert p["joint_sets_k_min"] == 1
+    assert p["joint_sets_k_max"] == 8
+    assert p["joint_sets_fixed_k"] == 3                 # spec 2.3: shown under 'fixed' only
+    assert (p["joint_sets_method_watson"], p["joint_sets_method_spherical_kmeans"],
+            p["joint_sets_method_gmm"]) == (True, False, False)
+    assert (p["joint_sets_crit_silhouette"], p["joint_sets_crit_elbow"], p["joint_sets_crit_ch"],
+            p["joint_sets_crit_bootstrap"]) == (True, True, True, False)
+    assert p["joint_sets_downstream_source"] == "watson"
+    assert p["joint_sets_stability_bootstraps"] == 10
+    assert p["joint_sets_bootstrap_restarts"] == 10
+    assert p["joint_sets_kmeans_tol"] == 1e-6
     assert p["adopt"] == ""                           # empty = decide at the review
     assert p["reference_mode"] == "reference_point"
     assert p["reference_xyz"] == ""                   # must be filled by the operator
-    assert p["edges_adjacency_tol_mult"] == 2.5
-    assert p["edges_min_internormal_angle_deg"] == 12.0
-    assert p["edges_min_edge_length_mult"] == 4.0
     assert p["edges_min_chain_length_m"] == 0.4       # owned by 04 (was stereonet.min_chain_length_m)
-    assert p["sectors_mode"] == "auto"
-    assert p["sectors_max_drift_deg"] == 15.0
+    assert all(p[k] is True for k in adapter.CATEGORY_FIELDS)
+    assert p["stereonet_exclude_sets"] == ""
+    assert p["stereonet_ask_exclusion"] is False
     assert p["kinematics_friction_deg"] == 34.0       # preset value (decision 7)
-    assert p["stereonet_length_weighted"] is True
-    assert p["stereonet_dpi"] == 300
-    assert p["hazard_grid_cell_m"] == 2.0
-    assert p["point_density_enabled"] is True
-    assert p["point_density_radius_m"] == ""         # None = propose at runtime
+    assert p["kinematics_declared_joint_families"] == ""
+    assert p["kinematics_face_surface_families"] == ""
+    assert (p["hazard_grid_mode_face"], p["hazard_grid_mode_plan"]) == (True, True)
+    assert p["point_density_radius_m"] == ""         # empty = propose at runtime
+    assert all(p[k] is False for k in WAIVER_KEYS)
     assert p["to_stage"] == "06_hazard"              # CLI --to default
     assert p["batch_yes"] is False
+    assert p["tag"] == ""
+
+
+#: shell bounds mirroring config.py (inclusive min/max; an open bound of the
+#: loader is shifted by 0.01 for degrees, 0.001 for lengths and ratios)
+BOUNDS = {
+    "kinematics_friction_deg": (0.01, 89.99),                 # strictly (0, 90)
+    "orientation_min_reference_margin": (0.001, 0.999),       # strictly (0, 1)
+    "joint_sets_fixed_k": (1, None),
+    "joint_sets_k_min": (1, None),
+    "joint_sets_k_max": (1, None),
+    "joint_sets_competitive_margin": (0, None),
+    "joint_sets_stability_bootstraps": (5, 100),
+    "joint_sets_bootstrap_restarts": (3, 200),
+    "joint_sets_criteria_subsample": (1000, None),
+    "joint_sets_kmeans_n_init_min": (1, None),
+    "joint_sets_kmeans_n_init_max": (1, None),
+    "joint_sets_kmeans_tol": (0.000001, 0.999999),            # strictly (0, 1)
+    "joint_sets_em_min_starts": (1, None),
+    "joint_sets_em_max_starts": (1, None),
+    "joint_sets_kappa_precision_deg": (0.001, None),          # > 0
+    "kinematics_interactive_role_tolerance_deg": (0.01, 89.99),
+    "kinematics_face_parallel_candidate_deg": (0, 89.99),     # [0, 90)
+    "kinematics_face_side_margin_deg": (0, 89.99),
+    "kinematics_vertical_ambiguity_margin_deg": (0, 89.99),
+    "kinematics_wedge_min_dihedral_deg": (0, 90),
+    "kinematics_wedge_intersection_tolerance_deg": (0.01, 90),  # (0, 90]
+    "stereonet_planar_dipdir_window_deg": (0.01, 180),        # (0, 180]
+    "stereonet_toppling_strike_window_deg": (0.01, 180),
+    "stereonet_hinge_strike_window_deg": (0.01, 180),
+    "stereonet_hinge_max_plunge_deg": (0, 90),
+    "edges_min_chain_length_m": (0, None),
+    "hazard_grid_cell_m": (0.001, None),                      # (0, inf)
+    "hazard_min_cell_points": (1, None),
+    "hazard_min_cell_resultant": (0.001, 1),                  # (0, 1]
+    "hazard_set_spacing_gap_floor_m": (0, None),
+    "hazard_set_spacing_min_facets": (2, None),
+    "hazard_dpi": (1, None),
+    "point_density_radius_mult_spacing": (0.001, None),
+    "point_density_max_query_nodes": (1, None),
+}
+
+
+def test_bounds_mirror_config_py() -> None:
+    spec = spec_for("run")
+    for key, (low, high) in BOUNDS.items():
+        field = spec.field(key)
+        assert (field.min, field.max) == (low, high), key
+
+
+def test_the_dictated_labels_and_help_texts() -> None:
+    spec = spec_for("run")
+    assert spec.field("facets_use_input_normals").label == (
+        "Use the cloud's own normals (Nx, Ny, Nz) \u2014 signs are verified")
+    assert spec.field("joint_sets_crit_bootstrap").label == (
+        "Bootstrap stability \u2014 slow, doubles stage 03")
+    assert spec.field("stereonet_exclude_sets").label == "Excluded sets"
+    assert spec.field("stereonet_exclude_sets").help == (
+        "Rows 'id dip dipdir tolerance' separated by ';', e.g. '0 62 135 10; 2 80 300 10'. "
+        "Empty = exclude nothing.")
+    assert spec.field("stereonet_ask_exclusion").label == (
+        "Also ask about exclusion at the set-role question (adds x = exclude)")
+    assert "fits every K twice; hours on a wall" in spec.field("joint_sets_method_gmm").help
+    assert "stop here for a wall; resume to 06 later" in spec.field("to_stage").help
+    assert "STOPS" in spec.field("batch_yes").help
+    assert spec.field("reference_mode").choices == ("reference_point", "direction")
+    assert spec.field("joint_sets_k_mode").choices == ("auto", "fixed")
+    assert spec.field("joint_sets_downstream_source").choices == adapter.JOINT_SET_METHODS
+    for key in WAIVER_KEYS:
+        field = spec.field(key)
+        assert field.group == "Advanced" and field.type == "bool" and field.default is False, key
+        assert "WARNING" in field.help, key
+
+
+def test_visibility_rules_match_the_adapters_gates() -> None:
+    """The adapter writes a field only while the form shows it, so its gate
+    table must be the file's visible_when rules, controller defaults included."""
+    spec = spec_for("run")
+    rules = {}
+    for field in spec:
+        if field.visible_when is not None:
+            controller = spec.field(field.visible_when.field)
+            rules[field.key] = (controller.key, controller.default, tuple(field.visible_when.values))
+    assert rules == adapter._GATES
+    assert "batch_yes" in {gate[0] for gate in rules.values()}      # ask_exclusion <- batch mode
+
+
+def test_run_and_redo_share_identical_fields() -> None:
+    run = spec_for("run")
+    redo = spec_for("redo_stage")
+    assert run.keys[0] == "to_stage" and redo.keys[0] == "redo"
+    assert run.keys == redo.keys[1:]
+    for key in run.keys:
+        a, b = run.field(key), redo.field(key)
+        assert a == b, key                   # type, default, bounds, help, label, group, visibility
+
+
+def test_redo_params_add_the_redo_choice(engine) -> None:
+    spec = load_params(engine.params_path("redo_stage"))
+    assert spec.field("redo").choices == adapter.STAGES
+    assert spec.field("redo").group is None
 
 
 RETIRED_PARAM_KEYS = (
+    "in_file",                              # A1: the cloud is the artifact slot with Browse
     "stereonet_display_friction_deg",
     "stereonet_min_chain_length_m",
     "facets_joint_set_max_k",
     "facets_joint_set_fixed_k",
     "hazard_friction_sweep_deg",
     "hazard_toppling_phi_deg",
-    "stereonet_exclude_sets",
+    "hazard_toppling_strike_window_deg",
+    "hazard_min_chain_length_m",
+    "point_density_area_mode",
+    "assume_yes",
 )
 
 
 @pytest.mark.parametrize("action", ["run", "redo_stage"])
-def test_retired_fields_are_gone_and_the_new_ones_present(action: str) -> None:
-    engine = load_manifest(ENGINE_DIR)
-    spec = load_params(engine.params_path(action))
-    assert not set(RETIRED_PARAM_KEYS) & set(spec.keys)
-    for key in ("kinematics_friction_deg", "edges_min_chain_length_m", "joint_sets_k_max",
-                "joint_sets_fixed_k", "reference_mode", "reference_xyz", "adopt"):
-        assert key in spec.keys, key
-    friction = spec.field("kinematics_friction_deg")
-    # the loader wants strictly 0 < phi < 90; the shell's min/max are inclusive,
-    # so the form uses 0.01 / 89.99 (reported in the G1 summary)
-    assert (friction.min, friction.max) == (0.01, 89.99)
-    assert spec.field("edges_min_chain_length_m").min == 0
-    assert spec.field("joint_sets_k_max").min == 1
-    assert spec.field("reference_mode").choices == ("reference_point", "direction")
-    assert "STOPS" in spec.field("batch_yes").help
-
-
-def test_run_and_redo_share_identical_fields() -> None:
-    engine = load_manifest(ENGINE_DIR)
-    run = load_params(engine.params_path("run"))
-    redo = load_params(engine.params_path("redo_stage"))
-    assert run.keys[0] == "in_file" and redo.keys[0] == "redo"
-    assert run.keys[1:] == redo.keys[1:]
-    for key in run.keys[1:]:
-        a, b = run.field(key), redo.field(key)
-        assert (a.type, a.default, a.min, a.max, a.choices, a.help, a.label) == (
-            b.type, b.default, b.min, b.max, b.choices, b.help, b.label), key
-
-
-def test_redo_params_add_the_redo_choice(engine) -> None:
-    spec = load_params(engine.params_path("redo_stage"))
-    assert spec.field("redo").choices == adapter.STAGES
-    assert "in_file" not in spec.keys  # a redo never takes a raw file
+def test_no_legacy_mode_or_retired_field_is_exposed(action: str) -> None:
+    keys = spec_for(action).keys
+    assert not set(RETIRED_PARAM_KEYS) & set(keys)
+    for fragment in ("legacy_mode", "legacy_up", "em_mode", "growth_order", "allow_legacy_growth",
+                     "allow_legacy_single", "allow_legacy_edges", "allow_legacy_kinematics",
+                     "allow_legacy_hazard", "allow_legacy_up"):
+        assert not [k for k in keys if fragment in k], fragment
+    assert "stereonet_toppling_strike_window_deg" in keys       # the stage-05 window stays
 
 
 # --------------------------------------------------------------------------- #
@@ -173,34 +346,64 @@ def test_config_overrides_nest_into_pipeline_sections() -> None:
 
     assert config["random_seed"] == 42
     assert config["facets"]["normal_radius_mult"] == 5.0
-    assert config["joint_sets"]["k_max"] == 8
+    assert config["facets"]["max_neighbors"] == "auto"
+    assert config["joint_sets"]["methods"] == ["watson"]
+    assert config["joint_sets"]["criteria"] == [
+        "silhouette_axial", "elbow_kneedle", "calinski_harabasz_axial"]
+    assert config["joint_sets"]["downstream_source"] == "watson"
+    assert config["joint_sets"]["k_mode"] == "auto"
+    assert "fixed_k" not in config["joint_sets"]                 # hidden under auto
+    assert (config["joint_sets"]["k_min"], config["joint_sets"]["k_max"]) == (1, 8)
+    assert "stability_bootstraps" not in config["joint_sets"]    # hidden without the criterion
+    assert "adopt" not in config["joint_sets"]
     assert config["edges"]["adjacency_tol_mult"] == 2.5
     assert config["edges"]["min_chain_length_m"] == 0.4
     assert config["sectors"]["mode"] == "auto"
     assert config["kinematics"]["friction_deg"] == 34.0
+    assert config["kinematics"]["declared_joint_families"] == []
+    assert config["kinematics"]["face_surface_families"] == []
     assert config["stereonet"]["exclude_sets"] == [-1]          # the constant: exclude nothing
+    assert config["stereonet"]["wedge_edge_categories"] == list(adapter.WEDGE_EDGE_CATEGORIES)
+    assert config["hazard"]["grid_modes"] == ["face", "plan"]
     assert config["orientation"]["reference"] == {"reference_point": [607760.0, 5047840.0, -10.0]}
-    assert config["point_density"]["radius_m"] is None
+    assert "rotation" not in config["orientation"]              # empty text = key omitted
+    assert "multiscale_radii_mult" not in config["facets"]
+    assert "face_override_dip_dipdir" not in config["stereonet"]
+    assert "radius_m" not in config["point_density"]
+    assert "input_normal_orientation" not in config["facets"]   # hidden without input normals
     assert "assume_yes" not in config
+    assert all(config[s][f] is False for s, f in (
+        ("ingest", "allow_prefix_matching"), ("orientation", "allow_unverified_outward"),
+        ("convexity", "allow_unaudited_estimator")))
 
 
 def _every_option(**extra) -> dict:
     return params_with_reference(
-        joint_sets_fixed_k="4", adopt='{"K": 4}', reference_mode="direction",
-        reference_xyz="0.3, -0.5, 0.8", batch_yes=True, point_density_radius_m="1.5", **extra
+        joint_sets_method_spherical_kmeans=True, joint_sets_method_gmm=True,
+        joint_sets_k_mode="fixed", joint_sets_fixed_k=4, joint_sets_crit_bootstrap=True,
+        facets_use_input_normals=True, facets_input_normal_orientation="pipeline",
+        facets_multiscale_radii_mult="3, 5, 8", facets_max_neighbors="64",
+        orientation_rotation_angle_deg="12.5", stereonet_face_override_dip_dipdir="70, 135",
+        stereonet_exclude_sets="0 62 135 10; 2 80 300 10",
+        kinematics_declared_joint_families="1 45 90 10", kinematics_face_surface_families="3 70 200 15",
+        adopt='{"K": 4}', reference_mode="direction", reference_xyz="0.3, -0.5, 0.8",
+        batch_yes=True, point_density_radius_m="1.5", **{k: True for k in WAIVER_KEYS}, **extra
     )
 
 
 @pytest.mark.parametrize("params", [params_with_reference(), _every_option()],
                          ids=["defaults", "every-option"])
-def test_no_code_path_emits_a_retired_key(params: dict) -> None:
+def test_no_code_path_emits_a_retired_or_undeclared_key(params: dict) -> None:
     config = adapter.build_config_overrides(params)
     keys = set(adapter.flat_config_keys(config))
     assert not keys & set(adapter.RETIRED_CONFIG_KEYS), keys & set(adapter.RETIRED_CONFIG_KEYS)
     assert "assume_yes" not in keys
     # the canonical keys are there instead
-    assert {"kinematics.friction_deg", "edges.min_chain_length_m", "joint_sets.k_max",
-            "stereonet.exclude_sets", "orientation.reference"} <= keys
+    assert {"kinematics.friction_deg", "edges.min_chain_length_m", "joint_sets.methods",
+            "joint_sets.criteria", "joint_sets.k_mode", "stereonet.exclude_sets",
+            "stereonet.wedge_edge_categories", "orientation.reference"} <= keys
+    written = {tuple(k.split(".", 1)) for k in keys if "." in k}
+    assert written <= set(adapter.writable_config_keys())
 
 
 def _adapter_code() -> str:
@@ -223,21 +426,194 @@ def test_the_adapter_source_names_no_retired_key_outside_the_blocklist() -> None
         assert dotted not in outside, dotted
         if field:
             assert '"{0}", "{1}"'.format(section, field) not in outside, dotted
+    assert "sector_kinematics" not in code         # the v1 lookup is gone
+    assert "in_file" not in code                   # A1: the cloud is an input slot
 
 
-def test_fixed_k_sets_both_keys_or_neither() -> None:
-    config = adapter.build_config_overrides(params_with_reference(joint_sets_fixed_k=""))
-    assert "fixed_k" not in config["joint_sets"]
-    assert "k_mode" not in config["joint_sets"]
+# -- record parser ----------------------------------------------------------- #
 
-    config = adapter.build_config_overrides(params_with_reference(joint_sets_fixed_k="4"))
-    assert config["joint_sets"]["fixed_k"] == 4
-    assert config["joint_sets"]["k_mode"] == "fixed"
 
-    with pytest.raises(adapter.AdapterError, match="whole number"):
-        adapter.build_config_overrides(params_with_reference(joint_sets_fixed_k="four"))
+@pytest.mark.parametrize("text", [
+    "0 62 135 10; 2 80 300 10",
+    "0, 62, 135, 10 ; 2, 80, 300, 10",
+    " 0 62 135 10 ;\n2\t80 300 10 ;",
+])
+def test_record_rows_become_config_entries(text: str) -> None:
+    assert adapter.parse_records(text, what="x") == [
+        {"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0},
+        {"id": 2, "dip": 80.0, "dip_direction": 300.0, "tolerance_deg": 10.0},
+    ]
+    assert adapter.parse_records("", what="x") == []
+    assert adapter.parse_records("   ", what="x") == []
+    # the loader's boundary values pass: dip 0 and 90, dipdir 0, tolerance 90
+    assert adapter.parse_records("5 0 0 90; 6 90 359.9 0.5", what="x") == [
+        {"id": 5, "dip": 0.0, "dip_direction": 0.0, "tolerance_deg": 90.0},
+        {"id": 6, "dip": 90.0, "dip_direction": 359.9, "tolerance_deg": 0.5},
+    ]
+
+
+@pytest.mark.parametrize(("text", "message"), [
+    ("0 62 135", "four numbers"),
+    ("0 62 135 10 4", "four numbers"),
+    ("-1 62 135 10", "id must be a whole number >= 0"),
+    ("1.5 62 135 10", "not a whole number"),
+    ("a 62 135 10", "not a whole number"),
+    ("0 91 135 10", r"dip must lie in \[0, 90\]"),
+    ("0 -1 135 10", r"dip must lie in \[0, 90\]"),
+    ("0 62 360 10", r"dip_direction must lie in \[0, 360\)"),
+    ("0 62 -5 10", r"dip_direction must lie in \[0, 360\)"),
+    ("0 62 135 0", r"tolerance_deg must lie in \(0, 90\]"),
+    ("0 62 135 91", r"tolerance_deg must lie in \(0, 90\]"),
+    ("0 62 nan 10", "not a finite number"),
+    ("0 x 135 10", "not a number"),
+])
+def test_record_bounds_are_the_loaders_own(text: str, message: str) -> None:
+    with pytest.raises(adapter.AdapterError, match="exclusions: .*" + message):
+        adapter.parse_records(text, what="exclusions")
+
+
+def test_exclude_sets_empty_minus_one_or_entries() -> None:
+    build = adapter.build_config_overrides
+    assert build(params_with_reference())["stereonet"]["exclude_sets"] == [-1]
+    assert build(params_with_reference(stereonet_ask_exclusion=True))["stereonet"]["exclude_sets"] == []
+    # ask_exclusion is hidden in batch mode (visible_when batch_yes in [false]): not applied
+    assert build(params_with_reference(stereonet_ask_exclusion=True, batch_yes=True)
+                 )["stereonet"]["exclude_sets"] == [-1]
+    assert build(params_with_reference(stereonet_exclude_sets="0 62 135 10; 2 80 300 10",
+                                       stereonet_ask_exclusion=True))["stereonet"]["exclude_sets"] == [
+        {"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0},
+        {"id": 2, "dip": 80.0, "dip_direction": 300.0, "tolerance_deg": 10.0},
+    ]
+    with pytest.raises(adapter.AdapterError, match="stereonet_exclude_sets: row '0 62'"):
+        build(params_with_reference(stereonet_exclude_sets="0 62"))
+
+
+def test_the_family_lists_use_the_same_parser() -> None:
+    config = adapter.build_config_overrides(params_with_reference(
+        kinematics_declared_joint_families="1 45 90 10", kinematics_face_surface_families=""))
+    assert config["kinematics"]["declared_joint_families"] == [
+        {"id": 1, "dip": 45.0, "dip_direction": 90.0, "tolerance_deg": 10.0}]
+    assert config["kinematics"]["face_surface_families"] == []
+    with pytest.raises(adapter.AdapterError, match="kinematics_face_surface_families: row"):
+        adapter.build_config_overrides(params_with_reference(kinematics_face_surface_families="3 70 200"))
+
+
+# -- methods / criteria / categories / grid modes ---------------------------- #
+
+
+def test_methods_criteria_categories_follow_the_pipelines_order() -> None:
+    config = adapter.build_config_overrides(params_with_reference(
+        joint_sets_method_watson=False, joint_sets_method_gmm=True,
+        joint_sets_method_spherical_kmeans=True, joint_sets_downstream_source="gmm",
+        joint_sets_crit_silhouette=False, joint_sets_crit_bootstrap=True,
+        stereonet_cat_jj=False, stereonet_cat_uu=False, hazard_grid_mode_face=False))
+    assert config["joint_sets"]["methods"] == ["spherical_kmeans", "gmm"]
+    assert config["joint_sets"]["criteria"] == ["elbow_kneedle", "calinski_harabasz_axial",
+                                                "bootstrap_stability"]
+    assert config["stereonet"]["wedge_edge_categories"] == [
+        "joint-face", "face-face", "joint-unresolved", "face-unresolved"]
+    assert config["hazard"]["grid_modes"] == ["plan"]
+    assert (config["joint_sets"]["stability_bootstraps"], config["joint_sets"]["bootstrap_restarts"]) == (10, 10)
+
+
+def test_none_ticked_is_an_early_error() -> None:
+    none_m = {k: False for k in adapter.METHOD_FIELDS}
+    with pytest.raises(adapter.AdapterError, match="joint_sets.methods: tick at least one"):
+        adapter.build_config_overrides(params_with_reference(**none_m))
+    none_c = {k: False for k in adapter.CRITERION_FIELDS}
+    with pytest.raises(adapter.AdapterError, match="joint_sets.criteria: tick at least one"):
+        adapter.build_config_overrides(params_with_reference(**none_c))
+    none_cat = {k: False for k in adapter.CATEGORY_FIELDS}
+    with pytest.raises(adapter.AdapterError, match="wedge_edge_categories: tick at least one"):
+        adapter.build_config_overrides(params_with_reference(**none_cat))
+    none_g = {k: False for k in adapter.GRID_MODE_FIELDS}
+    with pytest.raises(adapter.AdapterError, match="hazard.grid_modes: tick at least one"):
+        adapter.build_config_overrides(params_with_reference(**none_g))
+
+
+def test_downstream_source_must_be_a_ticked_method() -> None:
+    with pytest.raises(adapter.AdapterError, match="'gmm' is not a ticked method \\(watson\\)"):
+        adapter.build_config_overrides(params_with_reference(joint_sets_downstream_source="gmm"))
+    config = adapter.build_config_overrides(params_with_reference(
+        joint_sets_downstream_source="gmm", joint_sets_method_gmm=True))
+    assert config["joint_sets"]["downstream_source"] == "gmm"
+
+
+# -- hidden fields are gated on their controller, never on emptiness -------- #
+
+
+def test_fixed_k_is_written_only_under_k_mode_fixed() -> None:
+    build = adapter.build_config_overrides
+    hidden = build(params_with_reference(joint_sets_k_mode="auto", joint_sets_fixed_k=4))["joint_sets"]
+    assert "fixed_k" not in hidden and hidden["k_mode"] == "auto"
+    assert (hidden["k_min"], hidden["k_max"]) == (1, 8)
+
+    shown = build(params_with_reference(joint_sets_k_mode="fixed", joint_sets_fixed_k=4))["joint_sets"]
+    assert (shown["fixed_k"], shown["k_mode"]) == (4, "fixed")
+    assert "k_min" not in shown and "k_max" not in shown       # hidden under fixed
+
+    with pytest.raises(adapter.AdapterError, match="needs a whole number >= 1"):
+        build(params_with_reference(joint_sets_k_mode="fixed", joint_sets_fixed_k=""))
     with pytest.raises(adapter.AdapterError, match=">= 1"):
-        adapter.build_config_overrides(params_with_reference(joint_sets_fixed_k="0"))
+        build(params_with_reference(joint_sets_k_mode="fixed", joint_sets_fixed_k=0))
+    with pytest.raises(adapter.AdapterError, match="whole number"):
+        build(params_with_reference(joint_sets_k_mode="fixed", joint_sets_fixed_k="four"))
+    with pytest.raises(adapter.AdapterError, match="joint_sets_k_mode"):
+        build(params_with_reference(joint_sets_k_mode="legacy"))
+
+
+def test_bootstrap_and_input_normal_keys_follow_their_controllers() -> None:
+    build = adapter.build_config_overrides
+    off = build(params_with_reference(joint_sets_stability_bootstraps=50))
+    assert "stability_bootstraps" not in off["joint_sets"]
+    assert "bootstrap_restarts" not in off["joint_sets"]
+    on = build(params_with_reference(joint_sets_crit_bootstrap=True, joint_sets_stability_bootstraps=50))
+    assert on["joint_sets"]["stability_bootstraps"] == 50
+    assert "bootstrap_stability" in on["joint_sets"]["criteria"]
+
+    off = build(params_with_reference(facets_input_normal_orientation="pipeline"))
+    assert "input_normal_orientation" not in off["facets"]
+    assert "invalid_input_normal_policy" not in off["facets"]
+    on = build(params_with_reference(facets_use_input_normals=True,
+                                     facets_input_normal_orientation="pipeline"))
+    assert on["facets"]["use_input_normals"] is True
+    assert on["facets"]["input_normal_orientation"] == "pipeline"
+    assert on["facets"]["invalid_input_normal_policy"] == "fail"
+
+
+# -- text fields: empty = key omitted ---------------------------------------- #
+
+
+def test_text_fields_parse_or_are_omitted() -> None:
+    config = adapter.build_config_overrides(_every_option())
+    assert config["facets"]["multiscale_radii_mult"] == [3.0, 5.0, 8.0]
+    assert config["facets"]["max_neighbors"] == 64
+    assert config["orientation"]["rotation"] == {"angle_deg": 12.5, "pivot": "centroid"}
+    assert config["stereonet"]["face_override_dip_dipdir"] == [70.0, 135.0]
+    assert config["point_density"]["radius_m"] == 1.5
+    for mode in ("auto", "fixed_radius"):
+        assert adapter.build_config_overrides(
+            params_with_reference(facets_max_neighbors=mode))["facets"]["max_neighbors"] == mode
+
+
+@pytest.mark.parametrize(("key", "value", "message"), [
+    ("facets_max_neighbors", "0", "positive whole number"),
+    ("facets_max_neighbors", "big", "facets_max_neighbors"),
+    ("facets_max_neighbors", "", "facets_max_neighbors"),
+    ("facets_multiscale_radii_mult", "3, x", "not a number"),
+    ("orientation_rotation_angle_deg", "north", "not a number"),
+    ("stereonet_face_override_dip_dipdir", "70", "two numbers"),
+    ("stereonet_face_override_dip_dipdir", "70 135 2", "two numbers"),
+    ("point_density_radius_m", "0", "must be > 0"),
+    ("point_density_radius_m", "-1", "must be > 0"),
+    ("point_density_radius_m", "wide", "not a number"),
+])
+def test_bad_text_fields_are_early_errors(key: str, value: str, message: str) -> None:
+    with pytest.raises(adapter.AdapterError, match=message):
+        adapter.build_config_overrides(params_with_reference(**{key: value}))
+
+
+# -- reference / adopt (G1) -------------------------------------------------- #
 
 
 @pytest.mark.parametrize("text", ["1.5, 2, 3", "1.5 2 3", "1.5,2,3", " 1.5 ,2\t3 "])
@@ -285,45 +661,122 @@ def test_adopt_is_omitted_a_string_or_a_json_object() -> None:
 def test_an_empty_reference_stops_before_the_pipeline_is_launched(tmp_path: Path, monkeypatch) -> None:
     """The early error goes to adapter_error.txt with exit 2; run_geohazard is never called
     and no config_overrides.json is written."""
-    def never(_argv):
+    def never(_argv, _run_dir=None):
         raise AssertionError("the pipeline must not be launched")
 
     monkeypatch.setattr(adapter, "run_geohazard", never)
     params_file = tmp_path / "params.json"
-    params_file.write_text(
-        json.dumps({**defaults_for("run"), "in_file": r"D:\clouds\a.txt"}), encoding="utf-8"
-    )
+    params_file.write_text(json.dumps(defaults_for("run")), encoding="utf-8")
     run_dir = tmp_path / "run"
     run_dir.mkdir()
 
-    rc = adapter.main(["run", "--params", str(params_file), "--out", str(run_dir)])
+    rc = adapter.main(["run", "--params", str(params_file), "--out", str(run_dir),
+                       "--cloud=" + CLOUD])
 
     assert rc == 2
     assert (run_dir / "adapter_error.txt").read_text(encoding="utf-8") == (
         "ERROR: " + adapter.EMPTY_REFERENCE_MESSAGE + "\n")
     assert not (run_dir / "config_overrides.json").exists()
     assert not (run_dir / "outputs.json").exists()
+    assert not (run_dir / "engine_version.json").exists()
 
 
 # --------------------------------------------------------------------------- #
-# The pipeline's own strict loader (sibling-dependent): the proof the plug
+# The pipeline's own config module (sibling-dependent): the proof the plug
 # speaks dd806ff
 # --------------------------------------------------------------------------- #
 
 
-def _pipeline_config_class():
+def _pipeline_config_module():
     repo = str(SIBLING_CONFIG.parents[1])
     sys.path.insert(0, repo)
     try:
-        from geohazard_pipeline.config import PipelineConfig   # read-only import
+        import geohazard_pipeline.config as config_module   # read-only import
     finally:
         sys.path.remove(repo)
-    return PipelineConfig
+    return config_module
+
+
+@sibling
+def test_every_writable_key_exists_in_config_py_at_dd806ff() -> None:
+    """KEY-EXISTENCE: every (section, field) the adapter can write is a dataclass
+    field of the pipeline's config; every list name is in config.py's own tuples."""
+    cfg_mod = _pipeline_config_module()
+    base = cfg_mod.PipelineConfig()
+    for section, field in adapter.writable_config_keys():
+        sub = getattr(base, section)
+        assert dataclasses.is_dataclass(sub), section
+        assert field in {f.name for f in dataclasses.fields(sub)}, (section, field)
+    assert adapter.JOINT_SET_METHODS == cfg_mod.JOINT_SET_METHODS
+    assert adapter.JOINT_SET_CRITERIA == cfg_mod.JOINT_SET_CRITERIA
+    assert adapter.WEDGE_EDGE_CATEGORIES == cfg_mod._MODE_LIST_SETS["stereonet.wedge_edge_categories"][0]
+    assert adapter.GRID_MODES == cfg_mod._MODE_LIST_SETS["hazard.grid_modes"][0]
+    assert adapter.RECORD_KEYS == cfg_mod.FAMILY_ENTRY_KEYS
+    assert tuple(adapter.METHOD_FIELDS.values()) == cfg_mod.JOINT_SET_METHODS        # the order too
+    assert tuple(adapter.CRITERION_FIELDS.values()) == cfg_mod.JOINT_SET_CRITERIA
+    assert tuple(adapter.CATEGORY_FIELDS.values()) == adapter.WEDGE_EDGE_CATEGORIES
+    assert tuple(adapter.GRID_MODE_FIELDS.values()) == adapter.GRID_MODES
+    assert adapter.REFERENCE_MODES == cfg_mod.ORIENTATION_REFERENCE_KEYS
+    assert set(spec_for("run").field("joint_sets_k_mode").choices) == set(cfg_mod.JOINT_SET_K_MODES)
+    assert set(spec_for("run").field("kinematics_local_face_fallback").choices) == set(
+        cfg_mod.LOCAL_FACE_FALLBACK_MODES)
+    assert set(spec_for("run").field("facets_input_normal_orientation").choices) == set(
+        cfg_mod.INPUT_NORMAL_ORIENTATION_MODES)
+    assert set(spec_for("run").field("facets_invalid_input_normal_policy").choices) == set(
+        cfg_mod.INVALID_INPUT_NORMAL_POLICIES)
+    assert set(spec_for("run").field("point_density_kernel").choices) == set(
+        cfg_mod._MODE_SETS["point_density.kernel"])
+    assert set(spec_for("run").field("sectors_mode").choices) == set(cfg_mod._MODE_SETS["sectors.mode"])
+
+
+#: form defaults that are NOT the dataclass default, each with its reason
+TRANSCRIPTION_EXCEPTIONS = {
+    "kinematics_friction_deg": "audited preset 34.0 (decision 7); the engine's None means 30",
+    "joint_sets_fixed_k": "spec 2.3: 3 shown under K mode 'fixed'; the engine's None = unset",
+}
+
+
+@sibling
+def test_every_scalar_default_is_the_dataclass_default() -> None:
+    """Transcription, not invention: every scalar field's default equals the
+    config.py default at dd806ff, except the two documented ones; an empty text
+    field stands for the engine's own None / empty tuple."""
+    cfg_mod = _pipeline_config_module()
+    base = cfg_mod.PipelineConfig()
+    spec = spec_for("run")
+    for key, (section, field) in adapter._CONFIG_MAP.items():
+        form_default = spec.field(key).default
+        engine_default = getattr(getattr(base, section), field)
+        if key in TRANSCRIPTION_EXCEPTIONS:
+            assert form_default != engine_default, key
+            continue
+        if spec.field(key).type == "str" and form_default == "":
+            assert engine_default in (None, ()), (key, engine_default)
+            continue
+        assert form_default == engine_default, (key, form_default, engine_default)
+    config = adapter.build_config_overrides(params_with_reference())
+    assert tuple(config["joint_sets"]["criteria"]) == cfg_mod.JOINT_SET_DEFAULT_CRITERIA
+    assert tuple(config["joint_sets"]["methods"]) == base.joint_sets.methods
+    assert tuple(config["stereonet"]["wedge_edge_categories"]) == base.stereonet.wedge_edge_categories
+    assert tuple(config["hazard"]["grid_modes"]) == base.hazard.grid_modes
+    assert config["random_seed"] == base.random_seed
 
 
 STRICT_CASES = {
     "defaults": {},
-    "fixed_k": {"joint_sets_fixed_k": "4"},
+    "all_methods": {"joint_sets_method_spherical_kmeans": True, "joint_sets_method_gmm": True},
+    "fixed_k": {"joint_sets_k_mode": "fixed", "joint_sets_fixed_k": 4},
+    "bootstrap": {"joint_sets_crit_bootstrap": True},
+    "families_exclusions": {"stereonet_exclude_sets": "0 62 135 10; 2 80 300 10",
+                            "kinematics_declared_joint_families": "1 45 90 10",
+                            "kinematics_face_surface_families": "3 70 200 15"},
+    "ask_exclusion": {"stereonet_ask_exclusion": True},
+    "all_waivers": {k: True for k in WAIVER_KEYS},
+    "text_fields": {"facets_multiscale_radii_mult": "3, 5, 8", "orientation_rotation_angle_deg": "12.5",
+                    "stereonet_face_override_dip_dipdir": "70, 135", "facets_max_neighbors": "64",
+                    "point_density_radius_m": "1.5"},
+    "input_normals": {"facets_use_input_normals": True, "facets_input_normal_orientation": "pipeline",
+                      "facets_invalid_input_normal_policy": "replace_with_computed"},
     "adopt_string": {"adopt": "selected_valid"},
     "adopt_object": {"adopt": '{"K": 3}'},
     "direction": {"reference_mode": "direction", "reference_xyz": "0.3 -0.5 0.8"},
@@ -335,7 +788,7 @@ STRICT_CASES = {
 def test_the_pipelines_strict_loader_accepts_every_built_config(
     tmp_path: Path, capsys, case: str
 ) -> None:
-    PipelineConfig = _pipeline_config_class()
+    PipelineConfig = _pipeline_config_module().PipelineConfig
     config = adapter.build_config_overrides(params_with_reference(**STRICT_CASES[case]))
     path = tmp_path / "config_overrides.json"
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
@@ -351,17 +804,72 @@ def test_the_pipelines_strict_loader_accepts_every_built_config(
     assert cfg.stereonet.display_friction_deg is None
     assert cfg.edges.min_chain_length_m == 0.4
     assert cfg.stereonet.min_chain_length_m == 0.0
-    assert cfg.joint_sets.k_max == 8
-    assert cfg.stereonet.exclude_sets == (-1,)
     assert cfg.hazard.friction_sweep_deg == (25.0, 30.0, 35.0, 40.0)   # the engine default, untouched
     assert cfg.assume_yes is False
-    assert "facets.joint_set_max_k" not in getattr(cfg, "deprecated_keys_used", ())
+    assert not getattr(cfg, "deprecated_keys_used", ())
     given = set(getattr(cfg, "given_keys", ()))
     assert not given & set(adapter.RETIRED_CONFIG_KEYS)
+    assert cfg.joint_sets.downstream_source == "watson"
+    assert cfg.stereonet.wedge_edge_categories == adapter.WEDGE_EDGE_CATEGORIES
+    assert cfg.hazard.grid_modes == ("face", "plan")
+
+    overrides = STRICT_CASES[case]
+    if case == "all_methods":
+        assert cfg.joint_sets.methods == ("watson", "spherical_kmeans", "gmm")
+    else:
+        assert cfg.joint_sets.methods == ("watson",)
     if case == "fixed_k":
         assert (cfg.joint_sets.fixed_k, cfg.joint_sets.k_mode) == (4, "fixed")
+        assert "joint_sets.k_min" not in given and "joint_sets.k_max" not in given
     else:
         assert (cfg.joint_sets.fixed_k, cfg.joint_sets.k_mode) == (None, "auto")
+        assert (cfg.joint_sets.k_min, cfg.joint_sets.k_max) == (1, 8)
+    if case == "bootstrap":
+        assert cfg.joint_sets.criteria == adapter.JOINT_SET_CRITERIA
+        assert "joint_sets.stability_bootstraps" in given
+    else:
+        assert cfg.joint_sets.criteria == ("silhouette_axial", "elbow_kneedle", "calinski_harabasz_axial")
+        assert "joint_sets.stability_bootstraps" not in given
+    if case == "families_exclusions":
+        assert cfg.stereonet.exclude_sets == (
+            {"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0},
+            {"id": 2, "dip": 80.0, "dip_direction": 300.0, "tolerance_deg": 10.0})
+        assert cfg.kinematics.declared_joint_families == (
+            {"id": 1, "dip": 45.0, "dip_direction": 90.0, "tolerance_deg": 10.0},)
+        assert cfg.kinematics.face_surface_families == (
+            {"id": 3, "dip": 70.0, "dip_direction": 200.0, "tolerance_deg": 15.0},)
+    elif case == "ask_exclusion":
+        assert cfg.stereonet.exclude_sets == ()
+    else:
+        assert cfg.stereonet.exclude_sets == (-1,)
+        assert cfg.kinematics.declared_joint_families == ()
+        assert cfg.kinematics.face_surface_families == ()
+    if case == "all_waivers":
+        for key in WAIVER_KEYS:
+            section, field = adapter._CONFIG_MAP[key]
+            assert getattr(getattr(cfg, section), field) is True, key
+    else:
+        assert cfg.orientation.allow_unverified_outward is False
+        assert cfg.ingest.allow_prefix_matching is False
+    if case == "text_fields":
+        assert cfg.facets.multiscale_radii_mult == (3.0, 5.0, 8.0)
+        assert cfg.facets.max_neighbors == 64
+        assert cfg.orientation.rotation == {"angle_deg": 12.5, "pivot": "centroid"}
+        assert cfg.stereonet.face_override_dip_dipdir == (70.0, 135.0)
+        assert cfg.point_density.radius_m == 1.5
+    else:
+        assert cfg.facets.multiscale_radii_mult == ()
+        assert cfg.facets.max_neighbors == "auto"
+        assert cfg.orientation.rotation is None
+        assert cfg.stereonet.face_override_dip_dipdir is None
+        assert cfg.point_density.radius_m is None
+    if case == "input_normals":
+        assert cfg.facets.use_input_normals is True
+        assert cfg.facets.input_normal_orientation == "pipeline"
+        assert cfg.facets.invalid_input_normal_policy == "replace_with_computed"
+    else:
+        assert cfg.facets.use_input_normals is False
+        assert "facets.input_normal_orientation" not in given
     if case == "adopt_string":
         assert cfg.joint_sets.adopt == "selected_valid"
     elif case == "adopt_object":
@@ -372,6 +880,7 @@ def test_the_pipelines_strict_loader_accepts_every_built_config(
         assert cfg.orientation.reference == {"direction": [0.3, -0.5, 0.8]}
     else:
         assert cfg.orientation.reference == {"reference_point": [607760.0, 5047840.0, -10.0]}
+    assert set(overrides) <= set(spec_for("run").keys)        # every case is a real form key
 
 
 @sibling
@@ -410,61 +919,73 @@ def test_a_pipeline_stop_with_a_message_is_exit_1_and_persisted(tmp_path: Path, 
 @sibling
 def test_the_strict_loader_still_refuses_what_the_old_plug_sent(tmp_path: Path) -> None:
     """Why G1 exists: the v1 keys are refused or warned on at dd806ff."""
-    PipelineConfig = _pipeline_config_class()
+    PipelineConfig = _pipeline_config_module().PipelineConfig
     path = tmp_path / "old.json"
     path.write_text(json.dumps({"stereonet": {"exclude_sets": [2]}}), encoding="utf-8")
     with pytest.raises(SystemExit, match="bare set id"):
         PipelineConfig.from_json(path)
 
 
+@sibling
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+def test_pipeline_version_reads_the_siblings_head() -> None:
+    info = adapter.pipeline_version()
+    assert info["engine"] == "geohazard"
+    assert re.fullmatch(r"[0-9a-f]{40}", info["pipeline_commit"]), info
+    assert isinstance(info["dirty"], bool)
+    assert "git_error" not in info
+
+
 # --------------------------------------------------------------------------- #
-# Command building (the two acceptance string-compares)
+# Command building (the acceptance string-compares)
 # --------------------------------------------------------------------------- #
 
 
 def test_fresh_run_to_03_matches_a_hand_written_command(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(adapter, "_tag_suffix", lambda now=None: "101112")
-    params = {
-        **defaults_for("run"),
-        "in_file": r"D:\clouds\francon south face.txt",
-        "to_stage": "03_facets",
-        "tag": "test",
-    }
-    argv = adapter.build_cli_argv("run", params, {}, tmp_path)
+    params = {**defaults_for("run"), "to_stage": "03_facets", "tag": "test"}
+    argv = adapter.build_cli_argv("run", params, {"cloud": CLOUD}, tmp_path)
 
     hand_written = [
-        r"D:\clouds\francon south face.txt",
+        CLOUD,
         "--config", str(tmp_path / "config_overrides.json"),
         "--to", "03_facets",
         "--runs-dir", str(tmp_path),
         "--tag", "test_101112",
     ]
     assert argv == hand_written
-    assert r"D:\clouds\francon south face.txt" in argv  # spaces intact
+    assert CLOUD in argv  # spaces intact
 
 
 def test_the_tag_gets_the_launch_time_suffix(tmp_path: Path) -> None:
-    params = {**defaults_for("run"), "in_file": "a.txt", "tag": "wall"}
-    argv = adapter.build_cli_argv("run", params, {}, tmp_path)
+    params = {**defaults_for("run"), "tag": "wall"}
+    argv = adapter.build_cli_argv("run", params, {"cloud": "a.txt"}, tmp_path)
     tag = argv[argv.index("--tag") + 1]
     assert re.fullmatch(r"wall_\d{6}", tag), tag
     assert adapter._tag_suffix(__import__("datetime").datetime(2026, 11, 8, 9, 5, 7)) == "090507"
 
 
+def _previous_run(root: Path) -> Path:
+    """A previous studio run: studio run folder > native folder > stages; the
+    run_card (resolved_run.json) is the picked artifact."""
+    native = root / "old_studio_run" / "2026-08-20_10-00-00"
+    (native / "05_stereonet").mkdir(parents=True)
+    (native / "manifest.json").write_text(
+        json.dumps({"input_file": r"D:\clouds\cloud.las"}), encoding="utf-8")
+    (native / "resolved_run.json").write_text("{}", encoding="utf-8")
+    (root / "old_studio_run" / "manifest.json").write_text("{}", encoding="utf-8")   # the studio's own
+    return native
+
+
 def test_resume_redo_05_matches_a_hand_written_command(tmp_path: Path) -> None:
-    # fabricate the previous run: studio run folder > native folder > stages
-    old_native = tmp_path / "old_studio_run" / "2026-08-20_10-00-00"
-    (old_native / "05_stereonet").mkdir(parents=True)
-    (old_native / "manifest.json").write_text(
-        json.dumps({"input_file": r"D:\clouds\cloud.las"}), encoding="utf-8"
-    )
-    report_artifact = old_native / "manifest.json"
+    old_native = _previous_run(tmp_path)
+    run_card = old_native / "resolved_run.json"
 
     new_run = tmp_path / "new_studio_run"
     new_run.mkdir()
     params = {**defaults_for("redo_stage"), "redo": "05_stereonet", "batch_yes": True}
     argv = adapter.build_cli_argv(
-        "redo_stage", params, {"previous": str(report_artifact)}, new_run
+        "redo_stage", params, {"previous_run": str(run_card)}, new_run
     )
 
     hand_written = [
@@ -479,13 +1000,11 @@ def test_resume_redo_05_matches_a_hand_written_command(tmp_path: Path) -> None:
     assert argv == hand_written
 
 
-def test_run_requires_exactly_one_input(tmp_path: Path) -> None:
-    with pytest.raises(adapter.AdapterError, match="exactly ONE input"):
+def test_run_requires_the_cloud_input(tmp_path: Path) -> None:
+    with pytest.raises(adapter.AdapterError, match="pick the point cloud"):
         adapter.build_cli_argv("run", defaults_for("run"), {}, tmp_path)
-
-    params = {**defaults_for("run"), "in_file": "a.txt"}
-    with pytest.raises(adapter.AdapterError, match="exactly ONE input"):
-        adapter.build_cli_argv("run", params, {"cloud": "b.laz"}, tmp_path)
+    with pytest.raises(adapter.AdapterError, match="pick the point cloud"):
+        adapter.build_cli_argv("run", defaults_for("run"), {"cloud": "  "}, tmp_path)
 
 
 def test_run_accepts_a_picked_artifact(tmp_path: Path) -> None:
@@ -498,18 +1017,11 @@ def test_run_accepts_a_picked_artifact(tmp_path: Path) -> None:
     assert "--resume" not in argv
 
 
-def test_redo_walks_up_to_the_native_folder(tmp_path: Path) -> None:
-    """The picked artifact may be deep inside a stage folder."""
-    native = tmp_path / "studio_run" / "2026-08-20_10-00-00"
-    (native / "03_facets").mkdir(parents=True)
-    (native / "manifest.json").write_text(
-        json.dumps({"input_file": "cloud.txt"}), encoding="utf-8"
-    )
-    # the studio run folder above it also has a manifest.json (the studio's own)
-    (tmp_path / "studio_run" / "manifest.json").write_text("{}", encoding="utf-8")
-    deep_artifact = native / "03_facets" / "facets.csv"
+def test_redo_walks_up_from_the_run_card_or_any_deeper_artifact(tmp_path: Path) -> None:
+    native = _previous_run(tmp_path)
+    assert adapter._native_run_dir_of(str(native / "resolved_run.json")) == native.resolve()
+    deep_artifact = native / "05_stereonet" / "wedge_chains.csv"
     deep_artifact.write_text("a,b\n", encoding="utf-8")
-
     assert adapter._native_run_dir_of(str(deep_artifact)) == native.resolve()
 
 
@@ -518,23 +1030,27 @@ def test_redo_rejects_a_file_outside_any_run(tmp_path: Path) -> None:
     stray.write_text("x", encoding="utf-8")
     with pytest.raises(adapter.AdapterError, match="not inside a geohazard run"):
         adapter._native_run_dir_of(str(stray))
+    with pytest.raises(adapter.AdapterError, match="run_card"):
+        adapter._native_run_dir_of("")
 
 
 def test_redo_reports_a_manifest_without_input_file(tmp_path: Path) -> None:
     native = tmp_path / "2026-08-20_10-00-00"
     (native / "05_stereonet").mkdir(parents=True)
     (native / "manifest.json").write_text("{}", encoding="utf-8")
+    (native / "resolved_run.json").write_text("{}", encoding="utf-8")
 
     params = {**defaults_for("redo_stage")}
     with pytest.raises(adapter.AdapterError, match="no input_file"):
         adapter.build_cli_argv(
-            "redo_stage", params, {"previous": str(native / "manifest.json")}, tmp_path
+            "redo_stage", params, {"previous_run": str(native / "resolved_run.json")}, tmp_path
         )
 
 
 # --------------------------------------------------------------------------- #
 # outputs.json collection - on the file list of a real dd806ff run
-# (gap analysis section 7, run A: multi_facet.txt to 06)
+# (gap analysis section 7: run A multi_facet.txt to 06, plus run B's
+# 03_facets/joint_sets/<method>/ folders and comparison.csv)
 # --------------------------------------------------------------------------- #
 
 DD806FF_TREE = {
@@ -543,7 +1059,8 @@ DD806FF_TREE = {
     2: ["02_orientation/_DONE.json", "02_orientation/orientation.json"],
     3: ["03_facets/_DONE.json", "03_facets/facets.csv", "03_facets/joint_sets.csv",
         "03_facets/joint_set_membership.csv", "03_facets/outward_orientation.json",
-        "03_facets/point_attrs.npz", "03_facets/labeled_cloud.las", "03_facets/labeled_cloud.txt"],
+        "03_facets/point_attrs.npz", "03_facets/labeled_cloud.las", "03_facets/labeled_cloud.txt",
+        "03_facets/joint_sets/comparison.csv"],
     4: ["04_edges/_DONE.json", "04_edges/edges.csv", "04_edges/chains.csv",
         "04_edges/merge_candidates.csv", "04_edges/degenerate_contacts.csv",
         "04_edges/point_attrs.npz", "04_edges/labeled_cloud.las", "04_edges/labeled_cloud.txt"],
@@ -556,78 +1073,246 @@ DD806FF_TREE = {
         "05_stereonet/stereonet_planes.png", "05_stereonet/stereonet_planes.pdf",
         "05_stereonet/panel_A_convex.png", "05_stereonet/panel_B_concave.png",
         "05_stereonet/panel_E_uncertain.png", "05_stereonet/point_attrs.npz",
+        "05_stereonet/edges_wedge_feasible.txt", "05_stereonet/edges_wedge_feasible.las",
         "05_stereonet/labeled_cloud.las", "05_stereonet/labeled_cloud.txt"],
     6: ["06_hazard/_DONE.json", "06_hazard/LAYER_GUIDE.txt", "06_hazard/grid_cells_face.csv",
         "06_hazard/grid_cells_plan.csv", "06_hazard/nodes.csv", "06_hazard/edge_lengths.csv",
         "06_hazard/set_spacing.csv", "06_hazard/edge_length_distribution.png",
+        "06_hazard/edge_length_distribution.pdf",
         "06_hazard/map_face_wedge_frac.png", "06_hazard/map_face_wedge_frac.pdf",
         "06_hazard/map_plan_wedge_frac.png", "06_hazard/map_plan_wedge_frac.pdf",
         "06_hazard/point_attrs.npz", "06_hazard/labeled_cloud.las", "06_hazard/labeled_cloud.txt"],
 }
 
+#: the eight files of every 03_facets/joint_sets/<method>/ folder (gap section 7, run B)
+METHOD_FOLDER_FILES = ("assignments.csv", "centres.csv", "criteria.csv", "criteria_plot_data.json",
+                       "criteria_{m}.png", "manifest.json", "per_k.csv", "stereonet_{m}.png")
 
-def make_native(run_dir: Path, *, to_stage: int = 6) -> Path:
+
+def make_native(run_dir: Path, *, to_stage: int = 6,
+                methods=("watson", "spherical_kmeans", "gmm")) -> Path:
     """Fabricate the native run folder of a dd806ff run up to the given stage."""
     native = run_dir / "2026-11-06_20-52-25_mf"
     native.mkdir(parents=True)
     for name in ("manifest.json", "resolved_run.json", "config_used.json"):
         (native / name).write_text("{}", encoding="utf-8")
+    names = []
     for stage, files in DD806FF_TREE.items():
-        if stage > to_stage:
-            continue
-        for name in files:
-            path = native / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("x", encoding="utf-8")
+        if stage <= to_stage:
+            names.extend(files)
+    if to_stage >= 3:
+        for method in methods:
+            names.extend("03_facets/joint_sets/{0}/{1}".format(method, f.format(m=method))
+                         for f in METHOD_FOLDER_FILES)
+    for name in names:
+        path = native / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
     return native
+
+
+def _no_excluded_files(outputs: dict) -> None:
+    for files in outputs.values():
+        for name in files:
+            assert "labeled_cloud" not in name, name
+            assert not name.endswith((".pdf", ".npz", ".npy")), name
 
 
 def test_collect_outputs_full_run(tmp_path: Path) -> None:
     native = make_native(tmp_path)
     outputs = adapter.collect_outputs(tmp_path)
-    stamp = native.name
+    s = native.name + "/"
 
-    assert outputs["facets"] == [stamp + "/03_facets/facets.csv"]
-    assert outputs["joint_sets"] == [stamp + "/03_facets/joint_sets.csv"]
-    assert outputs["edges"] == [stamp + "/04_edges/edges.csv", stamp + "/04_edges/chains.csv"]
+    assert tuple(outputs) == OUTPUT_KEYS                     # every section-2.8 key, in order
+    assert outputs["run_card"] == [s + "resolved_run.json"]
+    assert outputs["run_manifest"] == [s + "manifest.json"]  # no engine_version.json written here
+    assert outputs["config_used"] == [s + "config_used.json"]
+    assert outputs["stage_reports"] == [s + st + "/_DONE.json" for st in adapter.STAGES]
+    assert outputs["ingest"] == [s + "01_ingest/columns.json", s + "01_ingest/spacing.json"]
+    assert outputs["orientation"] == [s + "02_orientation/orientation.json",
+                                      s + "03_facets/outward_orientation.json"]
+    assert outputs["facets"] == [s + "03_facets/facets.csv"]
+    assert outputs["joint_sets"] == [s + "03_facets/joint_sets.csv",
+                                     s + "03_facets/joint_set_membership.csv"]
+    expected_search = []
+    for method in ("gmm", "spherical_kmeans", "watson"):           # folder order (sorted)
+        expected_search += [s + "03_facets/joint_sets/{0}/{1}".format(method, n)
+                            for n in adapter.JOINT_SET_SEARCH_FILES]
+    expected_search.append(s + "03_facets/joint_sets/comparison.csv")
+    assert outputs["joint_set_search"] == expected_search
+    assert outputs["joint_set_figures"] == (
+        [s + "03_facets/joint_sets/{0}/stereonet_{0}.png".format(m) for m in ("gmm", "spherical_kmeans", "watson")]
+        + [s + "03_facets/joint_sets/{0}/criteria_{0}.png".format(m) for m in ("gmm", "spherical_kmeans", "watson")])
+    assert outputs["edges"] == [s + "04_edges/" + n for n in (
+        "edges.csv", "chains.csv", "merge_candidates.csv", "degenerate_contacts.csv")]
+    assert outputs["kinematics"] == [s + "05_stereonet/" + n for n in (
+        "kinematic_summary.json", "kinematics_record.json", "face_orientation.json")]
+    assert outputs["kinematic_tables"] == [s + "05_stereonet/" + n for n in (
+        "wedge_chains.csv", "facet_kinematics.csv", "lineations.csv", "edges_wedge_feasible.csv",
+        "sectors.csv", "centreline.csv")]
     assert outputs["stereonet_figures"] == sorted(
-        stamp + "/05_stereonet/" + n for n in (
+        s + "05_stereonet/" + n for n in (
             "panel_A_convex.png", "panel_B_concave.png", "panel_E_uncertain.png",
             "stereonet_panels.png", "stereonet_planes.png"))
-    assert outputs["kinematics"] == [stamp + "/05_stereonet/kinematic_summary.json"]
-    assert outputs["hazard_maps"] == [stamp + "/06_hazard/map_face_wedge_frac.png",
-                                      stamp + "/06_hazard/map_plan_wedge_frac.png"]
-    assert outputs["hazard_tables"] == [stamp + "/06_hazard/grid_cells_face.csv",
-                                        stamp + "/06_hazard/grid_cells_plan.csv",
-                                        stamp + "/06_hazard/edge_lengths.csv"]
-    assert outputs["report"] == [stamp + "/manifest.json", stamp + "/resolved_run.json",
-                                 stamp + "/config_used.json"]
-    assert "sector_kinematics" not in _adapter_code()   # the v1 lookup is gone from the code
+    assert outputs["hazard_tables"] == [s + "06_hazard/" + n for n in (
+        "grid_cells_face.csv", "grid_cells_plan.csv", "nodes.csv", "edge_lengths.csv", "set_spacing.csv")]
+    assert outputs["hazard_maps"] == [s + "06_hazard/map_face_wedge_frac.png",
+                                      s + "06_hazard/map_plan_wedge_frac.png",
+                                      s + "06_hazard/edge_length_distribution.png"]
+    assert outputs["layer_guide"] == [s + "06_hazard/LAYER_GUIDE.txt"]
+    _no_excluded_files(outputs)
+
+
+def test_collect_outputs_registers_engine_version_under_run_manifest(tmp_path: Path) -> None:
+    native = make_native(tmp_path, to_stage=1)
+    (tmp_path / "engine_version.json").write_text("{}", encoding="utf-8")
+    outputs = adapter.collect_outputs(tmp_path)
+    assert outputs["run_manifest"] == [native.name + "/manifest.json", "engine_version.json"]
 
 
 def test_collect_outputs_partial_run_omits_later_stages(tmp_path: Path) -> None:
-    make_native(tmp_path, to_stage=3)
+    make_native(tmp_path, to_stage=3, methods=("watson",))
     outputs = adapter.collect_outputs(tmp_path)
 
-    assert "facets" in outputs
-    assert "joint_sets" in outputs
-    assert "report" in outputs
-    assert "edges" not in outputs
-    assert "stereonet_figures" not in outputs
-    assert "kinematics" not in outputs
-    assert "hazard_maps" not in outputs
-    assert "hazard_tables" not in outputs
+    assert set(outputs) == {"run_card", "run_manifest", "config_used", "stage_reports", "ingest",
+                            "orientation", "facets", "joint_sets", "joint_set_search",
+                            "joint_set_figures"}
+    assert len(outputs["stage_reports"]) == 3
+    assert len(outputs["joint_set_search"]) == len(adapter.JOINT_SET_SEARCH_FILES) + 1  # + comparison
+    _no_excluded_files(outputs)
+
+
+def test_a_k1_run_has_no_joint_set_search(tmp_path: Path) -> None:
+    """multi_facet.txt (7 facets): no joint_sets/ folder at all - the keys are absent."""
+    native = make_native(tmp_path, to_stage=4, methods=())
+    shutil.rmtree(native / "03_facets" / "joint_sets")
+    outputs = adapter.collect_outputs(tmp_path)
+    assert "joint_set_search" not in outputs
+    assert "joint_set_figures" not in outputs
+    assert "edges" in outputs
 
 
 def test_a_run_without_the_identity_card_still_registers_the_manifest(tmp_path: Path) -> None:
     native = make_native(tmp_path, to_stage=1)
     (native / "resolved_run.json").unlink()
     (native / "config_used.json").unlink()
-    assert adapter.collect_outputs(tmp_path)["report"] == [native.name + "/manifest.json"]
+    outputs = adapter.collect_outputs(tmp_path)
+    assert outputs["run_manifest"] == [native.name + "/manifest.json"]
+    assert "run_card" not in outputs and "config_used" not in outputs
 
 
 def test_collect_outputs_without_a_native_folder(tmp_path: Path) -> None:
     assert adapter.collect_outputs(tmp_path) == {}
+
+
+def test_declared_outputs_match_what_collect_can_produce(engine) -> None:
+    """Every key collect_outputs may emit is declared in the manifest, with the
+    section-2.8 types, for both actions."""
+    for action in engine.actions:
+        declared = {slot.key: slot.type for slot in action.outputs}
+        assert tuple(declared) == OUTPUT_KEYS, action.id
+        assert declared == {
+            "run_card": "report", "run_manifest": "report", "config_used": "report",
+            "stage_reports": "report", "ingest": "report", "orientation": "report",
+            "facets": "table", "joint_sets": "table", "joint_set_search": "table",
+            "joint_set_figures": "figure", "edges": "table", "kinematics": "report",
+            "kinematic_tables": "table", "stereonet_figures": "figure", "hazard_tables": "table",
+            "hazard_maps": "map", "layer_guide": "report",
+        }
+
+
+# --------------------------------------------------------------------------- #
+# engine_version.json
+# --------------------------------------------------------------------------- #
+
+
+class _Completed:
+    def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def test_engine_version_records_the_siblings_commit_and_dirtiness(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs.get("cwd")))
+        if argv[:2] == ["git", "rev-parse"]:
+            return _Completed(0, "dd806ffc19e3f7131409827b492d1db473c60a63\n")
+        return _Completed(0, " M run_pipeline.py\n")
+
+    monkeypatch.setattr(adapter.subprocess, "run", fake_run)
+    path = adapter.write_engine_version(tmp_path)
+    assert path == tmp_path / "engine_version.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "engine": "geohazard", "pipeline_commit": "dd806ffc19e3f7131409827b492d1db473c60a63", "dirty": True}
+    assert all(cwd == str(adapter.GEOHAZARD_REPO) for _, cwd in calls)   # asked in the sibling
+    assert calls[1][0] == ("git", "status", "--porcelain", "--untracked-files=no")
+
+
+def test_engine_version_is_never_fatal_without_git(tmp_path: Path, monkeypatch) -> None:
+    def no_git(argv, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(adapter.subprocess, "run", no_git)
+    path = adapter.write_engine_version(tmp_path)
+    info = json.loads(path.read_text(encoding="utf-8"))
+    assert (info["engine"], info["pipeline_commit"], info["dirty"]) == ("geohazard", None, None)
+    assert "git" in info["git_error"]
+
+    monkeypatch.setattr(adapter.subprocess, "run",
+                        lambda argv, **kw: _Completed(128, "", "fatal: not a git repository"))
+    info = json.loads(adapter.write_engine_version(tmp_path).read_text(encoding="utf-8"))
+    assert info["pipeline_commit"] is None and "not a git repository" in info["git_error"]
+
+
+# --------------------------------------------------------------------------- #
+# main(): end to end around a fake pipeline
+# --------------------------------------------------------------------------- #
+
+
+def test_main_registers_everything_after_a_successful_run(tmp_path: Path, monkeypatch) -> None:
+    params_file = tmp_path / "params.json"
+    params_file.write_text(json.dumps(params_with_reference(adopt="selected_valid")), encoding="utf-8")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    launched = []
+
+    def fake_pipeline(argv, run_dir_arg=None):
+        launched.append(argv)
+        make_native(run_dir)
+        return 0
+
+    monkeypatch.setattr(adapter, "run_geohazard", fake_pipeline)
+    monkeypatch.setattr(adapter, "pipeline_version",
+                        lambda: {"engine": "geohazard", "pipeline_commit": "abc", "dirty": False})
+
+    rc = adapter.main(["run", "--params", str(params_file), "--out", str(run_dir), "--cloud=" + CLOUD])
+
+    assert rc == 0
+    assert launched[0][0] == CLOUD
+    config = json.loads((run_dir / "config_overrides.json").read_text(encoding="utf-8"))
+    assert config["joint_sets"]["adopt"] == "selected_valid"
+    assert json.loads((run_dir / "engine_version.json").read_text(encoding="utf-8"))["pipeline_commit"] == "abc"
+    outputs = json.loads((run_dir / "outputs.json").read_text(encoding="utf-8"))
+    assert tuple(outputs) == OUTPUT_KEYS
+    assert outputs["run_manifest"][1] == "engine_version.json"
+    assert not (run_dir / "adapter_error.txt").exists()
+
+
+def test_main_keeps_the_pipelines_exit_code_and_still_records_the_version(tmp_path: Path, monkeypatch) -> None:
+    params_file = tmp_path / "params.json"
+    params_file.write_text(json.dumps(params_with_reference()), encoding="utf-8")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    monkeypatch.setattr(adapter, "run_geohazard", lambda argv, run_dir_arg=None: 1)
+    monkeypatch.setattr(adapter, "pipeline_version",
+                        lambda: {"engine": "geohazard", "pipeline_commit": "abc", "dirty": False})
+
+    rc = adapter.main(["run", "--params", str(params_file), "--out", str(run_dir), "--cloud=" + CLOUD])
+
+    assert rc == 1
+    assert (run_dir / "engine_version.json").exists()
+    assert not (run_dir / "outputs.json").exists()
 
 
 def test_adapter_error_is_persisted_for_the_shell(tmp_path: Path) -> None:
@@ -636,27 +1321,9 @@ def test_adapter_error_is_persisted_for_the_shell(tmp_path: Path) -> None:
     params_file = tmp_path / "params.json"
     params_file.write_text(json.dumps(params_with_reference()), encoding="utf-8")
 
-    rc = adapter.main(
-        ["run", "--params", str(params_file), "--out", str(tmp_path)]
-    )
+    rc = adapter.main(["run", "--params", str(params_file), "--out", str(tmp_path)])
 
-    assert rc == 2  # neither an artifact nor in_file given
+    assert rc == 2  # no cloud given
     assert not (tmp_path / "outputs.json").exists()
     error_text = (tmp_path / "adapter_error.txt").read_text(encoding="utf-8")
-    assert "exactly ONE input" in error_text
-
-
-def test_declared_outputs_match_what_collect_can_produce(engine) -> None:
-    """Every key collect_outputs may emit is declared in the manifest."""
-    declared = {slot.key for slot in engine.action("run").outputs}
-    collectable = {
-        "facets",
-        "joint_sets",
-        "edges",
-        "stereonet_figures",
-        "kinematics",
-        "hazard_maps",
-        "hazard_tables",
-        "report",
-    }
-    assert collectable == declared
+    assert "pick the point cloud" in error_text
