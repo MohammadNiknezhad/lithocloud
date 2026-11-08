@@ -442,18 +442,23 @@ register nothing (their files live in the old run) and the log says so.
 
 ## Part 3 — Implementation plan (one module per session, Rule 2 + CLAUDE.md)
 
-| session | repo area | deliverable | depends on |
-|---|---|---|---|
-| G1 | plug | §2.1 fix — engine runs again at `dd806ff` under the console path; `environment.yml` + `psutil` | — |
-| G2 | shell | field types `record_list`, `xyz_point` (+ tests) | — |
-| G3 | shell | presets loader/selector/manifest field; pre-flight & import hooks; stderr failure text | — |
-| G4 | shell | driven mode: third launch path, anchor matcher, auto answers, unexpected-prompt panel, `prompt_log.jsonl`, cancel | — |
-| G5 | shell | generic prompt panel (console pane, evidence tabs, answer composer) | G4 |
-| G6 | plug | engine.yaml v2, params v2 (both actions), presets file, prompts file, adapter (preflight / import / run / redo / outputs) | G1-G5 |
-| G7 | both | smoke 1 + 2, `docs/HOWTO-change-an-engine.md` section on prompts/presets/pre-flight, architecture §17 amendment (driven mode), end-of-project report | G6 |
+Reordered plug-first on 2026-11-08 after G1: the plug's complete form and registration need no
+shell session, and the shell then gains its features against a finished plug.
+
+| session | repo area | deliverable |
+|---|---|---|
+| G1 | plug | §2.1 fix — engine runs again at `dd806ff` under the console path; `environment.yml` + `psutil` (done) |
+| G2 | plug | complete form (§2.3-2.4, params schema v2) + full artifact registration (§2.8) (this session) |
+| G3 | plug + shell | presets: Audited / Legacy (plug files + a small shell selector) |
+| G4 | shell | field types `record_list`, `xyz_point` |
+| G5 | shell | pre-flight & import hooks, stderr failure text |
+| G6 | shell | driven mode |
+| G7 | shell | generic prompt panel |
+| G8 | plug | prompts file, pre-flight, redo diff; smoke + docs |
 
 Each session ends with the usual report; Mohammad pastes it here for review before the next one.
-Sessions G2-G5 touch no `engines/*` file; G1 and G6 touch no `app/*` file.
+Shell sessions (G4-G7) touch no `engines/*` file; plug sessions (G1, G2, G8) touch no `app/*` file;
+G3 touches both, in the two places named above.
 
 ---
 
