@@ -16,6 +16,9 @@ dependencies:
   - pandas
   - matplotlib
   - scikit-learn
+  # --- geohazard stage-06 peak-memory record (psutil polling thread in the
+  #     sibling pipeline; approved 2026-11-08, engine-geohazard-v2 decision 2) ---
+  - psutil
   # --- manifests / params ---
   - pyyaml
   - jsonschema
