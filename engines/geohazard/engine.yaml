@@ -9,59 +9,82 @@
 # history; artifacts register from the nested stage folders.
 id: geohazard
 name: Geohazard (structure & hazard)
-version: 1.1.0   # G1 (2026-11-08): plug fixed for ../geohazard-pipeline at dd806ff; adapter version
+version: 1.2.0   # G2 (2026-11-08): complete audited form (params v2) + full registration; pipeline ../geohazard-pipeline at dd806ff
 icon: icon.svg   # card icon (A3), relative to this folder
 description: >
-  Staged rock-slope pipeline: ingest, orientation, facets, edges, stereonet,
-  hazard layers. Interactive by design: the pipeline asks its questions in
-  the console window (mapping, spacing, radius, normals, joint-set review,
-  set roles, friction) - runs attached to its own console window.
+  Staged rock-slope pipeline: ingest, orientation, facets and joint sets,
+  edges, stereonet and kinematics, hazard layers. Interactive by design: the
+  pipeline asks its questions in the console window (mapping, spacing, radius,
+  normals, joint-set review, set roles, friction) - runs attached to its own
+  console window.
 
 actions:
   - id: run
     label: Run pipeline (up to a chosen stage)
     description: >
-      Fresh run on a cloud. Pick a pointcloud artifact OR type a raw file path
-      into the 'in_file' parameter (exactly one of the two). Fill the
-      orientation reference (E N Z of the scanner or UAV position on the free
-      side of the face, or a direction away from the rock) - without it the
-      pipeline cannot orient computed normals. The pipeline asks its questions
-      in the console window (mapping, spacing, radius, normals, joint-set
-      review, set roles, friction); 'batch mode' passes --yes, which answers
-      them automatically and STOPS where a human decision is required.
+      Fresh run on a point cloud (pick an artifact, or Browse to a file). Fill
+      the orientation reference (E N Z of the scanner or UAV position on the
+      free side of the face, or a direction away from the rock) - without it
+      the pipeline cannot orient computed normals. Frequently used: the stage
+      to stop at, the reference, the joint-set methods and criteria, the wedge
+      categories, the excluded sets and the friction angle; Advanced
+      (collapsed) holds every other tuning key, the waivers, batch mode and
+      the run tag. The pipeline asks its questions in the console window
+      (mapping, spacing, radius, normals, joint-set review, set roles,
+      friction); 'batch mode' passes --yes, which answers them automatically
+      and STOPS where a human decision is required.
     interactive: true
     inputs:
-      - {key: cloud, type: pointcloud, optional: true}
+      - {key: cloud, type: pointcloud}
     outputs:
+      - {key: run_card, type: report}
+      - {key: run_manifest, type: report}
+      - {key: config_used, type: report}
+      - {key: stage_reports, type: report}
+      - {key: ingest, type: report}
+      - {key: orientation, type: report}
       - {key: facets, type: table}
       - {key: joint_sets, type: table}
+      - {key: joint_set_search, type: table}
+      - {key: joint_set_figures, type: figure}
       - {key: edges, type: table}
+      - {key: kinematics, type: report}
+      - {key: kinematic_tables, type: table}
       - {key: stereonet_figures, type: figure}
-      - {key: kinematics, type: table}
-      - {key: hazard_maps, type: map}
       - {key: hazard_tables, type: table}
-      - {key: report, type: report}
+      - {key: hazard_maps, type: map}
+      - {key: layer_guide, type: report}
     params: params_run.json
 
   - id: redo_stage
     label: Redo a stage of a previous run
     description: >
-      Pick the REPORT artifact of the previous geohazard run. The adapter
-      resumes from that run's native folder (checkpoints reused, nothing
-      overwritten) and recomputes the chosen stage and everything after it.
-      The original cloud path is re-read from that run's manifest.
+      Pick the RUN CARD artifact (resolved_run.json) of the previous geohazard
+      run. The adapter resumes from that run's native folder (checkpoints
+      reused, nothing overwritten) and recomputes the chosen stage and
+      everything after it. The original cloud path is re-read from that run's
+      manifest. The form is the run form plus the stage to redo from.
     interactive: true
     inputs:
-      - {key: previous, type: report}
+      - {key: previous_run, type: report}
     outputs:
+      - {key: run_card, type: report}
+      - {key: run_manifest, type: report}
+      - {key: config_used, type: report}
+      - {key: stage_reports, type: report}
+      - {key: ingest, type: report}
+      - {key: orientation, type: report}
       - {key: facets, type: table}
       - {key: joint_sets, type: table}
+      - {key: joint_set_search, type: table}
+      - {key: joint_set_figures, type: figure}
       - {key: edges, type: table}
+      - {key: kinematics, type: report}
+      - {key: kinematic_tables, type: table}
       - {key: stereonet_figures, type: figure}
-      - {key: kinematics, type: table}
-      - {key: hazard_maps, type: map}
       - {key: hazard_tables, type: table}
-      - {key: report, type: report}
+      - {key: hazard_maps, type: map}
+      - {key: layer_guide, type: report}
     params: params_redo.json
 
 run:
@@ -70,5 +93,5 @@ run:
     --params {params_file}
     --out {run_dir}
     --cloud={input:cloud}
-    --previous={input:previous}
+    --previous={input:previous_run}
   cwd: .

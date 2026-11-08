@@ -1,41 +1,30 @@
 {
-  "version": 1,
+  "version": 2,
   "fields": [
-    {
-      "key": "in_file",
-      "label": "Raw cloud path (if no artifact picked)",
-      "type": "str",
-      "default": "",
-      "help": "Full path to a raw cloud (.txt/.csv/.las/.laz). Use this OR pick a pointcloud artifact above - exactly one of the two."
-    },
     {
       "key": "to_stage",
       "label": "Run up to stage",
       "type": "choice",
       "default": "06_hazard",
-      "choices": ["01_ingest", "02_orientation", "03_facets", "04_edges", "05_stereonet", "06_hazard"],
-      "help": "Run up to and including this stage (CLI --to; default: the last stage)."
-    },
-    {
-      "key": "tag",
-      "label": "Run tag",
-      "type": "str",
-      "default": "",
-      "help": "Suffix for geohazard's native run folder name (CLI --tag); the launch time _HHMMSS is appended. Empty = none."
-    },
-    {
-      "key": "batch_yes",
-      "label": "Batch mode (--yes)",
-      "type": "bool",
-      "default": false,
-      "help": "Answer every prompt automatically. The run STOPS (exit 1) where a human decision is required: unverified north, unresolved joint sets without 'adopt', or an undecided face-parallel set. Prefer running without it."
+      "choices": [
+        "01_ingest",
+        "02_orientation",
+        "03_facets",
+        "04_edges",
+        "05_stereonet",
+        "06_hazard"
+      ],
+      "help": "Run up to and including this stage (CLI --to; default: the last stage). 04_edges: stop here for a wall; resume to 06 later with 'Redo a stage of a previous run'."
     },
     {
       "key": "reference_mode",
       "label": "Orientation reference",
       "type": "choice",
       "default": "reference_point",
-      "choices": ["reference_point", "direction"],
+      "choices": [
+        "reference_point",
+        "direction"
+      ],
       "help": "How outward normals are oriented. reference_point = a position on the free side of the face (scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock."
     },
     {
@@ -46,113 +35,155 @@
       "help": "Three numbers E N Z (or dx dy dz), separated by spaces or commas. Required unless the cloud has verified normals. [0, 0, 0] is wrong for a UTM cloud."
     },
     {
-      "key": "random_seed",
-      "label": "Random seed",
-      "type": "int",
-      "default": 42,
-      "help": "PipelineConfig.random_seed."
+      "key": "facets_use_input_normals",
+      "label": "Use the cloud's own normals (Nx, Ny, Nz) — signs are verified",
+      "type": "bool",
+      "default": false,
+      "help": "facets.use_input_normals. The run stops if the cloud has no Nx, Ny, Nz columns. With them, the pipeline checks the supplied signs against its own orientation (Advanced: input normal orientation, invalid input normals)."
     },
     {
-      "key": "facets_normal_radius_mult",
-      "label": "Facets: normal radius (x s)",
-      "type": "float",
-      "default": 5.0,
-      "help": "Normal estimation neighborhood radius, in multiples of spacing s."
+      "key": "joint_sets_method_watson",
+      "label": "Method: Watson mixture",
+      "type": "bool",
+      "default": true,
+      "help": "joint_sets.methods: the Watson axial mixture - the pipeline's K search; 'selected_valid' and {\"K\": N} adoptions name it. At least one method must be ticked."
     },
     {
-      "key": "facets_rg_angle_deg",
-      "label": "Facets: region-growing angle (deg)",
-      "type": "float",
-      "default": 12.0,
-      "help": "Max angle between neighbor normals."
+      "key": "joint_sets_method_spherical_kmeans",
+      "label": "Method: spherical K-means",
+      "type": "bool",
+      "default": false,
+      "help": "joint_sets.methods: spherical K-means++ on the facet normals. No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in a batch run."
     },
     {
-      "key": "facets_rg_knn",
-      "label": "Facets: kNN graph size",
-      "type": "int",
-      "default": 12,
-      "min": 1,
-      "help": "Neighbor graph size for region growing."
+      "key": "joint_sets_method_gmm",
+      "label": "Method: Gaussian mixture (gmm)",
+      "type": "bool",
+      "default": false,
+      "help": "joint_sets.methods: the weighted Gaussian mixture in the orientation-tensor embedding; fits every K twice; hours on a wall."
     },
     {
-      "key": "facets_rg_min_facet_points",
-      "label": "Facets: min facet points",
-      "type": "int",
-      "default": 30,
-      "min": 1,
-      "help": "Discard smaller facets."
-    },
-    {
-      "key": "joint_sets_k_max",
-      "label": "Joint sets: max K",
-      "type": "int",
-      "default": 8,
-      "min": 1,
-      "help": "Largest K of the joint-set search (joint_sets.k_max); the facet count caps it further."
+      "key": "joint_sets_k_mode",
+      "label": "Joint sets: K mode",
+      "type": "choice",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "fixed"
+      ],
+      "help": "joint_sets.k_mode. auto: search K = min K .. max K (the facet count caps it further). fixed: every method fits the fixed K only."
     },
     {
       "key": "joint_sets_fixed_k",
       "label": "Joint sets: fixed K",
-      "type": "str",
-      "default": "",
-      "help": "Force an exact number of joint sets (joint_sets.fixed_k with k_mode 'fixed'). Empty = search K automatically. Use when the set count is known from field mapping."
+      "type": "int",
+      "default": 3,
+      "min": 1,
+      "visible_when": {
+        "field": "joint_sets_k_mode",
+        "in": [
+          "fixed"
+        ]
+      },
+      "help": "joint_sets.fixed_k, written only under K mode 'fixed': the one number of joint sets every method fits (>= 1). Use when the set count is known from field mapping."
     },
     {
-      "key": "adopt",
-      "label": "Joint sets: adopt (batch runs)",
-      "type": "str",
-      "default": "",
-      "help": "Joint-set adoption for a run without the review prompt (--yes): selected_valid, {\"K\": N} or {\"method\": \"watson\", \"K\": N}. Leave empty to decide at the review."
+      "key": "joint_sets_crit_silhouette",
+      "label": "Criterion: axial silhouette",
+      "type": "bool",
+      "default": true,
+      "help": "joint_sets.criteria: silhouette_axial. At least one criterion must be ticked; the table is computed in the pipeline's own order."
     },
     {
-      "key": "facets_use_input_normals",
-      "label": "Facets: use input normals",
+      "key": "joint_sets_crit_elbow",
+      "label": "Criterion: elbow (kneedle)",
+      "type": "bool",
+      "default": true,
+      "help": "joint_sets.criteria: elbow_kneedle."
+    },
+    {
+      "key": "joint_sets_crit_ch",
+      "label": "Criterion: Calinski-Harabasz (axial)",
+      "type": "bool",
+      "default": true,
+      "help": "joint_sets.criteria: calinski_harabasz_axial."
+    },
+    {
+      "key": "joint_sets_crit_bootstrap",
+      "label": "Bootstrap stability — slow, doubles stage 03",
       "type": "bool",
       "default": false,
-      "help": "Use normals supplied in the input file (roles Nx, Ny, Nz) instead of computing them."
+      "help": "joint_sets.criteria: bootstrap_stability, computed only when ticked (Advanced: bootstrap resamples and restarts per refit)."
     },
     {
-      "key": "facets_flip_normals",
-      "label": "Facets: flip normals",
+      "key": "edges_min_chain_length_m",
+      "label": "Edges: min chain length (m)",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "help": "Minimum chain length in metres, owned by stage 04 (edges)."
+    },
+    {
+      "key": "stereonet_cat_jj",
+      "label": "Wedge category: joint-joint",
+      "type": "bool",
+      "default": true,
+      "help": "stereonet.wedge_edge_categories: chains whose two parent sets both have role j enter the all-edge wedge index. At least one category must be ticked; the primary wedge population takes joint-joint chains only, whatever is ticked."
+    },
+    {
+      "key": "stereonet_cat_jf",
+      "label": "Wedge category: joint-face",
+      "type": "bool",
+      "default": true,
+      "help": "stereonet.wedge_edge_categories: joint-face."
+    },
+    {
+      "key": "stereonet_cat_ff",
+      "label": "Wedge category: face-face",
+      "type": "bool",
+      "default": true,
+      "help": "stereonet.wedge_edge_categories: face-face."
+    },
+    {
+      "key": "stereonet_cat_ju",
+      "label": "Wedge category: joint-unresolved",
+      "type": "bool",
+      "default": true,
+      "help": "stereonet.wedge_edge_categories: joint-unresolved (u = a candidate set with no role decision)."
+    },
+    {
+      "key": "stereonet_cat_fu",
+      "label": "Wedge category: face-unresolved",
+      "type": "bool",
+      "default": true,
+      "help": "stereonet.wedge_edge_categories: face-unresolved."
+    },
+    {
+      "key": "stereonet_cat_uu",
+      "label": "Wedge category: unresolved-unresolved",
+      "type": "bool",
+      "default": true,
+      "help": "stereonet.wedge_edge_categories: unresolved-unresolved."
+    },
+    {
+      "key": "stereonet_exclude_sets",
+      "label": "Excluded sets",
+      "type": "str",
+      "default": "",
+      "help": "Rows 'id dip dipdir tolerance' separated by ';', e.g. '0 62 135 10; 2 80 300 10'. Empty = exclude nothing."
+    },
+    {
+      "key": "stereonet_ask_exclusion",
+      "label": "Also ask about exclusion at the set-role question (adds x = exclude)",
       "type": "bool",
       "default": false,
-      "help": "Force-invert all normals after automatic orientation. Sign is CRITICAL for convex/concave classification in S5."
-    },
-    {
-      "key": "edges_adjacency_tol_mult",
-      "label": "Edges: adjacency tolerance (x s)",
-      "type": "float",
-      "default": 2.5,
-      "help": "tau, multiples of s."
-    },
-    {
-      "key": "edges_min_internormal_angle_deg",
-      "label": "Edges: min inter-normal angle (deg)",
-      "type": "float",
-      "default": 12.0,
-      "help": "Reject near-parallel facet pairs."
-    },
-    {
-      "key": "edges_min_edge_length_mult",
-      "label": "Edges: min edge length (x s)",
-      "type": "float",
-      "default": 4.0,
-      "help": "Shorter contacts are degenerate."
-    },
-    {
-      "key": "sectors_mode",
-      "label": "Sectors: mode",
-      "type": "choice",
-      "default": "auto",
-      "choices": ["auto", "manual", "off"],
-      "help": "auto: breaks where face orientation drifts; manual: breaks from config; off: single sector (v16 behaviour)."
-    },
-    {
-      "key": "sectors_max_drift_deg",
-      "label": "Sectors: max drift (deg)",
-      "type": "float",
-      "default": 15.0,
-      "help": "New sector when the face drifts this far."
+      "visible_when": {
+        "field": "batch_yes",
+        "in": [
+          false
+        ]
+      },
+      "help": "When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Not offered in batch mode ([] would stop a --yes run)."
     },
     {
       "key": "kinematics_friction_deg",
@@ -164,19 +195,639 @@
       "help": "Friction angle for every stage-05 kinematic test (engine default 30; the audited example config uses 34)."
     },
     {
-      "key": "edges_min_chain_length_m",
-      "label": "Edges: min chain length (m)",
+      "key": "facets_normal_radius_mult",
+      "label": "Facets: normal radius (x s)",
       "type": "float",
-      "default": 0.4,
+      "default": 5.0,
+      "help": "facets.normal_radius_mult: normal-estimation neighbourhood radius in multiples of spacing s (the stage-03 prompt proposes it).",
+      "group": "Advanced",
+      "collapsed": true
+    },
+    {
+      "key": "facets_max_neighbors",
+      "label": "Facets: PCA neighbour cap",
+      "type": "str",
+      "default": "auto",
+      "help": "facets.max_neighbors: 'auto' (k from the radius, clipped to 16..96), 'fixed_radius' (every point within the radius, no cap) or a whole number >= rg_knn + 1 and <= 4096 (the ceiling).",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_multiscale_radii_mult",
+      "label": "Facets: multi-scale radii (x s)",
+      "type": "str",
+      "default": "",
+      "help": "facets.multiscale_radii_mult: comma-separated multiples of s, e.g. '3, 5, 8'; the best planarity wins. Empty = single scale (key omitted).",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_residual_mad_mult",
+      "label": "Facets: residual MAD multiple",
+      "type": "float",
+      "default": 4.0,
+      "help": "facets.residual_mad_mult: plane-fit residual threshold = this x MAD of the pilot residuals.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_rg_angle_deg",
+      "label": "Facets: region-growing angle (deg)",
+      "type": "float",
+      "default": 12.0,
+      "help": "facets.rg_angle_deg: max angle between neighbour normals.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_rg_knn",
+      "label": "Facets: kNN graph size",
+      "type": "int",
+      "default": 12,
+      "min": 1,
+      "help": "facets.rg_knn: neighbour graph size for region growing.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_rg_min_facet_points",
+      "label": "Facets: min facet points",
+      "type": "int",
+      "default": 30,
+      "min": 1,
+      "help": "facets.rg_min_facet_points: discard smaller facets.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_sliver_planarity_rel",
+      "label": "Facets: sliver planarity (relative)",
+      "type": "float",
+      "default": 0.75,
+      "help": "facets.sliver_planarity_rel: facets whose mean planarity is below this fraction of the median planarity of large facets are discarded as junction slivers.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_joint_set_min_facets",
+      "label": "Facets: min facets per joint set",
+      "type": "int",
+      "default": 5,
+      "min": 1,
+      "help": "facets.joint_set_min_facets: the validity minimum per set; twice it is the clustering minimum and the facet count divided by it caps the K search.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_max_undefined_pca_normal_fraction",
+      "label": "Facets: max undefined-normal fraction",
+      "type": "float",
+      "default": 0.001,
       "min": 0,
-      "help": "Minimum chain length in metres, owned by stage 04 (edges)."
+      "max": 1,
+      "help": "facets.max_undefined_pca_normal_fraction: QC gate - stage 03 stops when more than this fraction of PCA normals is undefined (equality passes).",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_input_normal_orientation",
+      "label": "Facets: input normal orientation",
+      "type": "choice",
+      "default": "preserve",
+      "choices": [
+        "preserve",
+        "pipeline"
+      ],
+      "visible_when": {
+        "field": "facets_use_input_normals",
+        "in": [
+          true
+        ]
+      },
+      "help": "facets.input_normal_orientation. preserve: keep the supplied signs and gate on their agreement with the pipeline's oriented copy (<= 0.5 stops; waiver below). pipeline: treat them as axes and let the orientation reference decide the signs.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_invalid_input_normal_policy",
+      "label": "Facets: invalid input normals",
+      "type": "choice",
+      "default": "fail",
+      "choices": [
+        "fail",
+        "replace_with_computed"
+      ],
+      "visible_when": {
+        "field": "facets_use_input_normals",
+        "in": [
+          true
+        ]
+      },
+      "help": "facets.invalid_input_normal_policy. fail: a non-finite or zero supplied normal stops the run. replace_with_computed: such rows take the PCA normal where it is defined.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_flip_normals",
+      "label": "Facets: flip normals",
+      "type": "bool",
+      "default": false,
+      "help": "facets.flip_normals: force-invert all normals after automatic orientation. Sign is CRITICAL for convex/concave classification in stage 05; flipping makes the orientation 'unverified', so 05 then needs the waiver 'allow unverified outward' below.",
+      "group": "Advanced"
+    },
+    {
+      "key": "orientation_rotation_angle_deg",
+      "label": "Orientation: rotation to north (deg)",
+      "type": "str",
+      "default": "",
+      "help": "orientation.rotation = {\"angle_deg\": v, \"pivot\": \"centroid\"}: a clockwise rotation from +Y to true north about the cloud centroid, applied in stage 02 (replaces the local-frame menu; honoured under --yes). Empty = none (key omitted).",
+      "group": "Advanced"
+    },
+    {
+      "key": "orientation_min_reference_margin",
+      "label": "Orientation: min reference margin",
+      "type": "float",
+      "default": 0.1,
+      "min": 0.001,
+      "max": 0.999,
+      "help": "orientation.min_reference_margin: a component whose |mean alignment| with the reference is <= this is ambiguous and stage 03 stops. Strictly between 0 and 1.",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_downstream_source",
+      "label": "Joint sets: downstream source",
+      "type": "choice",
+      "default": "watson",
+      "choices": [
+        "watson",
+        "spherical_kmeans",
+        "gmm"
+      ],
+      "help": "joint_sets.downstream_source: the method whose adopted model gives the set ids stages 04-06 read. Must be one of the ticked methods.",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_k_min",
+      "label": "Joint sets: min K",
+      "type": "int",
+      "default": 1,
+      "min": 1,
+      "visible_when": {
+        "field": "joint_sets_k_mode",
+        "in": [
+          "auto"
+        ]
+      },
+      "help": "joint_sets.k_min: smallest K of the search (K mode auto; >= 1).",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_k_max",
+      "label": "Joint sets: max K",
+      "type": "int",
+      "default": 8,
+      "min": 1,
+      "visible_when": {
+        "field": "joint_sets_k_mode",
+        "in": [
+          "auto"
+        ]
+      },
+      "help": "Largest K of the joint-set search (joint_sets.k_max); the facet count caps it further.",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_competitive_margin",
+      "label": "Joint sets: competitive margin",
+      "type": "float",
+      "default": 10.0,
+      "min": 0,
+      "help": "joint_sets.competitive_margin: a valid K whose primary pseudo-BIC is within this of the selected K's is competitive and can raise optimization_unstable (>= 0).",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_stability_bootstraps",
+      "label": "Joint sets: bootstrap resamples",
+      "type": "int",
+      "default": 10,
+      "min": 5,
+      "max": 100,
+      "visible_when": {
+        "field": "joint_sets_crit_bootstrap",
+        "in": [
+          true
+        ]
+      },
+      "help": "joint_sets.stability_bootstraps: resamples of the bootstrap_stability criterion [5, 100].",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_bootstrap_restarts",
+      "label": "Joint sets: restarts per bootstrap refit",
+      "type": "int",
+      "default": 10,
+      "min": 3,
+      "max": 200,
+      "visible_when": {
+        "field": "joint_sets_crit_bootstrap",
+        "in": [
+          true
+        ]
+      },
+      "help": "joint_sets.bootstrap_restarts: restarts of every method's refit on a resample [3, 200].",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_criteria_subsample",
+      "label": "Joint sets: criteria subsample",
+      "type": "int",
+      "default": 5000,
+      "min": 1000,
+      "help": "joint_sets.criteria_subsample: above this many facets, silhouette and Calinski-Harabasz run on a seeded subsample of this size (>= 1000).",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_kmeans_n_init_min",
+      "label": "Joint sets: K-means++ min restarts",
+      "type": "int",
+      "default": 50,
+      "min": 1,
+      "help": "joint_sets.kmeans_n_init_min: fewest k-means++ restarts per K (spherical K-means; also gmm's start). Inert without those methods.",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_kmeans_n_init_max",
+      "label": "Joint sets: K-means++ max restarts",
+      "type": "int",
+      "default": 200,
+      "min": 1,
+      "help": "joint_sets.kmeans_n_init_max: ceiling of k-means++ restarts per K (>= the minimum).",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_kmeans_tol",
+      "label": "Joint sets: K-means tolerance",
+      "type": "float",
+      "default": 1e-06,
+      "min": 1e-06,
+      "max": 0.999999,
+      "help": "joint_sets.kmeans_tol: relative tolerance on the K-means objective, strictly between 0 and 1.",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_em_min_starts",
+      "label": "Joint sets: EM min starts",
+      "type": "int",
+      "default": 50,
+      "min": 1,
+      "help": "joint_sets.em_min_starts: fewest EM starts per candidate K (the Watson and gmm start rule).",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_em_max_starts",
+      "label": "Joint sets: EM max starts",
+      "type": "int",
+      "default": 200,
+      "min": 1,
+      "help": "joint_sets.em_max_starts: ceiling of EM starts per K (>= the minimum); reaching it without the stop rule marks the fit unstable.",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_em_min_recoveries",
+      "label": "Joint sets: EM min recoveries",
+      "type": "int",
+      "default": 3,
+      "min": 1,
+      "help": "joint_sets.em_min_recoveries: converged starts that must reach the best basin.",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_em_final_window",
+      "label": "Joint sets: EM final window",
+      "type": "int",
+      "default": 25,
+      "min": 1,
+      "help": "joint_sets.em_final_window: none of the last this-many starts may improve the best.",
+      "group": "Advanced"
+    },
+    {
+      "key": "joint_sets_kappa_precision_deg",
+      "label": "Joint sets: declared precision (deg)",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.001,
+      "help": "joint_sets.kappa_precision_deg: declared orientation precision; the Watson kappa ceiling is 1 / (2 sigma^2) (0.5 deg -> 6565.6) and gmm's covariance floor derives from it. > 0.",
+      "group": "Advanced"
+    },
+    {
+      "key": "adopt",
+      "label": "Joint sets: adopt (batch runs)",
+      "type": "str",
+      "default": "",
+      "help": "Joint-set adoption for a run without the review prompt (--yes): selected_valid, {\"K\": N} or {\"method\": \"watson\", \"K\": N}. Leave empty to decide at the review.",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_declared_joint_families",
+      "label": "Kinematics: declared joint families",
+      "type": "str",
+      "default": "",
+      "help": "kinematics.declared_joint_families: Rows 'id dip dipdir tolerance' separated by ';' - face-parallel candidate sets declared joint families (role j) without the stage-05 role question. Empty = none.",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_face_surface_families",
+      "label": "Kinematics: face-surface families",
+      "type": "str",
+      "default": "",
+      "help": "kinematics.face_surface_families: Rows 'id dip dipdir tolerance' separated by ';' - sets declared face surfaces (role f); any set may be named. A set in both lists stops the stage. Empty = none.",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_interactive_role_tolerance_deg",
+      "label": "Kinematics: role tolerance (deg)",
+      "type": "float",
+      "default": 10.0,
+      "min": 0.01,
+      "max": 89.99,
+      "help": "kinematics.interactive_role_tolerance_deg: the tolerance_deg written into an interactive j / f declaration. Strictly between 0 and 90.",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_face_parallel_candidate_deg",
+      "label": "Kinematics: face-parallel candidate (deg)",
+      "type": "float",
+      "default": 20.0,
+      "min": 0,
+      "max": 89.99,
+      "help": "kinematics.face_parallel_candidate_deg: a set within this axial angle of the global face is a face-parallel candidate (neutral until a role is given). 0 = none; below 90.",
+      "group": "Advanced"
+    },
+    {
+      "key": "stereonet_face_override_dip_dipdir",
+      "label": "Stereonet: global face override",
+      "type": "str",
+      "default": "",
+      "help": "stereonet.face_override_dip_dipdir: 'dip, dipdir' in degrees; skips the stage-05 global-face prompt. Empty = ask (key omitted).",
+      "group": "Advanced"
+    },
+    {
+      "key": "stereonet_planar_dipdir_window_deg",
+      "label": "Stereonet: planar dip-direction window (deg)",
+      "type": "float",
+      "default": 30.0,
+      "min": 0.01,
+      "max": 180,
+      "help": "stereonet.planar_dipdir_window_deg: lateral window of facet dip direction around the face dip direction (0, 180].",
+      "group": "Advanced"
+    },
+    {
+      "key": "stereonet_toppling_strike_window_deg",
+      "label": "Stereonet: toppling strike window (deg)",
+      "type": "float",
+      "default": 30.0,
+      "min": 0.01,
+      "max": 180,
+      "help": "stereonet.toppling_strike_window_deg: Goodman & Bray strike window (0, 180].",
+      "group": "Advanced"
+    },
+    {
+      "key": "stereonet_hinge_strike_window_deg",
+      "label": "Stereonet: hinge strike window (deg)",
+      "type": "float",
+      "default": 30.0,
+      "min": 0.01,
+      "max": 180,
+      "help": "stereonet.hinge_strike_window_deg: strike window of hinge-candidate edges (0, 180].",
+      "group": "Advanced"
+    },
+    {
+      "key": "stereonet_hinge_max_plunge_deg",
+      "label": "Stereonet: hinge max plunge (deg)",
+      "type": "float",
+      "default": 20.0,
+      "min": 0,
+      "max": 90,
+      "help": "stereonet.hinge_max_plunge_deg: hinge-candidate edges plunge at most this [0, 90].",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_face_side_margin_deg",
+      "label": "Kinematics: face-side margin (deg)",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 89.99,
+      "help": "kinematics.face_side_margin_deg: a face within this of dip 90 is face_side_ambiguous (its tests are undefined, never false). >= 0 and below 90.",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_wedge_min_dihedral_deg",
+      "label": "Kinematics: wedge min dihedral (deg)",
+      "type": "float",
+      "default": 20.0,
+      "min": 0,
+      "max": 90,
+      "help": "kinematics.wedge_min_dihedral_deg: minimum dihedral angle between the two sides of a chain for the primary wedge population [0, 90].",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_wedge_intersection_tolerance_deg",
+      "label": "Kinematics: wedge intersection tolerance (deg)",
+      "type": "float",
+      "default": 10.0,
+      "min": 0.01,
+      "max": 90,
+      "help": "kinematics.wedge_intersection_tolerance_deg: largest axial angle between the measured chain direction and the intersection of its two planes (0, 90].",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_vertical_ambiguity_margin_deg",
+      "label": "Kinematics: vertical ambiguity margin (deg)",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 89.99,
+      "help": "kinematics.vertical_ambiguity_margin_deg: a facet or set verdict that depends on the dip direction is undefined when 90 - dip <= max(this, sigma). >= 0 and below 90.",
+      "group": "Advanced"
+    },
+    {
+      "key": "kinematics_local_face_fallback",
+      "label": "Kinematics: local face fallback",
+      "type": "choice",
+      "default": "none",
+      "choices": [
+        "none",
+        "global"
+      ],
+      "help": "kinematics.local_face_fallback: an item whose local face has too little support - none: undefined; global: the global face (counted).",
+      "group": "Advanced"
+    },
+    {
+      "key": "sectors_mode",
+      "label": "Sectors: mode",
+      "type": "choice",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "manual",
+        "off"
+      ],
+      "help": "sectors.mode. auto: breaks where the face orientation drifts; manual: breaks from config; off: a single sector.",
+      "group": "Advanced"
+    },
+    {
+      "key": "sectors_max_drift_deg",
+      "label": "Sectors: max drift (deg)",
+      "type": "float",
+      "default": 15.0,
+      "help": "sectors.max_drift_deg: a new sector when the face drifts this far.",
+      "group": "Advanced"
+    },
+    {
+      "key": "sectors_local_face_radius_m",
+      "label": "Sectors: local face radius (m)",
+      "type": "float",
+      "default": 5.0,
+      "help": "sectors.local_face_radius_m: radius of an edge's local face.",
+      "group": "Advanced"
+    },
+    {
+      "key": "edges_adjacency_tol_mult",
+      "label": "Edges: adjacency tolerance (x s)",
+      "type": "float",
+      "default": 2.5,
+      "help": "edges.adjacency_tol_mult: tau, in multiples of s.",
+      "group": "Advanced"
+    },
+    {
+      "key": "edges_min_internormal_angle_deg",
+      "label": "Edges: min inter-normal angle (deg)",
+      "type": "float",
+      "default": 12.0,
+      "help": "edges.min_internormal_angle_deg: reject near-parallel facet pairs.",
+      "group": "Advanced"
+    },
+    {
+      "key": "edges_min_edge_length_mult",
+      "label": "Edges: min edge length (x s)",
+      "type": "float",
+      "default": 4.0,
+      "help": "edges.min_edge_length_mult: shorter contacts are degenerate.",
+      "group": "Advanced"
+    },
+    {
+      "key": "edges_nms_enabled",
+      "label": "Edges: suppress duplicate chains (NMS)",
+      "type": "bool",
+      "default": true,
+      "help": "edges.nms_enabled: near-parallel, near-coincident chains from different facet pairs are one physical break - the longest is kept, the rest marked duplicates.",
+      "group": "Advanced"
+    },
+    {
+      "key": "hazard_grid_cell_m",
+      "label": "Hazard: grid cell (m)",
+      "type": "float",
+      "default": 2.0,
+      "min": 0.001,
+      "help": "hazard.grid_cell_m: grid cell size in metres (physical - hazard concerns real block scales). > 0.",
+      "group": "Advanced"
+    },
+    {
+      "key": "hazard_grid_mode_face",
+      "label": "Hazard: face grid",
+      "type": "bool",
+      "default": true,
+      "help": "hazard.grid_modes 'face': u along the strike of the global face, v = elevation. At least one grid must be ticked.",
+      "group": "Advanced"
+    },
+    {
+      "key": "hazard_grid_mode_plan",
+      "label": "Hazard: plan grid",
+      "type": "bool",
+      "default": true,
+      "help": "hazard.grid_modes 'plan': u = easting, v = northing (map view).",
+      "group": "Advanced"
+    },
+    {
+      "key": "hazard_min_cell_points",
+      "label": "Hazard: min cell points",
+      "type": "int",
+      "default": 25,
+      "min": 1,
+      "help": "hazard.min_cell_points: fewest rock points for a cell's local orientation to be trusted (else the global face). >= 1.",
+      "group": "Advanced"
+    },
+    {
+      "key": "hazard_min_cell_resultant",
+      "label": "Hazard: min cell resultant",
+      "type": "float",
+      "default": 0.2,
+      "min": 0.001,
+      "max": 1,
+      "help": "hazard.min_cell_resultant: resultant length below which a cell takes the global face (0, 1].",
+      "group": "Advanced"
+    },
+    {
+      "key": "hazard_set_spacing_gap_floor_m",
+      "label": "Hazard: set-spacing gap floor (m)",
+      "type": "float",
+      "default": 0.05,
+      "min": 0,
+      "help": "hazard.set_spacing_gap_floor_m: centroid gaps along the set normal at or below this are discarded before the median spacing. >= 0.",
+      "group": "Advanced"
+    },
+    {
+      "key": "hazard_set_spacing_min_facets",
+      "label": "Hazard: set-spacing min facets",
+      "type": "int",
+      "default": 3,
+      "min": 2,
+      "help": "hazard.set_spacing_min_facets: a set with fewer facets has no median spacing. >= 2.",
+      "group": "Advanced"
+    },
+    {
+      "key": "point_density_enabled",
+      "label": "Point density: enabled",
+      "type": "bool",
+      "default": true,
+      "help": "point_density.enabled: per-point (moving-neighbourhood) hazard fields; off = no radius prompt.",
+      "group": "Advanced"
+    },
+    {
+      "key": "point_density_radius_m",
+      "label": "Point density: radius (m)",
+      "type": "str",
+      "default": "",
+      "help": "point_density.radius_m: the neighbourhood radius in metres (> 0). Empty = radius multiple x measured spacing, proposed to the operator for confirmation (key omitted).",
+      "group": "Advanced"
+    },
+    {
+      "key": "point_density_radius_mult_spacing",
+      "label": "Point density: radius multiple (x s)",
+      "type": "float",
+      "default": 30.0,
+      "min": 0.001,
+      "help": "point_density.radius_mult_spacing: the proposed radius = this x measured spacing when the radius is empty. > 0.",
+      "group": "Advanced"
+    },
+    {
+      "key": "point_density_kernel",
+      "label": "Point density: kernel",
+      "type": "choice",
+      "default": "tophat",
+      "choices": [
+        "tophat",
+        "gaussian"
+      ],
+      "help": "point_density.kernel: the neighbourhood weighting.",
+      "group": "Advanced"
+    },
+    {
+      "key": "point_density_max_query_nodes",
+      "label": "Point density: max query nodes",
+      "type": "int",
+      "default": 120000,
+      "min": 1,
+      "help": "point_density.max_query_nodes: node cap of the per-point fields. >= 1.",
+      "group": "Advanced"
     },
     {
       "key": "stereonet_length_weighted",
       "label": "Stereonet: length-weighted",
       "type": "bool",
       "default": true,
-      "help": "Weight each lineation by chain length (recommended)."
+      "help": "stereonet.length_weighted: weight each lineation by chain length (recommended).",
+      "group": "Advanced"
     },
     {
       "key": "stereonet_dpi",
@@ -184,28 +835,121 @@
       "type": "int",
       "default": 300,
       "min": 50,
-      "help": "Figure output resolution."
+      "help": "stereonet.dpi: stage-05 figure resolution.",
+      "group": "Advanced"
     },
     {
-      "key": "hazard_grid_cell_m",
-      "label": "Hazard: grid cell (m)",
-      "type": "float",
-      "default": 2.0,
-      "help": "Grid cell size in metres (physical - hazard concerns real block scales)."
+      "key": "hazard_dpi",
+      "label": "Hazard: figure DPI",
+      "type": "int",
+      "default": 300,
+      "min": 1,
+      "help": "hazard.dpi: stage-06 figure resolution. >= 1.",
+      "group": "Advanced"
     },
     {
-      "key": "point_density_enabled",
-      "label": "Point density: enabled",
+      "key": "stereonet_save_pdf",
+      "label": "Stereonet: also save PDF",
       "type": "bool",
       "default": true,
-      "help": "Per-point (moving-neighbourhood) hazard fields."
+      "help": "stereonet.save_pdf: write the .pdf twin of every stage-05 figure (not registered as an artifact).",
+      "group": "Advanced"
     },
     {
-      "key": "point_density_radius_m",
-      "label": "Point density: radius (m)",
+      "key": "hazard_save_pdf",
+      "label": "Hazard: also save PDF",
+      "type": "bool",
+      "default": true,
+      "help": "hazard.save_pdf: write the .pdf twin of every stage-06 figure (not registered as an artifact).",
+      "group": "Advanced"
+    },
+    {
+      "key": "random_seed",
+      "label": "Random seed",
+      "type": "int",
+      "default": 42,
+      "help": "PipelineConfig.random_seed.",
+      "group": "Advanced"
+    },
+    {
+      "key": "orientation_allow_unverified_outward",
+      "label": "Waiver: allow an unverified outward orientation",
+      "type": "bool",
+      "default": false,
+      "help": "orientation.allow_unverified_outward. WARNING: lets stage 05 run on normals whose outward sign was not verified (flipped normals, supplied normals kept without a reference, a waived sign conflict). 05 then classifies nothing as convex or concave - every convexity is NA. Recorded in the run card.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_allow_input_sign_conflict",
+      "label": "Waiver: allow an input sign conflict",
+      "type": "bool",
+      "default": false,
+      "help": "facets.allow_input_sign_conflict. WARNING: continues when the supplied normals agree with the pipeline's orientation on 50 % or less of the points (a sign seam, or a tie with no dominant convention); the orientation becomes unverified. Recorded in the run card.",
+      "group": "Advanced"
+    },
+    {
+      "key": "ingest_allow_prefix_matching",
+      "label": "Opt-in: column prefix matching",
+      "type": "bool",
+      "default": false,
+      "help": "ingest.allow_prefix_matching. WARNING: a role may claim a column whose name only STARTS with a synonym ('range' and 'rms' both look like R) - lossy. Under --yes a required role matched by prefix still stops. Recorded.",
+      "group": "Advanced"
+    },
+    {
+      "key": "ingest_allow_legacy_resume",
+      "label": "Waiver: resume a chain without an input fingerprint",
+      "type": "bool",
+      "default": false,
+      "help": "ingest.allow_legacy_resume. WARNING: resumes a run chain whose manifest predates input fingerprints, so the pipeline cannot verify that the reused stages come from this cloud. Recorded in the new run's manifest.",
+      "group": "Advanced"
+    },
+    {
+      "key": "ingest_allow_unverified_fingerprint",
+      "label": "Waiver: resume with an unverifiable input",
+      "type": "bool",
+      "default": false,
+      "help": "ingest.allow_unverified_fingerprint. WARNING: resumes when the input identity cannot be compared (the chain recorded no fingerprint, or this input cannot be fingerprinted now). Recorded as fingerprint_unverified.",
+      "group": "Advanced"
+    },
+    {
+      "key": "ingest_allow_damaged_source_provenance",
+      "label": "Waiver: accept a damaged source run card",
+      "type": "bool",
+      "default": false,
+      "help": "ingest.allow_damaged_source_provenance. WARNING: consumes a borrowed stage whose resolved_run.json is present but unreadable or schema-invalid - that stage's provenance is then unknown. Recorded.",
+      "group": "Advanced"
+    },
+    {
+      "key": "facets_allow_legacy_normal_validity",
+      "label": "Waiver: accept pre-N11 point attributes",
+      "type": "bool",
+      "default": false,
+      "help": "facets.allow_legacy_normal_validity. WARNING: consumes a point_attrs.npz without the final_direction_valid mask (a finite-vector mask is used instead), so the undefined-normal QC gate was never applied to that stage 03. Recorded.",
+      "group": "Advanced"
+    },
+    {
+      "key": "convexity_allow_unaudited_estimator",
+      "label": "Waiver: allow the unaudited convexity estimator",
+      "type": "bool",
+      "default": false,
+      "help": "convexity.allow_unaudited_estimator. WARNING: permits convexity.estimator 'facet_centroid', which failed its synthetic gate and is not audited convexity evidence. The estimator key is not in this form, so the waiver alone changes nothing. Recorded.",
+      "group": "Advanced"
+    },
+    {
+      "key": "batch_yes",
+      "label": "Batch mode (--yes)",
+      "type": "bool",
+      "default": false,
+      "help": "Answer every prompt automatically. The run STOPS (exit 1) where a human decision is required: unverified north, unresolved joint sets without 'adopt', or an undecided face-parallel set. Prefer running without it.",
+      "group": "Advanced"
+    },
+    {
+      "key": "tag",
+      "label": "Run tag",
       "type": "str",
       "default": "",
-      "help": "Empty = radius_mult_spacing x measured spacing, proposed to the operator for confirmation."
+      "help": "Suffix for geohazard's native run folder name (CLI --tag); the launch time _HHMMSS is appended. Empty = none.",
+      "group": "Advanced"
     }
   ]
 }
