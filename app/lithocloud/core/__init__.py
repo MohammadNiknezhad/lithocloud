@@ -8,6 +8,7 @@ Modules
 -------
 manifest   load + validate ``engine.yaml``; discover engines
 params     load + validate the per-action params JSON the UI turns into a form
+presets    load + validate an action's named presets against its params (A4)
 runs       create run folders, write ``manifest.json`` / ``_DONE.json``
 artifacts  write + read ``provenance.json``; scan a workspace for lineage
 project    create / load ``project.json``
@@ -44,6 +45,15 @@ from .params import (
     VisibleWhen,
     dump_params,
     load_params,
+)
+from .presets import (
+    PRESET_FIELD_KEY,
+    PRESETS_SCHEMA_VERSION,
+    Preset,
+    PresetsError,
+    PresetSpec,
+    load_presets,
+    parse_presets,
 )
 from .project import Project, ProjectError, create_project, load_project, save_project
 from .runs import (
@@ -84,6 +94,14 @@ __all__ = [
     "VisibleWhen",
     "dump_params",
     "load_params",
+    # presets (A4)
+    "PRESET_FIELD_KEY",
+    "PRESETS_SCHEMA_VERSION",
+    "Preset",
+    "PresetSpec",
+    "PresetsError",
+    "load_presets",
+    "parse_presets",
     # runs
     "DONE_NAME",
     "MANIFEST_NAME",

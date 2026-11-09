@@ -14,6 +14,8 @@ in ``docs/examples/``::
         inputs:  [{key, type, multiple?: bool, optional?: bool}]
         outputs: [{key, type}]
         params: str                   # relative path to a params JSON (optional)
+        presets: str                  # relative path to a presets JSON (optional,
+                                      # needs params; amendment A4, 2026-11-09)
     run:
       command: str          # template; see FIXED_PLACEHOLDERS
       cwd: str              # relative to the engine folder
@@ -128,6 +130,9 @@ ENGINE_SCHEMA: dict[str, Any] = {
                     "inputs": {"type": "array", "items": _IO_SCHEMA},
                     "outputs": {"type": "array", "items": _IO_SCHEMA},
                     "params": {"type": "string", "minLength": 1},
+                    # A4 (2026-11-09): optional presets file for the action's
+                    # params, relative to the engine folder like 'params'.
+                    "presets": {"type": "string", "minLength": 1},
                 },
             },
         },
@@ -201,6 +206,8 @@ class Action:
     outputs: tuple[IOSpec, ...] = ()
     params: str | None = None
     description: str = ""
+    #: relative path of the action's presets JSON (amendment A4), or None
+    presets: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "Action":
@@ -212,6 +219,7 @@ class Action:
             outputs=tuple(IOSpec.from_dict(item) for item in data.get("outputs", ())),
             params=data.get("params"),
             description=data.get("description", ""),
+            presets=data.get("presets"),
         )
 
     def input(self, key: str) -> IOSpec:
@@ -280,6 +288,15 @@ class Engine:
         if not act.params:
             return None
         return (self.path / act.params).resolve()
+
+    def presets_path(self, action: "Action | str") -> Path | None:
+        """Absolute path of the action's presets JSON, or ``None`` if it has none
+        (amendment A4). Validating the file against the params is
+        :func:`lithocloud.core.presets.load_presets`'s job."""
+        act = self.action(action) if isinstance(action, str) else action
+        if not act.presets:
+            return None
+        return (self.path / act.presets).resolve()
 
     def working_dir(self) -> Path:
         """Absolute working directory for the subprocess (may be a sibling repo)."""
@@ -393,6 +410,13 @@ def _check_semantics(engine: Engine, path: Path) -> None:
         if action.id in seen_actions:
             raise ManifestError(prefix + "duplicate action id {0!r}".format(action.id))
         seen_actions.add(action.id)
+
+        if action.presets and not action.params:
+            raise ManifestError(
+                prefix
+                + "action {0!r} declares presets but no params file - presets are "
+                "values of the action's params".format(action.id)
+            )
 
         for slot_name, slots in (("input", action.inputs), ("output", action.outputs)):
             seen_keys: set[str] = set()
