@@ -1,5 +1,15 @@
 # Spec — ricp multi-cloud projects (project API 0.3.0) + stable-area validation
 
+> **Superseded in part (decided 2026-09-24, committed 2026-11-09):** the plug
+> now pins project API 0.4.0 (typed `scanner_positions`, one XYZ or none per
+> scan, display only). Decision 7's layout changed: the precision fields are
+> always visible and the M3C2 normal radius, projection radius and scale mode
+> sit in the main section; `coarse_mode` lives in a "Coarse registration"
+> section with the scanner guide; `coarse_review` stays pinned to `always`.
+> Decision 3's cancellation: a cancel at a pair's checkpoint now writes
+> `adapter_cancelled.txt` and the studio records CANCELLED, not FAILED. See
+> `engine-ricp-v0.5-coarse-ui.md` (D2, D5–D7, D11).
+
 **Verified 2026-09-21 against `../ricp/ricp` at main = 7247c30** (ENGINE_GUIDE.md
 §5–§7, `ricp_project.py`, `ricp_project_validation.py`). Mohammad's requirement
 list (2026-09-21) is the source of intent; this spec pins it to the real API and

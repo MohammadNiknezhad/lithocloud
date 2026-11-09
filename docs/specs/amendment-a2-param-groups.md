@@ -1,5 +1,15 @@
 # Amendment A2 — parameter groups, conditional fields, and the ricp method parameters
 
+> **Superseded in part (decided 2026-09-24, committed 2026-11-09):** in B1 the
+> `visible_when` gating of `reference_precision_mm`, `align_precision_mm` and
+> `registration_uncertainty_mm` was reversed — they feed every method's
+> evaluation, so they are always shown — and `m3c2_normal_radius`,
+> `m3c2_projection_radius` and `m3c2_scale_mode` moved from Advanced to the main
+> section, with a new "Coarse registration" section between the two. The v2
+> schema gained `choice_labels` (display text per choice; the saved value stays
+> the engine's own) and the field types `xyz_list` / `indexed_xyz_list`. See
+> `engine-ricp-v0.5-coarse-ui.md` (D5, D6, D7, D12).
+
 **Requested by Mohammad, 2026-09-19.** Two sessions, in this order: **A** is a
 shell feature (every engine gets it), **B** is the ricp plug. Do not mix them —
 they live in different boxes (see `docs/HOWTO-change-an-engine.md`).

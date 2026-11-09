@@ -1,5 +1,15 @@
 # Engine spec — ricp v2 (rebuild the plug for ricp-engine 0.2.0)
 
+> **Superseded in part (decided 2026-09-24, committed 2026-11-09):** the plug now
+> tracks ricp-engine 0.5.0 (engine API 0.5.0). The studio's `coarse_review`
+> default is `always` where the engine's own default below stays `never` (the
+> single deliberate default change, Mohammad's production workflow); the coarse
+> selectors carry display labels; an optional scanner-position guide travels as
+> typed fields; the precision fields are always visible; an operator cancel in
+> the engine's window writes `adapter_cancelled.txt` instead of
+> `adapter_error.txt`. See `engine-ricp-v0.5-coarse-ui.md` (D3–D8, D11). The API
+> table below is the 0.2.0 one and is kept as written.
+
 **Why:** Mohammad rewrote ricp. The repo now ships `ricp_engine.py` — a typed
 UI boundary (`RegistrationConfig`, `run_registration`, `RegistrationResult`) —
 plus `ENGINE_GUIDE.md` describing exactly how a UI should call it. The session-5
