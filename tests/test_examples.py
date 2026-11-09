@@ -33,6 +33,8 @@ def test_the_example_params_file_validates(examples_dir: Path) -> None:
         "keep_intensity",
         "output_name",
         "overlap_edges",
+        "station_positions",
+        "per_scan_positions",
     )
 
 

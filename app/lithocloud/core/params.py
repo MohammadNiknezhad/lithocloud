@@ -16,7 +16,8 @@ form**, with the information a widget needs::
 A bare JSON array of field objects is also accepted, so a hand-written file can
 skip the wrapper. :func:`dump_params` always writes the versioned form.
 
-Field types (v1): ``float``, ``int``, ``str``, ``bool``, ``choice``.
+Field types: ``float``, ``int``, ``str``, ``bool``, ``choice`` (v1), plus
+``edge_list``, ``xyz_list`` and ``indexed_xyz_list`` - see :data:`FIELD_TYPES`.
 
 Rule 2 of CLAUDE.md applies to these files: a ``default``, ``min`` or ``max``
 is part of an engine's numeric behaviour and may not be changed without
@@ -25,6 +26,7 @@ Mohammad's explicit confirmation.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence, Union
@@ -49,14 +51,30 @@ __all__ = [
 #: older studio can never silently ignore the grouping.
 PARAMS_SCHEMA_VERSION = 2
 SUPPORTED_PARAMS_VERSIONS = (1, 2)
-_V2_KEYS = ("group", "collapsed", "visible_when")
+#: ``choice_labels`` (2026-09-24, ricp 0.5.0 coarse selectors) is a v2 key too:
+#: display text per choice, while the saved value stays the engine's own.
+_V2_KEYS = ("group", "collapsed", "visible_when", "choice_labels")
 
 #: Closed list of widget types. v1: float, int, str, bool, choice.
 #: ``edge_list`` (2026-09-21, ricp projects): a list of ``[fixed, moving]``
 #: scan-index pairs; the shell draws two spin-boxes + a table. Only the value
 #: SHAPE is validated here - graph rules (range, connectivity) belong to the
 #: engine adapter that knows how many scans there are.
-FIELD_TYPES: tuple[str, ...] = ("float", "int", "str", "bool", "choice", "edge_list")
+#: ``xyz_list`` (2026-09-24, ricp scanner guide): repeatable ``[x, y, z]`` rows
+#: of finite numbers. ``indexed_xyz_list``: ``[index, x, y, z]`` rows - a
+#: non-negative whole index (a scan number) with at most one row per index.
+#: As for edge_list, only the shape is checked here; what the numbers mean
+#: (coordinate frame, index range) is the adapter's business.
+FIELD_TYPES: tuple[str, ...] = (
+    "float",
+    "int",
+    "str",
+    "bool",
+    "choice",
+    "edge_list",
+    "xyz_list",
+    "indexed_xyz_list",
+)
 
 _NUMERIC = ("float", "int")
 
@@ -120,10 +138,24 @@ class ParamField:
     collapsed: bool = False
     #: schema v2 - conditional visibility; a display concern only.
     visible_when: VisibleWhen | None = None
+    #: schema v2 - 'choice' only: the text shown for each choice, in the same
+    #: order. Display only: the value saved and passed on is the choice itself.
+    choice_labels: tuple[str, ...] | None = None
 
     @property
     def uses_v2(self) -> bool:
-        return self.group is not None or self.collapsed or self.visible_when is not None
+        return (
+            self.group is not None
+            or self.collapsed
+            or self.visible_when is not None
+            or self.choice_labels is not None
+        )
+
+    def label_for(self, choice: Any) -> str:
+        """The text a form shows for *choice* (its label, else ``str(choice)``)."""
+        if self.choices is not None and self.choice_labels is not None and choice in self.choices:
+            return self.choice_labels[self.choices.index(choice)]
+        return str(choice)
 
     # -- construction ----------------------------------------------------- #
 
@@ -146,6 +178,7 @@ class ParamField:
             "group",
             "collapsed",
             "visible_when",
+            "choice_labels",
         }
         if unknown:
             raise ParamsError(
@@ -194,6 +227,31 @@ class ParamField:
                 "{0}: 'choices' is only allowed for type 'choice'".format(where)
             )
 
+        choice_labels = data.get("choice_labels")
+        if choice_labels is not None:
+            if ftype != "choice":
+                raise ParamsError(
+                    "{0}: 'choice_labels' is only allowed for type 'choice'".format(where)
+                )
+            if (
+                not isinstance(choice_labels, Sequence)
+                or isinstance(choice_labels, str)
+                or any(not isinstance(text, str) or not text.strip() for text in choice_labels)
+            ):
+                raise ParamsError(
+                    "{0}: 'choice_labels' must be a list of non-empty strings".format(where)
+                )
+            choice_labels = tuple(choice_labels)
+            if len(choice_labels) != len(choices):
+                raise ParamsError(
+                    "{0}: 'choice_labels' has {1} entr(ies) for {2} choice(s) - one "
+                    "label per choice, in the same order".format(
+                        where, len(choice_labels), len(choices)
+                    )
+                )
+            if len(set(choice_labels)) != len(choice_labels):
+                raise ParamsError("{0}: 'choice_labels' contains duplicates".format(where))
+
         low, high = data.get("min"), data.get("max")
         if ftype not in _NUMERIC and (low is not None or high is not None):
             raise ParamsError(
@@ -227,6 +285,7 @@ class ParamField:
             group=group.strip() if group is not None else None,
             collapsed=collapsed,
             visible_when=visible_when,
+            choice_labels=choice_labels,
         )
         # A default that its own field would reject is always a bug.
         try:
@@ -248,6 +307,8 @@ class ParamField:
             out["max"] = self.max
         if self.choices is not None:
             out["choices"] = list(self.choices)
+        if self.choice_labels is not None:
+            out["choice_labels"] = list(self.choice_labels)
         if self.help:
             out["help"] = self.help
         if self.group is not None:
@@ -271,6 +332,9 @@ class ParamField:
 
         if self.type == "edge_list":
             return _check_edge_list(name, value)
+
+        if self.type in ("xyz_list", "indexed_xyz_list"):
+            return _check_xyz_list(name, value, indexed=self.type == "indexed_xyz_list")
 
         if self.type == "bool":
             if not isinstance(value, bool):
@@ -340,6 +404,58 @@ def _check_edge_list(name: str, value: Any) -> list[list[int]]:
                 )
             pair.append(end)
         out.append(pair)
+    return out
+
+
+def _check_xyz_list(name: str, value: Any, *, indexed: bool) -> list[list[Any]]:
+    """Shape check for ``xyz_list`` (``[[x, y, z], ...]``) and
+    ``indexed_xyz_list`` (``[[index, x, y, z], ...]``).
+
+    Coordinates must be finite numbers (int or float, never bool - a NaN
+    would otherwise reach params.json as a non-standard ``NaN`` token) and
+    come back as floats. An index is a non-negative whole number, at most one
+    row per index. Returns normalised lists; an empty list is valid.
+    """
+    what = "[index, x, y, z]" if indexed else "[x, y, z]"
+    width = 4 if indexed else 3
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        raise ParamsError("{0}: expected a list of {1} rows, got {2!r}".format(name, what, value))
+    out: list[list[Any]] = []
+    seen: set[int] = set()
+    for row_number, item in enumerate(value):
+        if isinstance(item, str) or not isinstance(item, Sequence) or len(item) != width:
+            raise ParamsError(
+                "{0}: row {1} must be {2}, got {3!r}".format(name, row_number, what, item)
+            )
+        row: list[Any] = []
+        numbers = list(item)
+        if indexed:
+            index = numbers.pop(0)
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                raise ParamsError(
+                    "{0}: row {1} index must be a non-negative whole number, got {2!r}".format(
+                        name, row_number, index
+                    )
+                )
+            if index in seen:
+                raise ParamsError(
+                    "{0}: index {1} appears in more than one row".format(name, index)
+                )
+            seen.add(index)
+            row.append(index)
+        for number in numbers:
+            if (
+                isinstance(number, bool)
+                or not isinstance(number, (int, float))
+                or not math.isfinite(number)
+            ):
+                raise ParamsError(
+                    "{0}: row {1} must hold finite numbers, got {2!r}".format(
+                        name, row_number, item
+                    )
+                )
+            row.append(float(number))
+        out.append(row)
     return out
 
 

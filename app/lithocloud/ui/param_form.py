@@ -5,15 +5,19 @@ screens are never hand-written: this widget IS the engine screen.
 
 Widget per field type:
 
-====== =====================
-float  QDoubleSpinBox
-int    QSpinBox
-str    QLineEdit
-bool   QCheckBox
-choice QComboBox
-====== =====================
+================ =====================================================
+float            QDoubleSpinBox
+int              QSpinBox
+str              QLineEdit
+bool             QCheckBox
+choice           QComboBox (``choice_labels`` = the text shown per choice)
+edge_list        EdgeListWidget (two spin-boxes + table)
+xyz_list         XyzListWidget (X/Y/Z boxes + table)
+indexed_xyz_list XyzListWidget with a scan-index spin-box
+================ =====================================================
 
-Defaults, min/max and help tooltips all come from the params JSON. The values
+Defaults, min/max and help tooltips all come from the params JSON (the list
+widgets show their help as a hint under the table instead). The values
 are validated again by ``spec.validate`` on the way out, so the form can never
 hand an engine something the spec rejects.
 
@@ -48,6 +52,12 @@ from lithocloud.core import ParamField, ParamSpec
 
 from . import settings
 from .edge_list_widget import EdgeListWidget
+from .xyz_list_widget import XyzListWidget
+
+#: Types whose help text is a hint label inside the widget, not a tooltip.
+_HINTED_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list")
+#: Types whose widget speaks value() / set_value(list).
+_LIST_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list")
 
 # QDoubleSpinBox needs finite bounds; the spec's min/max win when present.
 _FLOAT_MIN, _FLOAT_MAX = -1e12, 1e12
@@ -122,7 +132,7 @@ class ParamForm(QWidget):
             form.setContentsMargins(0, 0, 0, 0)
         for field in self._spec.fields_in(group):
             widget = self._make_widget(field)
-            if field.help and field.type != "edge_list":
+            if field.help and field.type not in _HINTED_TYPES:
                 widget.setToolTip(field.help)
             self._widgets[field.key] = widget
             self._row_layout[field.key] = form
@@ -178,10 +188,13 @@ class ParamForm(QWidget):
             return check
 
         if field.type == "choice":
+            # keeps its natural width (the longest label, never cut off); a
+            # row too wide for the panel wraps under its label instead
             combo = QComboBox(self)
             assert field.choices is not None
             for choice in field.choices:
-                combo.addItem(str(choice), userData=choice)
+                # the label is display only - currentData() is the saved value
+                combo.addItem(field.label_for(choice), userData=choice)
             combo.setCurrentIndex(field.choices.index(field.default))
             return combo
 
@@ -190,6 +203,13 @@ class ParamForm(QWidget):
             edges = EdgeListWidget(hint=field.help, parent=self)
             edges.set_value(field.default)
             return edges
+
+        if field.type in ("xyz_list", "indexed_xyz_list"):
+            rows = XyzListWidget(
+                indexed=field.type == "indexed_xyz_list", hint=field.help, parent=self
+            )
+            rows.set_value(field.default)
+            return rows
 
         # str
         edit = QLineEdit(self)
@@ -217,7 +237,7 @@ class ParamForm(QWidget):
                 raw[field.key] = widget.isChecked()
             elif field.type == "choice":
                 raw[field.key] = widget.currentData()
-            elif field.type == "edge_list":
+            elif field.type in _LIST_TYPES:
                 raw[field.key] = widget.value()
             else:
                 raw[field.key] = widget.text()
@@ -259,7 +279,7 @@ class ParamForm(QWidget):
             elif field.type == "choice":
                 assert field.choices is not None
                 widget.setCurrentIndex(field.choices.index(value))
-            elif field.type == "edge_list":
+            elif field.type in _LIST_TYPES:
                 widget.set_value(value)
             else:
                 widget.setText(value)

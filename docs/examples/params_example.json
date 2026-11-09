@@ -47,6 +47,20 @@
       "type": "edge_list",
       "default": [[0, 1]],
       "help": "edge_list (2026-09-21): [fixed, moving] scan-index pairs; the shell draws spin-boxes + a table and rejects self-edges and duplicate connections. Its help text is shown as a hint under the table. Range and connectivity rules belong to the adapter."
+    },
+    {
+      "key": "station_positions",
+      "label": "Station positions",
+      "type": "xyz_list",
+      "default": [[0.0, 0.0, 1.5]],
+      "help": "xyz_list (2026-09-24): repeatable [x, y, z] rows of finite numbers, typed by hand (a pasted 'x y z' triple is split). Shown as a hint under the table. What the coordinates mean is the adapter's business."
+    },
+    {
+      "key": "per_scan_positions",
+      "label": "Per-scan positions",
+      "type": "indexed_xyz_list",
+      "default": [],
+      "help": "indexed_xyz_list (2026-09-24): [index, x, y, z] rows - at most one row per non-negative whole index (e.g. a scan number, 0 = REF). The adapter checks the index range."
     }
   ]
 }
