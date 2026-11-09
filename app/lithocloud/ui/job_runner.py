@@ -16,6 +16,13 @@ One job at a time (16 GB RAM); further requests queue. Every run:
    paths relative to the run folder; a declared key missing from it is a
    warning, not a failure);
 7. Cancel kills the whole process tree (``taskkill /T /F`` on Windows).
+8. An operator can also cancel INSIDE an engine's own window (e.g. Esc in
+   ricp's coarse-review window). The adapter then exits non-zero and writes
+   ``adapter_cancelled.txt`` (ricp 0.5.0 UI, 2026-09-24; committed in session
+   R5, 2026-11-09): the run is recorded as
+   CANCELLED, not FAILED, the file is echoed to the log, and - as for every
+   non-zero exit - nothing registers and no ``_DONE.json`` is written. The
+   file is ignored after a zero exit.
 
 A crashing engine can never crash the shell: every failure path ends in a
 recorded run folder without ``_DONE.json`` and an error line in the log.
@@ -53,6 +60,10 @@ PARAMS_NAME = "params.json"
 #: Adapters write their early-failure message here (approved 2026-08-27), so
 #: an error from an interactive console stays readable after the window closes.
 ADAPTER_ERROR_NAME = "adapter_error.txt"
+#: Written by an adapter when the operator cancelled inside the engine's own
+#: window; with a non-zero exit it turns FAILED into CANCELLED (ricp 0.5.0 UI,
+#: 2026-09-24; committed 2026-11-09).
+ADAPTER_CANCELLED_NAME = "adapter_cancelled.txt"
 
 _POLL_MS = 300  # how often an interactive (console) process is checked
 
@@ -124,6 +135,8 @@ class Job(QObject):
         self.argv = argv
         self.cwd = cwd
         self.cancelled = False
+        #: set at the end: the operator cancelled inside the engine's window
+        self.engine_cancelled = False
         self._done = False
         self._proc: QProcess | None = None
         self._popen: subprocess.Popen | None = None
@@ -344,6 +357,13 @@ class JobRunner(QObject):
             # taskkill reports 1 on Windows, but be safe on every path:
             exit_code = -2
         ok = exit_code == 0
+        # Cancelled by the operator inside the engine's own window: only
+        # trusted with a non-zero exit, so it can never un-succeed a run.
+        job.engine_cancelled = (
+            not job.cancelled
+            and not ok
+            and (job.run_dir / ADAPTER_CANCELLED_NAME).is_file()
+        )
 
         outputs_summary: list[str] = []
         registered: list[Artifact] = []
@@ -355,7 +375,10 @@ class JobRunner(QObject):
 
         try:
             finish_run(
-                job.run_dir, exit_code, outputs=outputs_summary, cancelled=job.cancelled
+                job.run_dir,
+                exit_code,
+                outputs=outputs_summary,
+                cancelled=job.cancelled or job.engine_cancelled,
             )
         except Exception as exc:  # noqa: BLE001
             self.job_log.emit("ERROR: could not record run end - {0}".format(exc))
@@ -366,6 +389,11 @@ class JobRunner(QObject):
 
         if job.cancelled:
             self.job_log.emit("=== cancelled (exit code {0}) ===".format(exit_code))
+        elif job.engine_cancelled:
+            self.job_log.emit(
+                "=== cancelled in the engine's own window (exit code {0}) - nothing "
+                "registered ===".format(exit_code)
+            )
         elif ok:
             self.job_log.emit(
                 "=== finished OK, {0} artifact(s) registered ===".format(len(registered))
@@ -382,16 +410,19 @@ class JobRunner(QObject):
 
         Interactive engines run in their own console window, which closes with
         the process - without this the reason for an early failure is gone.
+        ``adapter_cancelled.txt`` (an operator cancel inside the engine's own
+        window) is echoed the same way.
         """
-        path = job.run_dir / ADAPTER_ERROR_NAME
-        try:
-            text = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            return
-        if text:
-            self.job_log.emit("--- {0} ---".format(ADAPTER_ERROR_NAME))
-            for line in text.splitlines():
-                self.job_log.emit(line)
+        for name in (ADAPTER_ERROR_NAME, ADAPTER_CANCELLED_NAME):
+            path = job.run_dir / name
+            try:
+                text = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if text:
+                self.job_log.emit("--- {0} ---".format(name))
+                for line in text.splitlines():
+                    self.job_log.emit(line)
 
     def _register_outputs(self, job: Job) -> tuple[list[Artifact], list[str]]:
         """Apply the outputs.json contract. Never raises: problems come back

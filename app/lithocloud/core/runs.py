@@ -214,10 +214,11 @@ def finish_run(
     ``exit_code == 0``**, writes ``_DONE.json``. Returns the path of the
     ``_DONE.json`` that was written, or ``None`` for a failed run.
 
-    *cancelled* marks a run the user stopped on purpose: ``"cancelled": true``
-    is recorded in the manifest so the job history can say CANCELLED instead of
-    FAILED. A cancelled run never gets a ``_DONE.json``, whatever exit code the
-    kill produced.
+    *cancelled* marks a run the user stopped on purpose - with the studio's
+    Cancel button, or inside the engine's own window (the adapter then leaves
+    ``adapter_cancelled.txt``): ``"cancelled": true`` is recorded in the
+    manifest so the job history can say CANCELLED instead of FAILED. A
+    cancelled run never gets a ``_DONE.json``, whatever exit code it produced.
     """
     run_dir = Path(run_dir)
     stamp = finished or utc_now_iso()
