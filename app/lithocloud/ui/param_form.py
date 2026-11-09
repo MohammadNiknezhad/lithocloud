@@ -30,6 +30,11 @@ Schema v2 (amendment A2, 2026-09-19) adds layout on top:
   changes. **A hidden row keeps its value** - nothing is reset or re-defaulted
   because it became hidden, and :meth:`values` keeps returning every field, so
   a saved run configuration stays complete.
+
+Layout policy (2026-11-09): a row whose label is too long for the panel wraps
+- the label breaks into lines and the field drops under it - instead of
+widening the form into a horizontal scrollbar. Pinned by
+``tests/test_ui_param_form.py``.
 """
 
 from __future__ import annotations
@@ -128,6 +133,11 @@ class ParamForm(QWidget):
         contents = QWidget(self)
         form = QFormLayout(contents)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        # Layout policy (A2 follow-up, 2026-11-09): a row too wide for the
+        # panel wraps instead of widening the form into a horizontal
+        # scrollbar - the label breaks into lines (word wrap, below) and the
+        # field drops under it (WrapLongRows). Short rows are unaffected.
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         if group is not None:
             form.setContentsMargins(0, 0, 0, 0)
         for field in self._spec.fields_in(group):
@@ -137,6 +147,9 @@ class ParamForm(QWidget):
             self._widgets[field.key] = widget
             self._row_layout[field.key] = form
             form.addRow(field.label, widget)
+            label = form.labelForField(widget)
+            if label is not None:
+                label.setWordWrap(True)
         self._contents[group] = contents
 
         if group is None:

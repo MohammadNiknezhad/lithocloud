@@ -6,10 +6,13 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFormLayout,
     QLineEdit,
+    QScrollArea,
     QSpinBox,
 )
 
@@ -162,3 +165,75 @@ def test_form_from_the_reference_example(qtbot, examples_dir: Path) -> None:
     form = ParamForm(spec)
     qtbot.addWidget(form)
     assert form.values() == spec.defaults()
+
+
+# --------------------------------------------------------------------------- #
+# Layout policy (2026-11-09): a long label row wraps - never a horizontal
+# scrollbar. Pinned at the studio's default engine-panel width.
+# --------------------------------------------------------------------------- #
+
+PANEL_WIDTH = 480
+LONG_LABEL = ("Very long label text " * 10).strip()[:200]
+
+
+def _in_panel(qtbot, spec: ParamSpec) -> tuple[ParamForm, QScrollArea]:
+    """The form inside a scroll area the width of the engine panel, shown."""
+    form = ParamForm(spec)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(form)
+    qtbot.addWidget(scroll)
+    scroll.resize(PANEL_WIDTH, 600)
+    scroll.show()
+    QApplication.processEvents()
+    QApplication.processEvents()
+    return form, scroll
+
+
+def test_a_200_character_label_wraps_instead_of_a_horizontal_scrollbar(qtbot) -> None:
+    assert len(LONG_LABEL) == 200
+    spec = ParamSpec.from_dict(
+        {
+            "version": 1,
+            "fields": [
+                {"key": "long", "label": LONG_LABEL, "type": "float", "default": 1.0},
+                {"key": "short", "label": "Short", "type": "int", "default": 1},
+            ],
+        }
+    )
+    form, scroll = _in_panel(qtbot, spec)
+
+    assert scroll.horizontalScrollBar().maximum() == 0        # nothing to scroll sideways
+    assert form.minimumSizeHint().width() <= PANEL_WIDTH
+    label, field = form.label_widget("long"), form.widget("long")
+    one_line = label.fontMetrics().height()
+    assert label.height() > one_line                          # the label broke into lines
+    assert field.geometry().top() >= label.geometry().bottom()  # and the field dropped under it
+    # the short row of the same form is untouched: label beside its field
+    assert form.widget("short").geometry().left() > form.label_widget("short").geometry().right()
+
+
+def test_short_label_rows_stay_beside_their_fields(qtbot) -> None:
+    form, scroll = _in_panel(qtbot, ParamSpec.from_dict(FULL_SPEC))
+    assert scroll.horizontalScrollBar().maximum() == 0
+    for key in form.spec.keys:
+        label, field = form.label_widget(key), form.widget(key)
+        assert field.geometry().left() > label.geometry().right(), key
+        assert label.height() < 2 * label.fontMetrics().height(), key   # one line
+
+
+def test_the_wrap_policy_is_set_on_every_section(qtbot) -> None:
+    spec = ParamSpec.from_dict(
+        {
+            "version": 2,
+            "fields": [
+                {"key": "a", "label": "A", "type": "int", "default": 1},
+                {"key": "b", "label": "B", "type": "int", "default": 2, "group": "More"},
+            ],
+        }
+    )
+    form = ParamForm(spec)
+    qtbot.addWidget(form)
+    for key in ("a", "b"):
+        assert form._row_layout[key].rowWrapPolicy() == QFormLayout.RowWrapPolicy.WrapLongRows
+        assert form.label_widget(key).wordWrap() is True

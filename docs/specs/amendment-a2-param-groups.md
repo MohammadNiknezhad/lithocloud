@@ -85,6 +85,12 @@ still present in `values()`** — hiding is a display concern only.
   because it became hidden; switching method away and back shows exactly what
   the user typed. `values()` keeps returning every field.
 - `set_values()` / `reset_to_defaults()` re-evaluate visibility afterwards.
+- **Row wrapping (added 2026-11-09, R5 follow-up, decided by Mohammad):** every
+  section's `QFormLayout` uses `WrapLongRows` and its labels word-wrap, so a
+  row whose label is too long for the panel wraps — the label breaks into
+  lines and the field drops under it — instead of widening the form into a
+  horizontal scrollbar. Short rows are unaffected. Pinned by
+  `tests/test_ui_param_form.py` (a 200-character label at 480 px).
 
 ### A3. Acceptance (Session A)
 

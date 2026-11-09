@@ -97,7 +97,7 @@ run:
 How the shell uses it:
 
 1. **Discovery** — at startup the shell scans for manifests. Adding an engine = adding a folder. Removing = removing it. No UI code changes.
-2. **Auto-forms** — the parameter form is *generated* from `params_*.json` (defaults, ranges, tooltips). Engine screens are never hand-written.
+2. **Auto-forms** — the parameter form is *generated* from `params_*.json` (defaults, ranges, tooltips). Engine screens are never hand-written. Layout policy (amendment A2 follow-up, 2026-11-09): a row whose label is too long for the panel wraps — the label breaks into lines and the field drops under it — instead of widening the form into a horizontal scrollbar.
 3. **Input pickers** — filled automatically with compatible artifacts from the project.
 4. **Execution** — the engine runs as a **subprocess**. Benefits on 16 GB RAM: a crashing engine cannot crash the app; memory is fully released after each run; an engine could get its own environment if dependencies ever conflict.
 5. **Progress** — the engine prints simple progress lines; the shell shows them. Your pipelines already print structured progress, so v1 can simply display their output live.
