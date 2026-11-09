@@ -1,4 +1,5 @@
-"""ricp adapter v2 - a translator around ``ricp_engine`` (ricp-engine 0.2.0).
+"""ricp adapter v2 - a translator around ``ricp_engine`` (ricp-engine 0.5.0,
+engine API 0.5.0, project API 0.4.0).
 
     python adapter.py register --params <params.json> --out <run_dir>
                       --reference=F --align=F [--coarse-artifact=F]
@@ -26,7 +27,19 @@ What happens, in order:
 6. success: ``outputs.json`` registers the RECOMMENDED method (or the single
    method when only one ran) plus the reports. When several ran and the
    comparison was not decisive, only the reports register - the adapter never
-   picks a method the evidence did not (decided 2026-09-09).
+   picks a method the evidence did not (decided 2026-09-09);
+7. cancelled by the operator in the engine's own coarse window (Esc): the
+   engine reports status "cancelled"; ``adapter_cancelled.txt`` says so, the
+   exit stays non-zero (nothing registers) and the studio records the run as
+   CANCELLED, not FAILED (2026-09-24; committed with the shell contract 2026-11-09).
+
+Coarse review windows (2026-09-24, ricp-engine 0.5.0). The engine opens its
+Tk/matplotlib windows itself, inside ``run_registration``, on the MAIN thread
+of this adapter process - the studio always runs the adapter as a separate
+process and nothing here starts a thread (a Tk window driven from a worker
+thread fails with "main thread is not in main loop"). Every coarse setting
+and the optional scanner positions travel as typed ``RegistrationConfig`` /
+``RegistrationProjectConfig`` fields, never through ``extra_arguments``.
 """
 
 from __future__ import annotations
@@ -34,23 +47,31 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 OUTPUTS_NAME = "outputs.json"
 ERROR_NAME = "adapter_error.txt"
+#: Operator cancelled in the engine's own window; the studio shows CANCELLED.
+CANCELLED_NAME = "adapter_cancelled.txt"
 RESULT_NAME = "ricp_result.json"
 PROJECT_RESULT_NAME = "ricp_project_result.json"
 
 ACTIONS = ("register", "register_project", "validate_stable_areas")
 
+#: Engine API this plug was written against (typed scanner-position fields
+#: arrived in 0.5.0); a test pins the installed one and ``_engine`` refuses
+#: anything older with a clear message.
+ENGINE_API_VERSION_EXPECTED = "0.5.0"
 #: Project API this plug was written against; a test pins the installed one.
-PROJECT_API_VERSION_EXPECTED = "0.3.0"
+PROJECT_API_VERSION_EXPECTED = "0.4.0"
 #: Production methods a project may use - the API itself rejects "all".
 PROJECT_METHODS = ("paper-c2c", "local-plane", "m3c2")
 #: Pinned for projects (spec decision 1): every pair is confirmed by the
-#: operator in the engine's own window. Never a form field.
+#: operator in the engine's own window. Never a form field. The engine itself
+#: refuses automatic multi-cloud coarse registration without it.
 PROJECT_COARSE_REVIEW = "always"
 
 #: What ricp_engine.validate() accepts; a test pins this to
@@ -58,21 +79,54 @@ PROJECT_COARSE_REVIEW = "always"
 RICP_READABLE = (".las", ".txt", ".xyz", ".csv", ".pts", ".asc")
 
 #: Keys of result.artifacts that are figures. Anything else there is JSON/CSV.
-_ARTIFACT_PLOT_KEYS = ("coarse_overlay_top", "coarse_overlay_side")
+_ARTIFACT_PLOT_KEYS = ("coarse_overlay_top", "coarse_overlay_side", "coarse_overlay_isometric")
+
+#: Coarse modes whose review selector the form shows. In Manual point picking
+#: ("gui") the engine's own three-view fine-tune window IS the review and the
+#: engine ignores coarse_review, so the hidden selector's value is never used:
+#: "always" is passed. Edge case: a supplied coarse transform (artifact or
+#: quick parameters) replaces the mode, and then "always" DOES open the
+#: three-view window for that transform - Manual is an interactive choice,
+#: and the log says so before the run (see pair_notes).
+_REVIEWED_BY_SELECTOR = ("auto", "none")
+
+_SCANNER_GUIDE_EMPTY = (
+    "the scanner-position guide is on, but no scanner position was entered. "
+    "Type each station's X Y Z by hand (e.g. the centre of the TLS/GBL sensor "
+    "entity in CloudCompare, in that cloud's ORIGINAL coordinates) or turn the "
+    "guide off - positions are never estimated from the point cloud"
+)
 
 
 class AdapterError(ValueError):
     """Bad parameter combination - reported before the engine is invoked."""
 
 
-def _write_error_file(run_dir: "str | Path", lines: "str | list[str]") -> None:
-    """Persist a failure so it survives the log panel being cleared."""
+def _write_text_file(run_dir: "str | Path", name: str, lines: "str | list[str]") -> None:
     text = lines if isinstance(lines, str) else "\n".join(lines)
     try:
         Path(run_dir).mkdir(parents=True, exist_ok=True)
-        (Path(run_dir) / ERROR_NAME).write_text(text.rstrip() + "\n", encoding="utf-8")
+        (Path(run_dir) / name).write_text(text.rstrip() + "\n", encoding="utf-8")
     except OSError:
         pass
+
+
+def _write_error_file(run_dir: "str | Path", lines: "str | list[str]") -> None:
+    """Persist a failure so it survives the log panel being cleared."""
+    _write_text_file(run_dir, ERROR_NAME, lines)
+
+
+def _write_cancel_file(run_dir: "str | Path", lines: "str | list[str]") -> None:
+    """Record an operator cancel from the engine's own window (not a failure)."""
+    _write_text_file(run_dir, CANCELLED_NAME, lines)
+
+
+def _version_tuple(text: str) -> tuple[int, ...]:
+    out: list[int] = []
+    for part in str(text).split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        out.append(int(digits) if digits else 0)
+    return tuple(out)
 
 
 def _engine():
@@ -84,6 +138,15 @@ def _engine():
             "ricp_engine is not importable - run 'pip install -e .' in "
             "../ricp/ricp inside the rockslope env (ENGINE_GUIDE section 2): {0}".format(exc)
         ) from None
+    installed = getattr(ricp_engine, "ENGINE_API_VERSION", None)
+    if installed is not None and _version_tuple(installed) < _version_tuple(
+        ENGINE_API_VERSION_EXPECTED
+    ):
+        raise AdapterError(
+            "the installed ricp_engine speaks engine API {0}; this plug needs {1} "
+            "(typed scanner-position fields) - update ../ricp/ricp and re-run "
+            "'pip install -e .' in the rockslope env".format(installed, ENGINE_API_VERSION_EXPECTED)
+        )
     return ricp_engine
 
 
@@ -206,6 +269,140 @@ def _coarse_parameters(text: str) -> "tuple[float, float, float, float] | None":
     return values  # type: ignore[return-value]
 
 
+# --------------------------------------------------------------------------- #
+# Coarse review + optional scanner positions         (pure, unit-tested)
+# --------------------------------------------------------------------------- #
+
+
+def effective_coarse_review(params: dict) -> str:
+    """The ``coarse_review`` value a single-pair run passes to the engine.
+
+    The form's selector for Automatic and None. Manual point picking ("gui")
+    always passes "always": its own three-view window is the review (the
+    engine ignores coarse_review there), and the selector is hidden, so a
+    stale hidden value is never forwarded.
+    """
+    mode = str(params.get("coarse_mode", "")).strip()
+    if mode in _REVIEWED_BY_SELECTOR:
+        return str(params["coarse_review"]).strip()
+    return "always"
+
+
+def _finite_number(value: Any, *, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise AdapterError("{0}: {1!r} is not a number".format(what, value))
+    try:
+        number = float(value)
+    except ValueError:
+        raise AdapterError("{0}: {1!r} is not a number".format(what, value)) from None
+    if not math.isfinite(number):
+        raise AdapterError("{0}: {1!r} is not a finite number".format(what, value))
+    return number
+
+
+#: What argparse (Python 3.11) accepts as a NEGATIVE number value; any other
+#: text starting with '-' is read as an option flag.
+_ARGPARSE_NEGATIVE = re.compile(r"-\d+|-\d*\.\d+")
+
+
+def _scanner_coordinate(value: Any, *, what: str) -> float:
+    """A finite scanner coordinate the engine's command line can read back.
+
+    ``RegistrationConfig.to_argv`` writes each coordinate with ``str(float)``
+    and ricp.py reads it with argparse (``nargs=3, type=float``). A negative
+    value that ``str`` writes in exponent form (|v| < 1e-4 or >= 1e16, e.g.
+    '-1.2e-05') is then taken for an option flag and the WHOLE run fails with
+    exit 2 - so it is refused here, never silently rounded.
+    """
+    number = _finite_number(value, what=what)
+    text = str(number)
+    if text.startswith("-") and not _ARGPARSE_NEGATIVE.fullmatch(text):
+        raise AdapterError(
+            "{0}: {1} would reach ricp's command line as '{2}', which it cannot read "
+            "(a negative number in exponent form: closer to zero than -0.0001, or "
+            "beyond -1e16) - enter 0 for a value this close to zero".format(what, value, text)
+        )
+    return number
+
+
+def _xyz_rows(value: Any, *, what: str) -> tuple[tuple[float, float, float], ...]:
+    """``[[x, y, z], ...]`` -> a tuple of float triples (validated)."""
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise AdapterError("{0}: expected a list of [x, y, z] rows, got {1!r}".format(what, value))
+    rows: list[tuple[float, float, float]] = []
+    for number, row in enumerate(value, 1):
+        if isinstance(row, (str, bytes)) or not isinstance(row, (list, tuple)) or len(row) != 3:
+            raise AdapterError("{0}: row {1} must be [x, y, z], got {2!r}".format(what, number, row))
+        rows.append(
+            tuple(_scanner_coordinate(v, what="{0} row {1}".format(what, number)) for v in row)
+        )
+    return tuple(rows)
+
+
+def scanner_position_kwargs(params: dict) -> dict[str, tuple]:
+    """``reference_scanner_positions`` / ``align_scanner_positions`` for a pair.
+
+    Guide off (the default): both empty - whatever rows are still stored in
+    the hidden fields are ignored and never validated, so they cannot block a
+    run. Guide on: the typed rows, each an (x, y, z) float triple in its own
+    cloud's original coordinates, and at least one row overall (manual entry
+    is required: positions are never estimated from the cloud).
+    """
+    if not bool(params.get("show_scanner_positions", False)):
+        return {"reference_scanner_positions": (), "align_scanner_positions": ()}
+    reference = _xyz_rows(params.get("reference_scanner_positions"), what="reference_scanner_positions")
+    align = _xyz_rows(params.get("align_scanner_positions"), what="align_scanner_positions")
+    if not reference and not align:
+        raise AdapterError(_SCANNER_GUIDE_EMPTY)
+    return {"reference_scanner_positions": reference, "align_scanner_positions": align}
+
+
+def project_scanner_positions(params: dict, align_count: int) -> "list | None":
+    """``scanner_positions`` for a project: one ``(x, y, z)`` or ``None`` per
+    scan in scan order (index 0 = REF), or ``None`` when the guide is off.
+
+    Rows arrive as ``[scan, x, y, z]``; a scan without a row gets ``None``.
+    Guide off: the hidden rows are ignored entirely.
+    """
+    if not bool(params.get("show_scanner_positions", False)):
+        return None
+    rows = params.get("scanner_positions") or []
+    if isinstance(rows, (str, bytes)) or not isinstance(rows, (list, tuple)):
+        raise AdapterError("scanner_positions: expected a list of [scan, x, y, z] rows")
+    count = align_count + 1
+    positions: list = [None] * count
+    for number, row in enumerate(rows, 1):
+        if isinstance(row, (str, bytes)) or not isinstance(row, (list, tuple)) or len(row) != 4:
+            raise AdapterError(
+                "scanner_positions: row {0} must be [scan, x, y, z], got {1!r}".format(number, row)
+            )
+        scan = row[0]
+        if isinstance(scan, bool) or not isinstance(scan, int) or scan < 0:
+            raise AdapterError(
+                "scanner_positions: row {0} scan must be a whole number >= 0, got {1!r}".format(
+                    number, scan
+                )
+            )
+        if scan >= count:
+            raise AdapterError(
+                "scanner_positions: scan {0} is outside 0..{1} (0 = REF, {2} align row(s)) - "
+                "remove that row or add the scan".format(scan, count - 1, align_count)
+            )
+        if positions[scan] is not None:
+            raise AdapterError(
+                "scanner_positions: scan {0} has more than one position - one per scan".format(scan)
+            )
+        positions[scan] = tuple(
+            _scanner_coordinate(v, what="scanner_positions row {0}".format(number))
+            for v in row[1:]
+        )
+    if all(position is None for position in positions):
+        raise AdapterError(_SCANNER_GUIDE_EMPTY)
+    return positions
+
+
 def build_config_kwargs(
     params: dict,
     reference: str,
@@ -220,6 +417,13 @@ def build_config_kwargs(
     installed engine's own default applies and can never drift (decided
     2026-09-09). ``output_directory`` is the studio run folder; ``coarse_matrix``
     comes from the optional transform input, not the form.
+
+    Coarse (2026-09-24): ``coarse_review`` is :func:`effective_coarse_review`
+    (the studio default is "always" - Mohammad's production workflow - where
+    the engine's own default is "never"); ``accept_poor_coarse`` is only
+    forwarded with review "never", the one case the engine reads it; the
+    scanner positions come from :func:`scanner_position_kwargs`. All typed
+    fields - nothing coarse-related ever rides in ``extra_arguments``.
     """
     p = dict(params)
 
@@ -229,6 +433,7 @@ def build_config_kwargs(
             "choose a coarse transform artifact OR 'coarse_parameters', not both"
         )
 
+    coarse_review = effective_coarse_review(p)
     registration_uncertainty = _text(p, "registration_uncertainty_mm")
 
     kwargs: dict[str, Any] = {
@@ -248,10 +453,13 @@ def build_config_kwargs(
             )
         ),
         "coarse_mode": p["coarse_mode"],
-        "coarse_review": p["coarse_review"],
-        "accept_poor_coarse": bool(p.get("accept_poor_coarse", False)),
+        "coarse_review": coarse_review,
+        "accept_poor_coarse": (
+            bool(p.get("accept_poor_coarse", False)) and coarse_review == "never"
+        ),
         "coarse_matrix": coarse_matrix or None,
         "coarse_parameters": coarse_parameters,
+        **scanner_position_kwargs(p),
         "fit_tilt": bool(p.get("fit_tilt", True)),
         "target_points": _int_or_literal(
             _text(p, "target_points"), ("auto",), what="target_points"
@@ -472,8 +680,13 @@ def build_project_kwargs(params: dict, reference: str, aligns, run_dir: "str | P
     Every shared field follows the single-pair mapping; the method flags
     reuse ``method_argument_tokens`` unchanged (generated tokens first, the
     user's extras after). ``coarse_review`` is never read from the form: it
-    is pinned to "always" (spec decision 1). ``fine_method`` must be one
-    production method - "all" is refused before the engine sees it.
+    is pinned to "always" (spec decision 1) - automatic multi-cloud coarse
+    registration is invalid without it, so the form offers no way to build
+    that configuration. ``fine_method`` must be one production method - "all"
+    is refused before the engine sees it. ``scanner_positions`` is one XYZ or
+    None per scan in scan order, or None when the guide is off
+    (:func:`project_scanner_positions`). ``overlap_edges`` are used in
+    multiway mode only; independent mode ignores them.
     """
     p = dict(params)
     aligns = [str(a) for a in aligns]
@@ -502,6 +715,7 @@ def build_project_kwargs(params: dict, reference: str, aligns, run_dir: "str | P
         "reference_precision_mm": float(p["reference_precision_mm"]),
         "align_precision_mm": float(p["align_precision_mm"]),
         "align_precisions_mm": _precision_list(_text(p, "align_precisions_mm"), len(aligns)),
+        "scanner_positions": project_scanner_positions(p, len(aligns)),
         "registration_uncertainty_mm": (
             None
             if not registration_uncertainty
@@ -716,8 +930,21 @@ def run_project(args, params: dict, run_dir: Path, on_progress) -> int:
     except ImportError as exc:
         raise AdapterError(
             "ricp_project is not importable - 'pip install -e .' in ../ricp/ricp "
-            "(project API 0.3.0 ships with ricp-engine 0.2.0): {0}".format(exc)
+            "(project API {0} ships with ricp-engine 0.5.0): {1}".format(
+                PROJECT_API_VERSION_EXPECTED, exc
+            )
         ) from None
+    installed = getattr(ricp_project, "PROJECT_API_VERSION", None)
+    if installed is not None and _version_tuple(installed) < _version_tuple(
+        PROJECT_API_VERSION_EXPECTED
+    ):
+        # interactive console: without this the TypeError on the new
+        # scanner_positions keyword would vanish with the window
+        raise AdapterError(
+            "the installed ricp_project speaks project API {0}; this plug needs {1} "
+            "(typed scanner_positions) - update ../ricp/ricp and re-run 'pip install -e .' "
+            "in the rockslope env".format(installed, PROJECT_API_VERSION_EXPECTED)
+        )
 
     reference = prepare_input(args.reference, run_dir, what="reference", stem_prefix="scan00_")
     aligns = [
@@ -747,7 +974,24 @@ def run_project(args, params: dict, run_dir: Path, on_progress) -> int:
     for line in project_summary_lines(result, kwargs, notes):
         print(line, flush=True)
 
-    if result.status in ("failed", "cancelled"):
+    if result.status == "cancelled":
+        # The project API's "cancelled" only arises from an operator cancel in
+        # a pair's coarse window (spec decision 3) - a cancellation, not a crash.
+        lines = [
+            "CANCELLED by the operator in a coarse-review window - the remaining "
+            "pairs were not run and nothing was registered."
+        ]
+        if result.error_message:
+            lines.append(result.error_message)
+        lines.append("Project folder (finished pairs remain for inspection): {0}".format(
+            result.project_directory))
+        lines.append("Full record: {0}".format(PROJECT_RESULT_NAME))
+        for line in lines:
+            print("adapter: " + line, flush=True)
+        _write_cancel_file(run_dir, lines)
+        return 1
+
+    if result.status == "failed":
         lines = ["ERROR: project {0}".format(result.status)]
         if result.error_message:
             lines.append(result.error_message)
@@ -974,7 +1218,7 @@ def _failure_lines(result) -> list[str]:
         lines.append("")
         lines.append(
             "Inspect the coarse overlays before rerunning with a reviewed coarse "
-            "transform artifact (or 'accept_poor_coarse'):"
+            "transform artifact (or, with Coarse review 'Never', 'accept_poor_coarse'):"
         )
         lines.extend("  " + path for path in overlays)
     if result.run_directory:
@@ -982,6 +1226,60 @@ def _failure_lines(result) -> list[str]:
         lines.append("Run folder: {0}".format(result.run_directory))
         lines.append("Full record: {0}".format(RESULT_NAME))
     return lines
+
+
+def _cancel_lines(result) -> list[str]:
+    """The operator cancelled in the engine's coarse window - say so plainly."""
+    lines = [
+        "CANCELLED by the operator in the coarse window (Esc in the three-view "
+        "window, or the point-picking window closed with fewer than two pairs) - "
+        "fine registration was not run and nothing was registered.",
+    ]
+    if result.error_message:
+        lines.append(result.error_message)
+    overlays = [
+        str(result.artifacts[key]) for key in _ARTIFACT_PLOT_KEYS if key in result.artifacts
+    ]
+    if overlays:
+        lines.append("")
+        lines.append("The unaccepted coarse proposal's overlays stay in the run folder:")
+        lines.extend("  " + path for path in overlays)
+    if result.run_directory:
+        lines.append("")
+        lines.append("Run folder: {0}".format(result.run_directory))
+        lines.append("Full record: {0}".format(RESULT_NAME))
+    return lines
+
+
+def pair_notes(kwargs: dict) -> list[str]:
+    """What the operator should know before a single-pair run starts."""
+    notes: list[str] = []
+    review = kwargs.get("coarse_review")
+    # a supplied matrix or quick parameters replace the coarse MODE; the
+    # review policy still applies to them
+    supplied = bool(kwargs.get("coarse_matrix")) or kwargs.get("coarse_parameters") is not None
+    mode = "supplied" if supplied else kwargs.get("coarse_mode")
+    window = (
+        "the point-picking window, then the three-view window, open"
+        if mode == "gui"
+        else "the three-view coarse confirmation window opens"
+        if review == "always"
+        else "if the automatic result is poor, the three-view coarse window opens"
+        if review == "if-poor" and mode == "auto"
+        else ""
+    )
+    if window:
+        notes.append(
+            "{0} as a separate window (it may appear behind the studio): Enter "
+            "accepts, Esc cancels the run before fine registration".format(window)
+        )
+    scanners = kwargs.get("reference_scanner_positions") or kwargs.get("align_scanner_positions")
+    if scanners and not window:
+        notes.append(
+            "scanner positions were entered but no coarse window will open with these "
+            "settings, so the guide is only written to the coarse report"
+        )
+    return notes
 
 
 def main(argv: "list[str] | None" = None) -> int:
@@ -1048,11 +1346,22 @@ def main(argv: "list[str] | None" = None) -> int:
     print("adapter: RegistrationConfig " + json.dumps(
         {k: (str(v) if isinstance(v, Path) else v) for k, v in kwargs.items()},
         default=str), flush=True)
+    for note in pair_notes(kwargs):
+        print("adapter: note: " + note, flush=True)
 
+    # Synchronous, on this process's main thread: the engine's Tk coarse
+    # window needs the main thread (never call this from a worker thread).
     result = engine.run_registration(config, on_progress=on_progress)
 
     if result.run_directory:
         _dump_result(run_dir, result)
+
+    if result.status == "cancelled":
+        lines = _cancel_lines(result)
+        for line in lines:
+            print("adapter: " + line if line else "", flush=True)
+        _write_cancel_file(run_dir, lines)
+        return int(result.exit_code) or 1
 
     if not result.succeeded:
         lines = _failure_lines(result)

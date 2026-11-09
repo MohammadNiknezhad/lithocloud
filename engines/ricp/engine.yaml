@@ -1,4 +1,4 @@
-# ricp plug (ricp-engine 0.2.0 API 0.4.0; project API 0.3.0).
+# ricp plug (ricp-engine 0.5.0: engine API 0.5.0; project API 0.4.0).
 #
 # The science lives read-only in ../../../ricp/ricp (its own repo) and is
 # installed EDITABLE into the rockslope env; the adapter imports it. This
@@ -11,7 +11,7 @@
 #   validate_stable_areas post-hoc M3C2 check on USER-declared stable cores
 id: ricp
 name: R-ICP Registration
-version: 0.4.1   # tracks ricp-engine (pyproject.toml in ../ricp/ricp at 7247c30)
+version: 0.5.0   # tracks ricp-engine (pyproject.toml in ../ricp/ricp at 46d21df)
 icon: icon.svg   # card icon (A3), relative to this folder
 description: >
   Recursive-filter ICP registration (Aubertin 2025): coarse placement, then
@@ -23,13 +23,39 @@ description: >
 actions:
   - id: register
     label: Register ALIGN onto the reference (R-ICP)
-    description: >
-      The reference stays fixed; ALIGN is transformed onto it. Runs in the
-      background with progress streamed into the log panel. Leave
-      'coarse_review' at 'never' for this embedded use: a poor automatic
-      coarse placement then stops safely and leaves the coarse overlays in
-      the run folder - inspect them, then rerun with a reviewed coarse
-      transform artifact, or with 'accept_poor_coarse' ticked.
+    # Stays a background run (live log): the engine opens its coarse windows
+    # itself, on the main thread of this separate adapter process (verified
+    # 2026-09-24: a Tk window from the QProcess child maps and closes cleanly).
+    description: |-
+      The reference stays fixed; ALIGN is transformed onto it. Progress streams
+      into the log panel; the coarse window opens as its own window (it may
+      appear behind the studio).
+
+      Coarse registration mode:
+      - Automatic + Always (recommended): RICP automatically calculates the
+        coarse transformation and tilt, then opens the three-view confirmation
+        window directly - no point-picking window.
+      - Manual point picking: the operator selects corresponding REF and ALIGN
+        points (at least two pairs), then fine-tunes the result in the
+        three-view window.
+      - None: coarse calculation is skipped because the clouds are already
+        approximately aligned.
+
+      Three-view coarse-review controls:
+      - Arrow keys: move ALIGN in X/Y
+      - q/e: rotate around Z
+      - r/f: move in Z
+      - +/-: change movement step
+      - 0: reset manual adjustment
+      - b: toggle focused/full display bounds
+      - i: reset the isometric camera
+      - v: show/hide scanner guide
+      - Enter: accept (closing the window with its X also accepts)
+      - Esc: cancel - fine registration is not run; the run is CANCELLED
+      Focused bounds only improve visualization by preventing a few extreme
+      outliers from compressing the useful geometry. They do not modify
+      registration data or point density.
+
       Registers the RECOMMENDED fine method plus the reports; when the
       comparison is not decisive, only the reports register and the log says
       why - rerun with 'fine_method' set to the method you choose.
@@ -50,21 +76,38 @@ actions:
 
   - id: register_project
     label: Register a multi-scan project onto REF (independent / multiway)
-    description: >
+    description: |-
       REF is index 0; the ALIGN rows are indices 1, 2, ... in list order (the
       row numbers shown are those indices). Every pair runs sequentially in
       this console, and the engine's own coarse-review window opens for EACH
       pair - coarse review is pinned to 'always' for projects, so you confirm
-      every placement (a poor one can be cancelled there; 'accept_poor_coarse'
-      only after inspecting the overlays). Cancel in the studio kills the
-      whole process: nothing registers, but every finished pair's folder
-      remains inside the run folder for inspection. A run that finishes with
-      some pairs failed ends PARTIAL: it exits normally, the log carries an
-      unmistakable PARTIAL banner, and the clouds that did register are
-      registered. Multiway per-scan uncertainty is reported as the engine's
-      own sentence, never as a number; a SUSPECT edge means unresolved loop
-      disagreement, not a proven pairwise failure; the 95th-percentile
-      transform disagreement is NOT a surface error.
+      every placement (a poor one can be cancelled there). Automatic
+      multi-cloud coarse registration requires this review, so the studio
+      never offers another value.
+
+      Three-view coarse-review controls (per pair):
+      - Arrow keys: move ALIGN in X/Y
+      - q/e: rotate around Z
+      - r/f: move in Z
+      - +/-: change movement step
+      - 0: reset manual adjustment
+      - b: toggle focused/full display bounds
+      - i: reset the isometric camera
+      - v: show/hide scanner guide
+      - Enter: accept (closing the window with its X also accepts)
+      - Esc: cancel - the remaining pairs are not run; the run is CANCELLED
+      Focused bounds only improve visualization by preventing a few extreme
+      outliers from compressing the useful geometry. They do not modify
+      registration data or point density.
+
+      Cancel in the studio kills the whole process: nothing registers, but
+      every finished pair's folder remains inside the run folder for
+      inspection. A run that finishes with some pairs failed ends PARTIAL: it
+      exits normally, the log carries an unmistakable PARTIAL banner, and the
+      clouds that did register are registered. Multiway per-scan uncertainty is
+      reported as the engine's own sentence, never as a number; a SUSPECT edge
+      means unresolved loop disagreement, not a proven pairwise failure; the
+      95th-percentile transform disagreement is NOT a surface error.
     interactive: true
     inputs:
       - {key: reference, type: pointcloud}

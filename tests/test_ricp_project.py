@@ -99,11 +99,20 @@ def test_project_params_reuse_a2_fields_exactly() -> None:
 
 def test_project_params_layout_and_rules() -> None:
     spec = load_params(ENGINE_DIR / "params_project.json")
-    assert spec.groups() == (None, "Advanced")
+    assert spec.groups() == (None, "Coarse registration", "Advanced")
     assert spec.is_collapsed("Advanced") is True
+    assert spec.is_collapsed("Coarse registration") is False
     assert [f.key for f in spec.fields_in(None)] == [
-        "mode", "fine_method", "plane_radius", "m3c2_core_points", "stability_seeds", "seed",
+        "mode", "fine_method", "plane_radius", "m3c2_core_points", "m3c2_normal_radius",
+        "m3c2_projection_radius", "m3c2_scale_mode", "stability_seeds", "seed",
         "overlap_edges"]
+    assert [f.key for f in spec.fields_in("Coarse registration")] == [
+        "coarse_mode", "show_scanner_positions", "scanner_positions"]
+    scanners = spec.field("scanner_positions")
+    assert scanners.type == "indexed_xyz_list" and scanners.default == []
+    assert (scanners.visible_when.field, scanners.visible_when.values) == (
+        "show_scanner_positions", (True,))
+    assert spec.field("show_scanner_positions").default is False
     fm = spec.field("fine_method")
     assert fm.choices == ("paper-c2c", "local-plane", "m3c2")       # no "all"
     assert fm.default == "local-plane"
@@ -115,9 +124,13 @@ def test_project_params_layout_and_rules() -> None:
     assert "a chain without an extra loop cannot check loop consistency" in edges.help.lower() \
         or "chain without an extra loop" in edges.help
     assert spec.field("plane_radius").visible_when.values == ("local-plane",)
-    for key in ("m3c2_core_points", "m3c2_normal_radius", "align_precisions_mm",
-                "reference_precision_mm", "registration_uncertainty_mm"):
+    for key in ("m3c2_core_points", "m3c2_normal_radius", "m3c2_projection_radius",
+                "m3c2_scale_mode", "m3c2_max_depth", "m3c2_max_scale_factor", "m3c2_max_levels"):
         assert spec.field(key).visible_when.values == ("m3c2",), key
+    # 2026-09-24: precisions feed every method's evaluation - always shown
+    for key in ("align_precisions_mm", "reference_precision_mm", "align_precision_mm",
+                "registration_uncertainty_mm"):
+        assert spec.field(key).visible_when is None, key
     assert [f.key for f in spec.fields_in("Advanced")][-1] == "extra_arguments"
     assert spec.field("extra_arguments").visible_when is None
     assert "only after inspecting the coarse overlays" in spec.field("accept_poor_coarse").help.lower()
@@ -186,6 +199,7 @@ def test_independent_config_at_defaults(tmp_path: Path) -> None:
         "mode": "independent", "fine_method": "local-plane", "overlap_edges": [],
         "stability_seeds": (0, 1, 2), "seed": 0,
         "reference_precision_mm": 0.0, "align_precision_mm": 0.0, "align_precisions_mm": None,
+        "scanner_positions": None,          # guide off: not passed (engine default)
         "registration_uncertainty_mm": None, "coarse_mode": "auto", "coarse_review": "always",
         "accept_poor_coarse": False, "fit_tilt": True, "target_points": "auto",
         "dense_report_points": "auto", "overlap": "auto", "report_thresholds_mm": "auto",
@@ -262,7 +276,7 @@ def test_method_tokens_for_the_three_production_methods(tmp_path: Path) -> None:
 def test_project_api_version_is_pinned() -> None:
     import ricp_project
 
-    assert ricp_project.PROJECT_API_VERSION == adapter.PROJECT_API_VERSION_EXPECTED == "0.3.0"
+    assert ricp_project.PROJECT_API_VERSION == adapter.PROJECT_API_VERSION_EXPECTED == "0.4.0"
 
 
 @real_project
@@ -329,6 +343,7 @@ class StubProjectConfig:
     reference_precision_mm: float = 0.0
     align_precision_mm: float = 0.0
     align_precisions_mm: object = None
+    scanner_positions: object = None
     registration_uncertainty_mm: object = None
     coarse_mode: str = "auto"
     coarse_review: str = "always"
@@ -406,7 +421,7 @@ class StubProjectResult:
 @pytest.fixture()
 def stub(monkeypatch):
     mod = types.ModuleType("ricp_project")
-    mod.PROJECT_API_VERSION = "0.3.0"
+    mod.PROJECT_API_VERSION = "0.4.0"
     mod.RegistrationProjectConfig = StubProjectConfig
     mod.RegistrationEdge = StubEdge
     mod.RICPConfigurationError = StubConfigurationError
@@ -565,8 +580,15 @@ def test_failed_and_cancelled_exit_nonzero_and_register_nothing(tmp_path: Path, 
     rc, run_dir = run_project_main(tmp_path, stub, result)
     assert rc == 1
     assert not (run_dir / "outputs.json").exists()
-    error = (run_dir / "adapter_error.txt").read_text(encoding="utf-8")
-    assert status in error and "operator cancelled pair 1" in error and "finished pairs remain" in error
+    # 2026-09-24: a cancel in a pair's coarse window is reported as a
+    # CANCELLATION (adapter_cancelled.txt -> the studio records CANCELLED),
+    # a failure as a failure (adapter_error.txt)
+    written = "adapter_cancelled.txt" if status == "cancelled" else "adapter_error.txt"
+    other = "adapter_error.txt" if status == "cancelled" else "adapter_cancelled.txt"
+    text = (run_dir / written).read_text(encoding="utf-8")
+    assert not (run_dir / other).exists()
+    assert status.upper() in text.upper() and "operator cancelled pair 1" in text
+    assert "finished pairs remain" in text
     assert json.loads((run_dir / "ricp_project_result.json").read_text(encoding="utf-8"))["project_status"] == status
 
 

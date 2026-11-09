@@ -3,6 +3,8 @@
 params_register.json regrouped (untitled frequently-used section + collapsed
 Advanced), eight method fields that travel through extra_arguments, and the
 exact to_argv() token lists per fine method - the report Mohammad asked for.
+Re-laid out 2026-09-24 (ricp-engine 0.5.0 UI): M3C2 scale parameters join the
+main section and a "Coarse registration" section sits between the two.
 """
 
 from __future__ import annotations
@@ -83,22 +85,31 @@ def test_the_file_is_schema_v2() -> None:
     assert json.loads(PARAMS.read_text(encoding="utf-8"))["version"] == 2
 
 
-def test_two_sections_untitled_then_a_collapsed_advanced() -> None:
+def test_three_sections_main_then_coarse_then_a_collapsed_advanced() -> None:
+    """2026-09-24: frequently changed parameters in the main section (the
+    local-plane radius; M3C2 core points and scale parameters), the coarse
+    selectors + scanner guide in their own always-open section, rarely
+    changed limits in the collapsed Advanced section."""
     spec = load_params(PARAMS)
-    assert spec.groups() == (None, "Advanced")
+    assert spec.groups() == (None, "Coarse registration", "Advanced")
     assert spec.is_collapsed("Advanced") is True
+    assert spec.is_collapsed("Coarse registration") is False
     assert [f.key for f in spec.fields_in(None)] == [
         "fine_method", "stability_seeds", "seed", "plane_radius", "m3c2_core_points",
+        "m3c2_normal_radius", "m3c2_projection_radius", "m3c2_scale_mode",
+    ]
+    assert [f.key for f in spec.fields_in("Coarse registration")] == [
+        "coarse_mode", "coarse_review", "show_scanner_positions",
+        "reference_scanner_positions", "align_scanner_positions",
     ]
 
 
-def test_advanced_order_m3c2_block_then_precision_then_general_then_extra_last() -> None:
+def test_advanced_order_m3c2_limits_then_precision_then_general_then_extra_last() -> None:
     spec = load_params(PARAMS)
     assert [f.key for f in spec.fields_in("Advanced")] == [
-        "m3c2_normal_radius", "m3c2_projection_radius", "m3c2_max_depth",
-        "m3c2_scale_mode", "m3c2_max_scale_factor", "m3c2_max_levels",
+        "m3c2_max_depth", "m3c2_max_scale_factor", "m3c2_max_levels",
         "reference_precision_mm", "align_precision_mm", "registration_uncertainty_mm",
-        "coarse_mode", "coarse_review", "accept_poor_coarse", "coarse_parameters",
+        "accept_poor_coarse", "coarse_parameters",
         "fit_tilt", "target_points", "max_registration_points", "max_evaluation_points",
         "dense_report_points", "overlap", "report_thresholds_mm",
         "comparison_equivalence_mm", "extra_arguments",
@@ -108,13 +119,22 @@ def test_advanced_order_m3c2_block_then_precision_then_general_then_extra_last()
 def test_visibility_rules_follow_the_spec_tables() -> None:
     spec = load_params(PARAMS)
     assert spec.field("plane_radius").visible_when.values == ("local-plane", "all")
-    for key in M3C2_KEYS + (
-        "reference_precision_mm", "align_precision_mm", "registration_uncertainty_mm"
-    ):
+    for key in M3C2_KEYS:
         assert spec.field(key).visible_when.values == ("m3c2", "all"), key
-    assert spec.field("extra_arguments").visible_when is None       # always visible
-    for key in ("fine_method", "stability_seeds", "seed", "coarse_mode", "target_points"):
+    # 2026-09-24: the precisions feed EVERY method's evaluation (LoD, method
+    # comparison margin), so they are always shown - a hidden value must never
+    # change a run of another method
+    for key in ("reference_precision_mm", "align_precision_mm", "registration_uncertainty_mm"):
         assert spec.field(key).visible_when is None, key
+    assert spec.field("extra_arguments").visible_when is None       # always visible
+    for key in ("fine_method", "stability_seeds", "seed", "coarse_mode", "target_points",
+                "show_scanner_positions"):
+        assert spec.field(key).visible_when is None, key
+    assert spec.field("coarse_review").visible_when.values == ("auto", "none")
+    assert spec.field("accept_poor_coarse").visible_when.values == ("never",)
+    for key in ("reference_scanner_positions", "align_scanner_positions"):
+        rule = spec.field(key).visible_when
+        assert (rule.field, rule.values) == ("show_scanner_positions", (True,)), key
 
 
 def test_new_fields_default_to_empty_meaning_engine_default() -> None:
@@ -287,7 +307,7 @@ def _base_argv(ref: Path, ali: Path, out: Path, method: str) -> list[str]:
         "--m3c2-align-precision-mm", "0.0",
         "--m3c2-registration-uncertainty-mm", "auto",
         "--coarse-mode", "auto",
-        "--coarse-review", "never",
+        "--coarse-review", "always",          # studio production default (2026-09-24)
         "--target-points", "auto",
         "--max-registration-points", "1500000",
         "--max-evaluation-points", "500000",
@@ -369,6 +389,8 @@ def test_main_saves_hidden_values_and_sends_only_the_selected_methods_flags(
         accept_poor_coarse: bool = False
         coarse_matrix: object = None
         coarse_parameters: object = None
+        reference_scanner_positions: tuple = ()
+        align_scanner_positions: tuple = ()
         fit_tilt: bool = True
         target_points: object = "auto"
         max_registration_points: int = 1_500_000

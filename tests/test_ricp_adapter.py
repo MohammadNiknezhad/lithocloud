@@ -79,6 +79,9 @@ class StubConfig:
     accept_poor_coarse: bool = False
     coarse_matrix: str | None = None
     coarse_parameters: tuple | None = None
+    # engine API 0.5.0: optional display-only stations (typed fields)
+    reference_scanner_positions: tuple = ()
+    align_scanner_positions: tuple = ()
     fit_tilt: bool = True
     target_points: object = "auto"
     max_registration_points: int = 1_500_000
@@ -228,7 +231,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_one_non_interactive_action_with_the_spec_slots(engine) -> None:
-    assert engine.version == "0.4.1"       # ricp-engine's pyproject at main = 7247c30
+    assert engine.version == "0.5.0"       # ricp-engine's pyproject at main = 46d21df
     # 'register' stays first and unchanged; the project actions (2026-09-21)
     # are covered by test_ricp_project.py
     assert engine.action_ids[0] == "register"
@@ -272,9 +275,15 @@ def test_params_load_and_defaults_are_the_engines(engine) -> None:
     assert p["align_precision_mm"] == 0.0
     assert p["registration_uncertainty_mm"] == ""      # None
     assert p["coarse_mode"] == "auto"
-    assert p["coarse_review"] == "never"
+    # The ONE deliberate departure from the engine's defaults (Mohammad,
+    # 2026-09-24): the production workflow is Automatic + Always. The engine's
+    # own RegistrationConfig default stays "never".
+    assert p["coarse_review"] == "always"
     assert p["accept_poor_coarse"] is False
     assert p["coarse_parameters"] == ""                # None
+    assert p["show_scanner_positions"] is False        # the guide is opt-in
+    assert p["reference_scanner_positions"] == []      # ()
+    assert p["align_scanner_positions"] == []          # ()
     assert p["fit_tilt"] is True
     assert p["target_points"] == "auto"
     assert p["max_registration_points"] == ""          # engine default, never drifts
@@ -297,7 +306,10 @@ def test_params_cover_every_config_field_except_the_three_the_adapter_owns(engin
         "m3c2_projection_radius", "m3c2_max_depth", "m3c2_scale_mode",
         "m3c2_max_scale_factor", "m3c2_max_levels",
     }
-    assert set(spec.keys) == (config_fields - owned) | method_keys
+    # 2026-09-24: the scanner-guide toggle is a form-only switch - it decides
+    # whether the two typed scanner fields are sent, it is not itself a field
+    ui_only = {"show_scanner_positions"}
+    assert set(spec.keys) == (config_fields - owned) | method_keys | ui_only
 
 
 def test_help_text_carries_the_required_warnings(engine) -> None:
@@ -320,7 +332,11 @@ def test_help_text_carries_the_required_warnings(engine) -> None:
 def test_defaults_form_maps_to_every_engine_default(tmp_path: Path) -> None:
     kwargs = adapter.build_config_kwargs(defaults(), "r.las", "a.las", tmp_path)
     config = StubConfig(**kwargs)
-    assert config == StubConfig(reference="r.las", align="a.las", output_directory=str(tmp_path))
+    # every engine default, except the one documented studio default:
+    # coarse_review "always" (production workflow, decided 2026-09-24)
+    assert config == StubConfig(
+        reference="r.las", align="a.las", output_directory=str(tmp_path), coarse_review="always"
+    )
     # the two max_* fields were NOT passed, so the engine's own defaults applied
     assert "max_registration_points" not in kwargs
     assert "max_evaluation_points" not in kwargs
@@ -328,7 +344,14 @@ def test_defaults_form_maps_to_every_engine_default(tmp_path: Path) -> None:
 
 @real_engine
 def test_defaults_form_equals_the_real_registration_config_defaults(tmp_path: Path) -> None:
-    """The load-bearing faithfulness check, against the installed ricp_engine."""
+    """The load-bearing faithfulness check, against the installed ricp_engine.
+
+    Field for field equal to the engine's own defaults, with exactly ONE
+    documented exception: coarse_review is "always" in the studio (Mohammad's
+    production workflow, 2026-09-24) where the engine default is "never".
+    """
+    import dataclasses
+
     import ricp_engine
 
     kwargs = adapter.build_config_kwargs(defaults(), "r.las", "a.las", tmp_path)
@@ -336,7 +359,13 @@ def test_defaults_form_equals_the_real_registration_config_defaults(tmp_path: Pa
     reference = ricp_engine.RegistrationConfig(
         reference="r.las", align="a.las", output_directory=str(tmp_path)
     )
-    assert built == reference
+    assert reference.coarse_review == "never"                  # the engine's own
+    differing = {
+        f.name for f in dataclasses.fields(built)
+        if getattr(built, f.name) != getattr(reference, f.name)
+    }
+    assert differing == {"coarse_review"}
+    assert built == dataclasses.replace(reference, coarse_review="always")
     assert set(adapter.RICP_READABLE) == set(ricp_engine.SUPPORTED_INPUT_SUFFIXES)
 
 
@@ -378,7 +407,11 @@ def test_every_field_is_translated(tmp_path: Path) -> None:
     assert kwargs["registration_uncertainty_mm"] == 4.2
     assert kwargs["coarse_mode"] == "none"
     assert kwargs["coarse_review"] == "if-poor"
-    assert kwargs["accept_poor_coarse"] is True
+    # 2026-09-24: forwarded only with review "never" - the one case the
+    # engine reads it; here the (hidden) tick is ignored
+    assert kwargs["accept_poor_coarse"] is False
+    assert kwargs["reference_scanner_positions"] == ()   # guide off by default
+    assert kwargs["align_scanner_positions"] == ()
     assert kwargs["coarse_matrix"] is None
     assert kwargs["coarse_parameters"] == (1.0, 2.0, 3.0, 45.0)
     assert kwargs["fit_tilt"] is False
