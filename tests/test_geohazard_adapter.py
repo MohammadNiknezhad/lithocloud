@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from lithocloud.core import discover_engines, load_manifest, load_params
+from lithocloud.core import discover_engines, load_manifest, load_params, load_presets
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ENGINE_DIR = REPO_ROOT / "engines" / "geohazard"
@@ -132,7 +132,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.2.1"                 # G3c: short labels, downstream source auto
+    assert engine.version == "1.3.0"                 # G3b: the Audited / Legacy presets
     assert engine.action_ids == ("run", "redo_stage")
     assert all(a.interactive for a in engine.actions)  # prompts need a console
     assert "joint-set review" in engine.description
@@ -164,7 +164,7 @@ def test_the_form_has_two_groups_and_a_collapsed_advanced_section(action: str) -
     frequent = tuple(f.key for f in spec.fields_in(None))
     expected = FREQUENT_ORDER if action == "run" else ("redo",) + FREQUENT_ORDER
     assert frequent == expected
-    assert len(spec.fields_in("Advanced")) == 80
+    assert len(spec.fields_in("Advanced")) == 93         # G3b: + estimator + the 12-field legacy block
     for field in spec:
         assert field.help.strip(), field.key                      # every field has help
 
@@ -261,7 +261,7 @@ def test_bounds_mirror_config_py() -> None:
 SHORT_LABELS = {
     "to_stage": "Run up to stage",
     "reference_mode": "Orientation reference",
-    "reference_xyz": "Reference point (E N Z)",
+    "reference_xyz": "Reference point (E N Z)",        # no-break spaces (G3b)
     "facets_use_input_normals": "Use the cloud's normals",
     "joint_sets_method_watson": "Watson method",
     "joint_sets_method_spherical_kmeans": "Spherical K-means",
@@ -313,7 +313,8 @@ def test_the_dictated_labels_and_help_texts() -> None:
     assert "fits every K twice; hours on a wall" in spec.field("joint_sets_method_gmm").help
     assert "stop here for a wall; resume to 06 later" in spec.field("to_stage").help
     assert "STOPS" in spec.field("batch_yes").help
-    assert spec.field("reference_mode").choices == ("reference_point", "direction")
+    assert spec.field("reference_mode").choices == ("reference_point", "direction", "legacy_up")
+    assert spec.field("reference_mode").label_for("legacy_up") == "Legacy up (reproduction)"
     assert spec.field("joint_sets_k_mode").choices == ("auto", "fixed")
     source = spec.field("joint_sets_downstream_source")
     assert source.label == "Downstream source"
@@ -334,11 +335,16 @@ def test_visibility_rules_match_the_adapters_gates() -> None:
     spec = spec_for("run")
     rules = {}
     for field in spec:
-        if field.visible_when is not None:
-            controller = spec.field(field.visible_when.field)
-            rules[field.key] = (controller.key, controller.default, tuple(field.visible_when.values))
+        if field.visible_when is None:
+            continue
+        if field.visible_when.field == "preset":     # the virtual field (A4): an old params.json = audited
+            rules[field.key] = ("preset", "audited", tuple(field.visible_when.values))
+            continue
+        controller = spec.field(field.visible_when.field)
+        rules[field.key] = (controller.key, controller.default, tuple(field.visible_when.values))
     assert rules == adapter._GATES
-    assert "batch_yes" in {gate[0] for gate in rules.values()}      # ask_exclusion <- batch mode
+    assert tuple(adapter._LEGACY_CONFIG_MAP) == tuple(
+        k for k, gate in rules.items() if gate == ("preset", "audited", ("legacy_aug2026",)))
 
 
 def test_run_and_redo_share_identical_fields() -> None:
@@ -360,7 +366,6 @@ def test_redo_params_add_the_redo_choice(engine) -> None:
 RETIRED_PARAM_KEYS = (
     "in_file",                              # A1: the cloud is the artifact slot with Browse
     "stereonet_display_friction_deg",
-    "stereonet_min_chain_length_m",
     "facets_joint_set_max_k",
     "facets_joint_set_fixed_k",
     "hazard_friction_sweep_deg",
@@ -373,13 +378,22 @@ RETIRED_PARAM_KEYS = (
 
 
 @pytest.mark.parametrize("action", ["run", "redo_stage"])
-def test_no_legacy_mode_or_retired_field_is_exposed(action: str) -> None:
-    keys = spec_for(action).keys
+def test_legacy_fields_show_only_under_the_legacy_preset(action: str) -> None:
+    """G3b: the legacy-mode switches and waivers exist, but only under the
+    'legacy_aug2026' preset (each help says so); retired keys stay absent."""
+    spec = spec_for(action)
+    keys = spec.keys
     assert not set(RETIRED_PARAM_KEYS) & set(keys)
-    for fragment in ("legacy_mode", "legacy_up", "em_mode", "growth_order", "allow_legacy_growth",
-                     "allow_legacy_single", "allow_legacy_edges", "allow_legacy_kinematics",
-                     "allow_legacy_hazard", "allow_legacy_up"):
-        assert not [k for k in keys if fragment in k], fragment
+    legacy = [k for k in keys if any(fragment in k for fragment in (
+        "legacy_mode", "em_mode", "growth_order", "allow_legacy_growth", "allow_legacy_single",
+        "allow_legacy_edges", "allow_legacy_kinematics", "allow_legacy_hazard", "allow_legacy_up",
+        "stereonet_min_chain_length_m"))]
+    assert legacy == list(adapter._LEGACY_CONFIG_MAP)
+    for key in legacy:
+        field = spec.field(key)
+        assert (field.visible_when.field, field.visible_when.values) == ("preset", ("legacy_aug2026",)), key
+        assert field.help.startswith("Reproduction only. "), key
+        assert field.group == "Advanced", key
     assert "stereonet_toppling_strike_window_deg" in keys       # the stage-05 window stays
 
 
@@ -461,12 +475,23 @@ def _adapter_code() -> str:
     return "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
 
 
+def _without_block(code: str, opener: str, closer: str) -> str:
+    start = code.index(opener)
+    end = code.index(closer, start + len(opener))
+    return code[:start] + code[end:]
+
+
 def test_the_adapter_source_names_no_retired_key_outside_the_blocklist() -> None:
-    """A retired dotted key may appear only inside RETIRED_CONFIG_KEYS."""
+    """A retired dotted key may appear only inside RETIRED_CONFIG_KEYS - and,
+    for the Legacy preset's own key (G3b), inside LEGACY_ALLOWED_KEYS and the
+    legacy block map."""
     code = _adapter_code()
-    start = code.index("RETIRED_CONFIG_KEYS = (")
-    end = code.index(")", start)
-    outside = code[:start] + code[end:]
+    outside = _without_block(code, "RETIRED_CONFIG_KEYS = (", ")")
+    outside = _without_block(outside, "LEGACY_ALLOWED_KEYS = (", ")")
+    outside = _without_block(outside, "_LEGACY_CONFIG_MAP = {", "}")
+    assert adapter.LEGACY_ALLOWED_KEYS == ("stereonet.min_chain_length_m",)
+    legacy_written = {"{0}.{1}".format(*v) for v in adapter._LEGACY_CONFIG_MAP.values()}
+    assert legacy_written & set(adapter.RETIRED_CONFIG_KEYS) == set(adapter.LEGACY_ALLOWED_KEYS)
     for dotted in adapter.RETIRED_CONFIG_KEYS:
         section, _, field = dotted.partition(".")
         # the config is built from (section, field) tuples - check both spellings
@@ -523,7 +548,7 @@ def test_exclude_sets_empty_minus_one_or_entries() -> None:
     build = adapter.build_config_overrides
     assert build(params_with_reference())["stereonet"]["exclude_sets"] == [-1]
     assert build(params_with_reference(stereonet_ask_exclusion=True))["stereonet"]["exclude_sets"] == []
-    # ask_exclusion is hidden in batch mode (visible_when batch_yes in [false]): not applied
+    # ask_exclusion is ignored in batch mode (an adapter rule since G3b; its form gate is the preset)
     assert build(params_with_reference(stereonet_ask_exclusion=True, batch_yes=True)
                  )["stereonet"]["exclude_sets"] == [-1]
     assert build(params_with_reference(stereonet_exclude_sets="0 62 135 10; 2 80 300 10",
@@ -778,7 +803,8 @@ def test_a_zero_direction_and_an_unknown_mode_are_refused() -> None:
         adapter.build_config_overrides(
             params_with_reference(reference_mode="direction", reference_xyz="0 0 0"))
     with pytest.raises(adapter.AdapterError, match="reference_mode"):
-        adapter.build_config_overrides(params_with_reference(reference_mode="legacy_up"))
+        adapter.build_config_overrides(params_with_reference(reference_mode="upward"))
+    # 'legacy_up' is a known token since G3b, refused outside the Legacy preset (tests below)
 
 
 def test_adopt_is_omitted_a_string_or_a_json_object() -> None:
@@ -864,6 +890,13 @@ def test_every_writable_key_exists_in_config_py_at_dd806ff() -> None:
     assert set(spec_for("run").field("point_density_kernel").choices) == set(
         cfg_mod._MODE_SETS["point_density.kernel"])
     assert set(spec_for("run").field("sectors_mode").choices) == set(cfg_mod._MODE_SETS["sectors.mode"])
+    # G3b: the reference tokens, the legacy-mode choices and the convexity estimator
+    assert spec_for("run").field("reference_mode").choices == (
+        cfg_mod.ORIENTATION_REFERENCE_KEYS + cfg_mod.ORIENTATION_REFERENCE_TOKENS)
+    assert spec_for("run").field("facets_growth_order").choices == cfg_mod.GROWTH_ORDER_MODES
+    assert spec_for("run").field("joint_sets_em_mode").choices == cfg_mod.EM_MODES
+    # config.py has no tuple for the estimator: its loader check names the two (config.py:1013-1014)
+    assert spec_for("run").field("convexity_estimator").choices == ("validity_domain", "facet_centroid")
     # downstream source: every real choice is one the loader accepts; "auto" never reaches it
     choices = spec_for("run").field("joint_sets_downstream_source").choices
     assert choices[0] == adapter.DOWNSTREAM_AUTO
@@ -887,7 +920,7 @@ def test_every_scalar_default_is_the_dataclass_default() -> None:
     cfg_mod = _pipeline_config_module()
     base = cfg_mod.PipelineConfig()
     spec = spec_for("run")
-    for key, (section, field) in adapter._CONFIG_MAP.items():
+    for key, (section, field) in {**adapter._CONFIG_MAP, **adapter._LEGACY_CONFIG_MAP}.items():
         form_default = spec.field(key).default
         engine_default = getattr(getattr(base, section), field)
         if key in TRANSCRIPTION_EXCEPTIONS:
@@ -1476,3 +1509,303 @@ def test_adapter_error_is_persisted_for_the_shell(tmp_path: Path) -> None:
     assert not (tmp_path / "outputs.json").exists()
     error_text = (tmp_path / "adapter_error.txt").read_text(encoding="utf-8")
     assert "pick the point cloud" in error_text
+
+
+# =========================================================================== #
+# G3b (2026-11-10): the two presets - presets_run.json, both actions
+# =========================================================================== #
+
+PRESETS_FILE = ENGINE_DIR / "presets_run.json"
+LEGACY_WARNING = ("Reproduces the August 2026 results; not for new analyses. For the published walls "
+                  "also tick 'Use the cloud's normals'.")
+
+
+def preset_params(name: str, action: str = "run", **overrides) -> dict:
+    """What the shell sends for a preset: its values over the params defaults
+    (set_values), plus the preset's name in params.json (A4)."""
+    spec = spec_for(action)
+    presets = load_presets(PRESETS_FILE, spec, engine="geohazard", action=action)
+    return {**spec.validate(dict(presets.get(name).values)), "preset": name, **overrides}
+
+
+@pytest.mark.parametrize("action", ["run", "redo_stage"])
+def test_the_presets_file_passes_the_shells_own_loader(engine, action: str) -> None:
+    declared = engine.action(action)
+    assert declared.presets == "presets_run.json"
+    presets = load_presets(engine.presets_path(declared), load_params(engine.params_path(declared)),
+                           engine="geohazard", action=action)
+    assert presets.names == ("audited", "legacy_aug2026")
+    assert presets.default == "audited"
+    assert (presets.get("audited").label, presets.get("audited").warning) == ("Audited (default)", "")
+    legacy = presets.get("legacy_aug2026")
+    assert (legacy.label, legacy.warning) == ("Legacy reproduction (Aug 2026)", LEGACY_WARNING)
+    assert "presets transcribed from configs/*.json at dd806ff" in (
+        ENGINE_DIR / "engine.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("action", ["run", "redo_stage"])
+def test_every_preset_named_in_a_visible_when_exists(action: str) -> None:
+    spec = spec_for(action)
+    names = load_presets(PRESETS_FILE, spec).names
+    used = {value for field in spec if field.visible_when is not None
+            and field.visible_when.field == "preset" for value in field.visible_when.values}
+    assert used == {"audited", "legacy_aug2026"}
+    assert used <= set(names)
+
+
+def test_the_audited_preset_is_the_form_defaults() -> None:
+    """Choosing 'audited' changes nothing in a fresh form: its values ARE the defaults."""
+    assert {k: v for k, v in preset_params("audited").items() if k != "preset"} == defaults_for("run")
+
+
+# -- equivalence with the two example configs (the decision: field for field) - #
+
+PRESET_EXAMPLES = {"audited": "default_example.json", "legacy_aug2026": "legacy_reproduction.json"}
+
+
+def _plain(value):
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return value
+
+
+@sibling
+@pytest.mark.parametrize("preset", sorted(PRESET_EXAMPLES))
+def test_each_preset_builds_its_example_config_field_for_field(preset: str) -> None:
+    """Every key the example file sets is sent with the same value (Audited:
+    orientation.reference is the operator's; a null in the file = not sent),
+    and every EXTRA key the adapter writes is the config.py dataclass default -
+    so the run is the example's, semantically."""
+    defaults = dataclasses.asdict(_pipeline_config_module().PipelineConfig())
+    example = json.loads((SIBLING_CONFIG.parents[1] / "configs" / PRESET_EXAMPLES[preset]).read_text(
+        encoding="utf-8"))
+    config = adapter.build_config_overrides(preset_params(preset, reference_xyz=REFERENCE))
+
+    for section, values in example.items():
+        for key, value in values.items():
+            if preset == "audited" and (section, key) == ("orientation", "reference"):
+                continue
+            sent = config.get(section, {}).get(key, None)
+            assert _plain(sent) == _plain(value), (section, key, sent, value)
+    extra = []
+    for section, values in config.items():
+        if not isinstance(values, dict):
+            assert values == defaults[section], section
+            continue
+        for key, value in values.items():
+            if key in example.get(section, {}):
+                continue
+            if preset == "audited" and (section, key) == ("orientation", "reference"):
+                continue
+            extra.append("{0}.{1}".format(section, key))
+            assert _plain(value) == _plain(defaults[section][key]), (section, key, value)
+    assert extra                                    # the adapter writes its form explicitly
+
+
+@sibling
+@pytest.mark.parametrize(("case", "preset", "overrides"), [
+    ("audited", "audited", {}),
+    ("legacy", "legacy_aug2026", {}),
+    ("legacy_input_normals", "legacy_aug2026", {"facets_use_input_normals": True}),
+], ids=["audited", "legacy", "legacy_input_normals"])
+def test_the_strict_loader_accepts_the_preset_configs(
+    tmp_path: Path, capsys, case: str, preset: str, overrides: dict
+) -> None:
+    config = adapter.build_config_overrides(preset_params(preset, reference_xyz=REFERENCE, **overrides))
+    path = tmp_path / "config_overrides.json"
+    path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    cfg = _pipeline_config_module().PipelineConfig.from_json(path)
+    printed = capsys.readouterr()
+    assert "WARNING" not in printed.out + printed.err
+    assert "deprecated" not in (printed.out + printed.err).lower()
+    if preset == "audited":
+        assert cfg.orientation.reference == {"reference_point": [607760.0, 5047840.0, -10.0]}
+        assert (cfg.joint_sets.em_mode, cfg.kinematics.legacy_mode) == ("multi_start", False)
+    else:
+        assert cfg.orientation.reference == "legacy_up"
+        assert cfg.orientation.allow_legacy_up and cfg.orientation.allow_unverified_outward
+        assert (cfg.facets.growth_order, cfg.joint_sets.em_mode) == ("legacy", "legacy_single_start")
+        assert cfg.edges.legacy_mode and cfg.kinematics.legacy_mode and cfg.hazard.legacy_mode
+        assert cfg.stereonet.min_chain_length_m == 0.4 and cfg.joint_sets.adopt == "selected_valid"
+        assert cfg.facets.use_input_normals is (case == "legacy_input_normals")
+
+
+#: the adopt help's forms, each with the method set-up config.py accepts it in
+#: (config.py:1312-1316 adopt_parts; L18 config.py:1420, L19 config.py:1424)
+ADOPT_FORMS = {
+    "selected_valid": ({}, "selected_valid"),
+    "K": ({}, '{"K": 3}'),
+    "method_K-watson": ({}, '{"method": "watson", "K": 3}'),
+    "method_criterion-watson": ({}, '{"method": "watson", "criterion": "silhouette_axial"}'),
+    "method_K-kmeans": ({"joint_sets_method_spherical_kmeans": True,
+                         "joint_sets_downstream_source": "spherical_kmeans"},
+                        '{"method": "spherical_kmeans", "K": 4}'),
+    "method_K-gmm": ({"joint_sets_method_gmm": True, "joint_sets_downstream_source": "gmm"},
+                     '{"method": "gmm", "K": 3}'),
+}
+
+
+@sibling
+@pytest.mark.parametrize("form", sorted(ADOPT_FORMS))
+def test_each_adopt_help_form_is_accepted_where_config_py_allows_it(tmp_path: Path, form: str) -> None:
+    ticks, adopt = ADOPT_FORMS[form]
+    config = adapter.build_config_overrides(
+        preset_params("audited", reference_xyz=REFERENCE, adopt=adopt, **ticks))
+    path = tmp_path / "config_overrides.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    cfg = _pipeline_config_module().PipelineConfig.from_json(path)
+    expected = json.loads(adopt) if adopt.startswith("{") else adopt
+    assert cfg.joint_sets.adopt == expected
+
+
+@sibling
+def test_a_method_form_must_name_the_downstream_source(tmp_path: Path) -> None:
+    """L19 (config.py:1424): {"method": m, ...} with m ticked but not the source is refused."""
+    config = adapter.build_config_overrides(preset_params(
+        "audited", reference_xyz=REFERENCE, adopt='{"method": "gmm", "K": 3}', joint_sets_method_gmm=True))
+    path = tmp_path / "config_overrides.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(SystemExit, match="joint_sets.adopt"):
+        _pipeline_config_module().PipelineConfig.from_json(path)
+
+
+# -- what each preset writes -------------------------------------------------- #
+
+LEGACY_KEYS = {"{0}.{1}".format(*v) for v in adapter._LEGACY_CONFIG_MAP.values()}
+LEGACY_UP_TEXT = ("legacy_up is reproduction-only. Choose the 'Legacy reproduction (Aug 2026)' preset, "
+                  "or give a reference point / direction.")
+
+
+@pytest.mark.parametrize("action", ["run", "redo_stage"])
+def test_legacy_up_is_refused_outside_the_legacy_preset(action: str) -> None:
+    for params in (preset_params("audited", action, reference_mode="legacy_up"),
+                   params_with_reference(action, reference_mode="legacy_up")):   # an old params.json
+        with pytest.raises(adapter.AdapterError) as info:
+            adapter.build_config_overrides(params)
+        assert str(info.value) == LEGACY_UP_TEXT
+
+
+def test_legacy_up_sends_the_token_and_its_waivers_without_a_reference_point() -> None:
+    config = adapter.build_config_overrides(preset_params("legacy_aug2026", reference_xyz=""))
+    orientation = config["orientation"]
+    assert orientation["reference"] == "legacy_up"
+    assert orientation["allow_legacy_up"] is True and orientation["allow_unverified_outward"] is True
+    # untick both waiver fields: legacy_up still carries them (the brief; the loader refuses
+    # legacy_up without allow_legacy_up)
+    config = adapter.build_config_overrides(preset_params(
+        "legacy_aug2026", orientation_allow_legacy_up=False, orientation_allow_unverified_outward=False))
+    assert config["orientation"]["allow_legacy_up"] is True
+    assert config["orientation"]["allow_unverified_outward"] is True
+
+
+def test_the_legacy_block_is_never_written_under_audited() -> None:
+    legacy_values = preset_params("legacy_aug2026")
+    lingering = {key: legacy_values[key] for key in adapter._LEGACY_CONFIG_MAP}
+    config = adapter.build_config_overrides(preset_params("audited", reference_xyz=REFERENCE, **lingering))
+    keys = set(adapter.flat_config_keys(config))
+    assert not keys & LEGACY_KEYS
+    assert "stereonet.min_chain_length_m" not in keys            # the blocklist holds under Audited
+
+
+def test_audited_only_fields_are_not_written_under_legacy() -> None:
+    lingering = dict(
+        stereonet_cat_jj=False, stereonet_exclude_sets="0 62 135 10",
+        stereonet_ask_exclusion=True, kinematics_declared_joint_families="1 45 90 10",
+        kinematics_face_surface_families="3 70 200 15", joint_sets_method_watson=False,
+        joint_sets_crit_silhouette=False, joint_sets_crit_elbow=False, joint_sets_crit_ch=False,
+        joint_sets_downstream_source="gmm", hazard_set_spacing_min_facets=5,
+        convexity_estimator="facet_centroid", joint_sets_em_min_starts=99,
+    )
+    config = adapter.build_config_overrides(preset_params("legacy_aug2026", **lingering))
+    keys = set(adapter.flat_config_keys(config))
+    for dotted in ("stereonet.wedge_edge_categories", "kinematics.declared_joint_families",
+                   "kinematics.face_surface_families", "joint_sets.methods", "joint_sets.criteria",
+                   "joint_sets.downstream_source", "hazard.set_spacing_min_facets",
+                   "convexity.estimator", "convexity.allow_unaudited_estimator",
+                   "joint_sets.em_min_starts", "joint_sets.kappa_precision_deg",
+                   "kinematics.interactive_role_tolerance_deg"):
+        assert dotted not in keys, dotted
+    assert config["stereonet"]["exclude_sets"] == [-1]              # the legacy file's value
+    assert LEGACY_KEYS <= keys
+
+
+def _non_default(field):
+    """A valid value for *field* that differs from its default."""
+    if field.type == "bool":
+        return not field.default
+    if field.type == "choice":
+        return next(choice for choice in field.choices if choice != field.default)
+    if field.type == "str":
+        return "1 45 90 10"                          # a valid record row for the three list fields
+    for value in (field.min, field.max, field.default + 1):
+        if value is not None and value != field.default:
+            return type(field.default)(value)
+    raise AssertionError(field.key)
+
+
+def test_no_audited_only_field_is_written_under_legacy_at_any_value() -> None:
+    """Every Audited-only field, set away from its default, stays out of a
+    Legacy config - including the bootstrap keys behind the hidden criterion."""
+    spec = spec_for("run")
+    lingering = {key: _non_default(spec.field(key)) for key in adapter.AUDITED_ONLY}
+    lingering.update(joint_sets_stability_bootstraps=50, joint_sets_bootstrap_restarts=50)
+    config = adapter.build_config_overrides(preset_params("legacy_aug2026", **lingering))
+    keys = set(adapter.flat_config_keys(config))
+    hidden = {"{0}.{1}".format(*adapter._CONFIG_MAP[k]) for k in adapter.AUDITED_ONLY if k in adapter._CONFIG_MAP}
+    hidden |= {"joint_sets.methods", "joint_sets.criteria", "stereonet.wedge_edge_categories",
+               "kinematics.declared_joint_families", "kinematics.face_surface_families",
+               "joint_sets.stability_bootstraps", "joint_sets.bootstrap_restarts"}
+    assert not keys & hidden, keys & hidden
+    assert config["stereonet"]["exclude_sets"] == [-1]
+
+
+def test_downstream_auto_and_the_batch_check_skip_legacy_hidden_fields(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    params = preset_params("legacy_aug2026", batch_yes=True, adopt="",
+                           joint_sets_method_watson=False, joint_sets_method_spherical_kmeans=True)
+    config = adapter.build_config_overrides(params)             # no batch K-means refusal
+    assert "downstream_source" not in config["joint_sets"]
+    monkeypatch.setattr(adapter, "run_geohazard", lambda argv, run_dir=None: 1)
+    monkeypatch.setattr(adapter, "pipeline_version",
+                        lambda: {"engine": "geohazard", "pipeline_commit": "x", "dirty": False})
+    params_file = tmp_path / "params.json"
+    params_file.write_text(json.dumps(params), encoding="utf-8")
+    adapter.main(["run", "--params", str(params_file), "--out", str(tmp_path), "--cloud=" + CLOUD])
+    assert "downstream source:" not in capsys.readouterr().out
+
+
+def test_use_input_normals_under_legacy_is_written_only_when_ticked() -> None:
+    assert "use_input_normals" not in adapter.build_config_overrides(
+        preset_params("legacy_aug2026"))["facets"]
+    assert adapter.build_config_overrides(preset_params(
+        "legacy_aug2026", facets_use_input_normals=True))["facets"]["use_input_normals"] is True
+    assert adapter.build_config_overrides(preset_params(
+        "audited", reference_xyz=REFERENCE))["facets"]["use_input_normals"] is False
+
+
+@pytest.mark.parametrize("action", ["run", "redo_stage"])
+def test_both_presets_build_for_both_actions(action: str) -> None:
+    for name in ("audited", "legacy_aug2026"):
+        config = adapter.build_config_overrides(preset_params(name, action, reference_xyz=REFERENCE))
+        assert config["kinematics"]["friction_deg"] == 34.0
+
+
+# -- the run tag -------------------------------------------------------------- #
+
+@pytest.mark.parametrize("action", ["run", "redo_stage"])
+def test_an_empty_tag_takes_the_preset_name(tmp_path: Path, monkeypatch, action: str) -> None:
+    monkeypatch.setattr(adapter, "_tag_suffix", lambda now=None: "101112")
+    inputs = ({"cloud": CLOUD} if action == "run"
+              else {"previous_run": str(_previous_run(tmp_path) / "resolved_run.json")})
+
+    def tag_of(params: dict):
+        argv = adapter.build_cli_argv(action, params, inputs, tmp_path / "new_run")
+        return argv[argv.index("--tag") + 1] if "--tag" in argv else None
+
+    assert tag_of(preset_params("legacy_aug2026", action)) == "legacy_aug2026_101112"
+    assert tag_of(preset_params("audited", action)) == "audited_101112"
+    assert tag_of(preset_params("audited", action, tag="wall")) == "wall_101112"   # the operator's tag wins
+    assert tag_of(defaults_for(action)) is None                                     # no preset: no --tag
