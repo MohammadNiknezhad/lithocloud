@@ -197,7 +197,8 @@ class ParamForm(QWidget):
             self._row_layout[field.key] = form
             label = _FormLabel(field.label, contents)
             label.setWordWrap(True)
-            form.addRow(label, widget)          # a QLabel row label: the field is its buddy
+            label.setBuddy(widget)              # what addRow(str, widget) did: accessible name, mnemonics
+            form.addRow(label, widget)
         self._contents[group] = contents
 
         if group is None:

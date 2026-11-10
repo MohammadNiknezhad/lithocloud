@@ -51,8 +51,10 @@ def run_probe(scale: str, work: Path, *, control: bool = False) -> dict:
 
 
 def expected_forms() -> int:
+    """Every action with a params file of the four engines, plus the helper's
+    frozen long-label form, at each width."""
     engines = {e.id: e for e in discover_engines(REPO_ROOT, include_private=True)[0]}
-    return WIDTHS * sum(1 for e in ENGINES for a in engines[e].actions if a.params)
+    return WIDTHS * (1 + sum(1 for e in ENGINES for a in engines[e].actions if a.params))
 
 
 @needs_segoe
@@ -73,8 +75,26 @@ def test_the_check_catches_clipping_with_plain_labels(tmp_path: Path) -> None:
     conditions - so the test above can fail, unlike 2974740's."""
     result = run_probe("1.25", tmp_path, control=True)
     assert result["clipped"], "the control run must detect clipped labels"
+    clipped_where = {c["where"].split("@")[0] for c in result["clipped"]}
+    assert "long-labels" in clipped_where                  # the frozen fixture always clips
     texts = {c["text"] for c in result["clipped"]}
-    assert any("Watson" in text for text in texts) or len(texts) > 10
+    assert "Method: Watson mixture" in texts                # the label Mohammad reported
+
+
+def test_every_row_label_is_its_fields_buddy(qtbot) -> None:
+    """The QLabel row label keeps the field as its buddy (accessible name,
+    mnemonics), as addRow(str, widget) did before G3c."""
+    from lithocloud.core import ParamSpec
+    from lithocloud.ui.param_form import ParamForm
+
+    spec = ParamSpec.from_dict({"version": 1, "fields": [
+        {"key": "a", "label": "A float", "type": "float", "default": 1.0},
+        {"key": "b", "label": "A flag", "type": "bool", "default": False},
+    ]})
+    form = ParamForm(spec)
+    qtbot.addWidget(form)
+    for key in spec.keys:
+        assert form.label_widget(key).buddy() is form.widget(key), key
 
 
 def test_a_form_label_answers_for_the_width_it_is_drawn_at(qtbot) -> None:

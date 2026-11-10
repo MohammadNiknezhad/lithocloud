@@ -11,7 +11,9 @@ the first wrap test (2974740) passed while real labels were clipped (G3c).
 
 Builds the REAL engine panel for every action with a params file of the
 geohazard, ricp, tlsphoto and _demo engines, at panel widths 380, 480, 640 and
-900 px, with every collapsed section expanded, and prints one JSON object:
+900 px, with every collapsed section expanded - plus a frozen form of long
+labels (the pre-G3c geohazard ones, which clipped), so the risky case is
+measured whatever the engines' labels say today - and prints one JSON object:
 for each visible row label whether it is shorter than the text needs at its
 width (QLabel's own heightForWidth), and whether the form needed a horizontal
 scrollbar. QSettings goes to an INI file in work_dir, never the registry.
@@ -42,7 +44,7 @@ from PySide6.QtCore import QEvent, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QFont, QFontInfo, QFontMetrics  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QScrollArea  # noqa: E402
 
-from lithocloud.core import discover_engines  # noqa: E402
+from lithocloud.core import ParamSpec, discover_engines  # noqa: E402
 from lithocloud.ui import param_form, settings  # noqa: E402
 
 WORK.mkdir(parents=True, exist_ok=True)
@@ -59,6 +61,40 @@ from lithocloud.ui.engine_panel import EnginePanel  # noqa: E402
 
 WIDTHS = (380, 480, 640, 900)
 ENGINES = ("geohazard", "ricp", "tlsphoto", "demo")
+
+#: The pre-G3c geohazard labels (frozen): content that QFormLayout clipped
+#: with plain word-wrapped labels. Kept so the check never depends on how
+#: short the engines' own labels are today.
+LONG_LABELS = (
+    ("str", "Reference E N Z (or dx dy dz)"),
+    ("bool", "Use the cloud's own normals (Nx, Ny, Nz) — signs are verified"),
+    ("bool", "Method: Watson mixture"),
+    ("bool", "Method: spherical K-means"),
+    ("bool", "Method: Gaussian mixture (gmm)"),
+    ("choice", "Joint sets: K mode"),
+    ("bool", "Criterion: axial silhouette"),
+    ("bool", "Criterion: elbow (kneedle)"),
+    ("bool", "Criterion: Calinski-Harabasz (axial)"),
+    ("bool", "Bootstrap stability — slow, doubles stage 03"),
+    ("float", "Edges: min chain length (m)"),
+    ("bool", "Wedge category: joint-joint"),
+    ("bool", "Wedge category: unresolved-unresolved"),
+    ("bool", "Also ask about exclusion at the set-role question (adds x = exclude)"),
+    ("float", "Kinematics: friction angle (deg)"),
+    ("float", "Facets: max undefined-normal fraction"),
+    ("int", "Joint sets: K-means++ min restarts"),
+    ("choice", "Joint sets: downstream source"),
+    ("str", "Kinematics: declared joint families"),
+    ("float", "Kinematics: wedge intersection tolerance (deg)"),
+    ("bool", "Edges: suppress duplicate chains (NMS)"),
+    ("bool", "Waiver: allow an unverified outward orientation"),
+)
+_DEFAULTS = {"str": "", "bool": False, "float": 1.0, "int": 1, "choice": "a"}
+LONG_SPEC = ParamSpec.from_dict({"version": 1, "fields": [
+    dict({"key": "f{0}".format(i), "label": label, "type": kind, "default": _DEFAULTS[kind]},
+         **({"choices": ["a", "b"]} if kind == "choice" else {}))
+    for i, (kind, label) in enumerate(LONG_LABELS)
+]})
 
 app = QApplication([])
 app.setFont(QFont("Segoe UI", 9))
@@ -78,6 +114,25 @@ result = {
     "line_px": metrics.height(), "forms": [], "labels": 0, "multi_line": 0,
     "clipped": [], "scrollbars": [],
 }
+
+
+def measure(where: str, form, scroll) -> None:
+    result["forms"].append(where)
+    if scroll.horizontalScrollBar().maximum() > 0:
+        result["scrollbars"].append(where)
+    for key in form.spec.keys:
+        label = form.label_widget(key)
+        if label is None or not label.isVisibleTo(form):
+            continue
+        need = QLabel.heightForWidth(label, label.width())   # the text's own need
+        result["labels"] += 1
+        result["multi_line"] += need > metrics.height() + 4
+        if label.height() < need:
+            result["clipped"].append(
+                {"where": where, "key": key, "text": label.text(),
+                 "width": label.width(), "height": label.height(), "needs": need})
+
+
 for engine_id in ENGINES:
     engine = engines[engine_id]
     for index, action in enumerate(engine.actions):
@@ -95,23 +150,23 @@ for engine_id in ENGINES:
                 if box is not None and box.isCheckable():
                     box.setChecked(True)
             settle()
-            where = "{0}/{1}@{2}".format(engine_id, action.id, width)
-            result["forms"].append(where)
-            if panel.findChild(QScrollArea).horizontalScrollBar().maximum() > 0:
-                result["scrollbars"].append(where)
-            for key in form.spec.keys:
-                label = form.label_widget(key)
-                if label is None or not label.isVisibleTo(form):
-                    continue
-                need = QLabel.heightForWidth(label, label.width())   # the text's own need
-                result["labels"] += 1
-                result["multi_line"] += need > metrics.height() + 4
-                if label.height() < need:
-                    result["clipped"].append(
-                        {"where": where, "key": key, "text": label.text(),
-                         "width": label.width(), "height": label.height(), "needs": need})
+            measure("{0}/{1}@{2}".format(engine_id, action.id, width), form,
+                    panel.findChild(QScrollArea))
             panel.close()
             panel.deleteLater()
             settle()
+
+for width in WIDTHS:                                     # the frozen long labels
+    form = param_form.ParamForm(LONG_SPEC)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(form)
+    scroll.resize(width, 1400)
+    scroll.show()
+    settle()
+    measure("long-labels@{0}".format(width), form, scroll)
+    scroll.close()
+    scroll.deleteLater()
+    settle()
 
 print(json.dumps(result))
