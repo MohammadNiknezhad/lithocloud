@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
+    QLabel,
     QLineEdit,
     QSpinBox,
     QVBoxLayout,
@@ -75,6 +76,25 @@ _LIST_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list")
 _FLOAT_MIN, _FLOAT_MAX = -1e12, 1e12
 _INT_MIN, _INT_MAX = -2_000_000_000, 2_000_000_000
 _FLOAT_DECIMALS = 6
+
+
+class _FormLabel(QLabel):
+    """A word-wrapped row label whose height is the height it needs.
+
+    QFormLayout sizes a row from ``label.heightForWidth(<label column
+    width>)`` but draws the label only ``min(<column width>,
+    label.sizeHint().width())`` wide - and a word-wrapped QLabel's size hint
+    is a deliberately narrow width (Qt wraps it at about 20-80 average
+    characters). The row then came out one line tall while the narrower label
+    needed two or three, and its last line(s) were cut off (G3c, seen on
+    Windows with Segoe UI; the offscreen test font never wrapped that way).
+    Answering ``heightForWidth`` for the width the label is actually drawn at
+    makes every row tall enough. For any wider placement the answer is a
+    little generous (spare space under the text), never short.
+    """
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt override
+        return super().heightForWidth(min(width, self.sizeHint().width()))
 
 
 class ParamForm(QWidget):
@@ -175,10 +195,9 @@ class ParamForm(QWidget):
                 widget.setToolTip(field.help)
             self._widgets[field.key] = widget
             self._row_layout[field.key] = form
-            form.addRow(field.label, widget)
-            label = form.labelForField(widget)
-            if label is not None:
-                label.setWordWrap(True)
+            label = _FormLabel(field.label, contents)
+            label.setWordWrap(True)
+            form.addRow(label, widget)          # a QLabel row label: the field is its buddy
         self._contents[group] = contents
 
         if group is None:
