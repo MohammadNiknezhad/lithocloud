@@ -48,3 +48,47 @@ point of the design.
   permission sentence in that session (CLAUDE.md rule 2).
 - Every behaviour change gets a before/after comparison on the same data.
 - One folder per session; boxes never reach into each other.
+
+## Giving an action presets (amendment A4, 2026-11-09)
+
+A preset is a named set of values for an action's params file — "Audited",
+"Legacy reproduction" — that the operator picks from a *Preset* row above the
+form. It lives in box 2 (the plug), next to the params file:
+
+1. Write `engines/<name>/presets_<action>.json`:
+
+   ```json
+   {
+     "schema": 1,
+     "default": "audited",
+     "presets": {
+       "audited": {"label": "Audited (default)",
+                   "values": {"kinematics_friction_deg": 34.0}},
+       "legacy_aug2026": {"label": "Legacy reproduction (Aug 2026)",
+                          "warning": "Reproduces the August 2026 results; not for new analyses.",
+                          "values": {"kinematics_friction_deg": 34.0}}
+     }
+   }
+   ```
+
+   Names are `[a-z0-9_]+` (they end up in the run folder name). Every key of
+   `values` must be a field of the action's params file, and its value must
+   pass that field's own type / bounds / choices check; `warning` is optional
+   and is shown as an amber line under the row. `values` may be partial: the
+   fields it names take its values, every other field returns to the params
+   default when the preset is applied.
+2. Declare it in `engine.yaml`, under the action, beside `params`:
+   `presets: presets_<action>.json`.
+3. **Reserved field name.** The params file of an action with presets must
+   not declare a field called `preset`: the shell exposes the current preset's
+   name under that name to `visible_when`, so a params file may show a row
+   only under some presets with
+   `"visible_when": {"field": "preset", "in": ["legacy_aug2026"]}`.
+4. What the engine sees: `params.json` carries an extra `"preset": "<name>"`
+   key (adapters ignore unknown keys), the run `manifest.json` carries
+   `preset` and `preset_modified`, and the run folder name ends in
+   `_<preset>`. An action without presets gets none of this.
+
+The shell's own `_demo` engine has a two-preset example
+(`engines/_demo/presets_run.json`); the loader's rules are in
+`app/lithocloud/core/presets.py`.

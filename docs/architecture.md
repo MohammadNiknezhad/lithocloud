@@ -259,3 +259,57 @@ used by absolute path, exactly like an artifact's file.
 * Engine manifests and adapters are unaffected: they receive a file path per
   input key, whatever its origin. Per-engine raw-path parameters (geohazard's
   `in_file`) stay valid but stop being the normal route.
+
+## 17. Amendment A4 (2026-11-09) — presets for an action
+
+**Problem found in use.** An engine such as geohazard has two defensible
+configurations — the audited one and the August 2026 legacy reproduction —
+that differ in a dozen fields. Typing them each time is error-prone, and a
+run's record did not say which configuration it started from.
+
+**Decision (Mohammad, 2026-11-09; spec `docs/specs/engine-geohazard-v2.md`
+§1.3).** An action may declare named presets. The shell shows a *Preset* row
+above the form, applies the default preset when the action is opened,
+records the choice with every run, and lets a params file show rows only
+under some presets. Engines without presets are untouched.
+
+**Schema.** `engine.yaml`: `actions[].presets: <file>`, a path relative to the
+engine folder like `params` (and requiring `params`). The file, beside the
+params file:
+
+```json
+{
+  "schema": 1,
+  "default": "audited",
+  "presets": {
+    "audited": {"label": "Audited (default)", "values": {"kinematics_friction_deg": 34.0}},
+    "legacy_aug2026": {"label": "Legacy reproduction (Aug 2026)",
+                       "warning": "Reproduces the August 2026 results; not for new analyses.",
+                       "values": {"kinematics_friction_deg": 34.0}}
+  }
+}
+```
+
+**Rules.**
+
+* `schema` is 1; at least one preset; `default` names one of them; a name is
+  `[a-z0-9_]+`; every key of `values` is a field of the action's params file
+  and its value passes that field's own check (type, bounds, choices); the
+  params file of an action with presets may not declare a field named
+  `preset`. Each refusal names the engine, the action, the preset and the
+  key. A broken presets file disables Run for that action, like a broken
+  params file.
+* Choosing a preset applies its `values` through the form's `set_values`:
+  the named fields take the preset's values, every other field returns to the
+  params default, and a hidden field keeps what it is given (A2). The row
+  shows the preset's `warning`, if any, as an amber line. After the operator
+  edits any field the status reads `<name> (modified)`; choosing a preset
+  again clears it; switching action resets the row.
+* A params file may gate rows on the preset:
+  `{"visible_when": {"field": "preset", "in": ["legacy_aug2026"]}}`. `preset`
+  is a virtual field — no widget, never a value — holding the current preset's
+  name, `None` for an action without presets (such rows then stay hidden).
+* **Record.** `params.json` gains `"preset": "<name>"` (adapters ignore
+  unknown keys); the run `manifest.json` gains `preset` and
+  `preset_modified`; the run folder name ends in `_<preset>`
+  (`…_geohazard_run_audited`). Nothing is added for actions without presets.
