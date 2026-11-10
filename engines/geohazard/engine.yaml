@@ -9,7 +9,7 @@
 # history; artifacts register from the nested stage folders.
 id: geohazard
 name: Geohazard (structure & hazard)
-version: 1.2.0   # G2 (2026-11-08): complete audited form (params v2) + full registration; pipeline ../geohazard-pipeline at dd806ff
+version: 1.2.1   # G3c (2026-11-09): short labels, downstream source 'auto'; G2: complete audited form + full registration; pipeline ../geohazard-pipeline at dd806ff
 icon: icon.svg   # card icon (A3), relative to this folder
 description: >
   Staged rock-slope pipeline: ingest, orientation, facets and joint sets,
