@@ -9,7 +9,9 @@
 # history; artifacts register from the nested stage folders.
 id: geohazard
 name: Geohazard (structure & hazard)
-version: 1.2.1   # G3c (2026-11-09): short labels, downstream source 'auto'; G2: complete audited form + full registration; pipeline ../geohazard-pipeline at dd806ff
+version: 1.3.0   # G3b (2026-11-10): the Audited / Legacy reproduction presets; G3c: short labels, downstream source 'auto'; G2: complete audited form + full registration; pipeline ../geohazard-pipeline at dd806ff
+# presets transcribed from configs/*.json at dd806ff (default_example.json = 'audited',
+# legacy_reproduction.json = 'legacy_aug2026'); presets_run.json serves both actions
 icon: icon.svg   # card icon (A3), relative to this folder
 description: >
   Staged rock-slope pipeline: ingest, orientation, facets and joint sets,
@@ -55,6 +57,7 @@ actions:
       - {key: hazard_maps, type: map}
       - {key: layer_guide, type: report}
     params: params_run.json
+    presets: presets_run.json
 
   - id: redo_stage
     label: Redo a stage of a previous run
@@ -86,6 +89,7 @@ actions:
       - {key: hazard_maps, type: map}
       - {key: layer_guide, type: report}
     params: params_redo.json
+    presets: presets_run.json
 
 run:
   command: >-

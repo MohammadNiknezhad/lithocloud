@@ -23,15 +23,28 @@
       "default": "reference_point",
       "choices": [
         "reference_point",
-        "direction"
+        "direction",
+        "legacy_up"
       ],
-      "help": "How outward normals are oriented. reference_point = a position on the free side of the face (scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock."
+      "choice_labels": [
+        "reference_point",
+        "direction",
+        "Legacy up (reproduction)"
+      ],
+      "help": "How outward normals are oriented. reference_point = a position on the free side of the face (scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock. Legacy up (reproduction) = orientation.reference 'legacy_up' with its waivers, the pre-O1 rule (keep a component iff its mean n_z >= 0, no ambiguity gate); only under the 'Legacy reproduction (Aug 2026)' preset."
     },
     {
       "key": "reference_xyz",
-      "label": "Reference point (E N Z)",
+      "label": "Reference point (E N Z)",
       "type": "str",
       "default": "",
+      "visible_when": {
+        "field": "reference_mode",
+        "in": [
+          "reference_point",
+          "direction"
+        ]
+      },
       "help": "Reference E N Z (or dx dy dz). Three numbers E N Z (or dx dy dz), separated by spaces or commas. Required unless the cloud has verified normals. [0, 0, 0] is wrong for a UTM cloud."
     },
     {
@@ -46,21 +59,39 @@
       "label": "Watson method",
       "type": "bool",
       "default": true,
-      "help": "Method: Watson mixture. joint_sets.methods: the Watson axial mixture - the pipeline's K search; 'selected_valid' and {\"K\": N} adoptions name it. At least one method must be ticked."
+      "help": "Method: Watson mixture. joint_sets.methods: the Watson axial mixture - the pipeline's K search; 'selected_valid' and {\"K\": N} adoptions name it. At least one method must be ticked.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_method_spherical_kmeans",
       "label": "Spherical K-means",
       "type": "bool",
       "default": false,
-      "help": "Method: spherical K-means. joint_sets.methods: spherical K-means++ on the facet normals. No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in a batch run."
+      "help": "Method: spherical K-means. joint_sets.methods: spherical K-means++ on the facet normals. No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in a batch run.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_method_gmm",
       "label": "Gaussian mixture (GMM)",
       "type": "bool",
       "default": false,
-      "help": "Method: Gaussian mixture (gmm). joint_sets.methods: the weighted Gaussian mixture in the orientation-tensor embedding; fits every K twice; hours on a wall."
+      "help": "Method: Gaussian mixture (gmm). joint_sets.methods: the weighted Gaussian mixture in the orientation-tensor embedding; fits every K twice; hours on a wall.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_k_mode",
@@ -92,28 +123,52 @@
       "label": "Silhouette criterion",
       "type": "bool",
       "default": true,
-      "help": "Criterion: axial silhouette. joint_sets.criteria: silhouette_axial. At least one criterion must be ticked; the table is computed in the pipeline's own order."
+      "help": "Criterion: axial silhouette. joint_sets.criteria: silhouette_axial. At least one criterion must be ticked; the table is computed in the pipeline's own order.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_crit_elbow",
       "label": "Elbow criterion",
       "type": "bool",
       "default": true,
-      "help": "Criterion: elbow (kneedle). joint_sets.criteria: elbow_kneedle."
+      "help": "Criterion: elbow (kneedle). joint_sets.criteria: elbow_kneedle.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_crit_ch",
       "label": "Calinski-Harabasz criterion",
       "type": "bool",
       "default": true,
-      "help": "Criterion: Calinski-Harabasz (axial). joint_sets.criteria: calinski_harabasz_axial."
+      "help": "Criterion: Calinski-Harabasz (axial). joint_sets.criteria: calinski_harabasz_axial.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_crit_bootstrap",
       "label": "Bootstrap (slow)",
       "type": "bool",
       "default": false,
-      "help": "Bootstrap stability — slow, doubles stage 03. joint_sets.criteria: bootstrap_stability, computed only when ticked (Advanced: bootstrap resamples and restarts per refit)."
+      "help": "Bootstrap stability — slow, doubles stage 03. joint_sets.criteria: bootstrap_stability, computed only when ticked (Advanced: bootstrap resamples and restarts per refit).",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "edges_min_chain_length_m",
@@ -128,49 +183,91 @@
       "label": "Joint-joint wedges",
       "type": "bool",
       "default": true,
-      "help": "Wedge category: joint-joint. stereonet.wedge_edge_categories: chains whose two parent sets both have role j enter the all-edge wedge index. At least one category must be ticked; the primary wedge population takes joint-joint chains only, whatever is ticked."
+      "help": "Wedge category: joint-joint. stereonet.wedge_edge_categories: chains whose two parent sets both have role j enter the all-edge wedge index. At least one category must be ticked; the primary wedge population takes joint-joint chains only, whatever is ticked.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "stereonet_cat_jf",
       "label": "Joint-face wedges",
       "type": "bool",
       "default": true,
-      "help": "Wedge category: joint-face. stereonet.wedge_edge_categories: joint-face."
+      "help": "Wedge category: joint-face. stereonet.wedge_edge_categories: joint-face.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "stereonet_cat_ff",
       "label": "Face-face wedges",
       "type": "bool",
       "default": true,
-      "help": "Wedge category: face-face. stereonet.wedge_edge_categories: face-face."
+      "help": "Wedge category: face-face. stereonet.wedge_edge_categories: face-face.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "stereonet_cat_ju",
       "label": "Joint-unresolved",
       "type": "bool",
       "default": true,
-      "help": "Wedge category: joint-unresolved. stereonet.wedge_edge_categories: joint-unresolved (u = a candidate set with no role decision)."
+      "help": "Wedge category: joint-unresolved. stereonet.wedge_edge_categories: joint-unresolved (u = a candidate set with no role decision).",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "stereonet_cat_fu",
       "label": "Face-unresolved",
       "type": "bool",
       "default": true,
-      "help": "Wedge category: face-unresolved. stereonet.wedge_edge_categories: face-unresolved."
+      "help": "Wedge category: face-unresolved. stereonet.wedge_edge_categories: face-unresolved.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "stereonet_cat_uu",
       "label": "Unresolved-unresolved",
       "type": "bool",
       "default": true,
-      "help": "Wedge category: unresolved-unresolved. stereonet.wedge_edge_categories: unresolved-unresolved."
+      "help": "Wedge category: unresolved-unresolved. stereonet.wedge_edge_categories: unresolved-unresolved.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "stereonet_exclude_sets",
       "label": "Excluded sets",
       "type": "str",
       "default": "",
-      "help": "Rows 'id dip dipdir tolerance' separated by ';', e.g. '0 62 135 10; 2 80 300 10'. Empty = exclude nothing."
+      "help": "Rows 'id dip dipdir tolerance' separated by ';', e.g. '0 62 135 10; 2 80 300 10'. Empty = exclude nothing.",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "stereonet_ask_exclusion",
@@ -178,12 +275,12 @@
       "type": "bool",
       "default": false,
       "visible_when": {
-        "field": "batch_yes",
+        "field": "preset",
         "in": [
-          false
+          "audited"
         ]
       },
-      "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Not offered in batch mode ([] would stop a --yes run)."
+      "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Ignored in batch mode ([] would stop a --yes run)."
     },
     {
       "key": "kinematics_friction_deg",
@@ -360,7 +457,13 @@
         "Gaussian mixture (GMM)"
       ],
       "help": "Joint sets: downstream source. joint_sets.downstream_source: the method whose adopted model gives the set ids stages 04-06 read. Must be one of the ticked methods. Auto (the default) takes the first ticked method in the pipeline's order (watson, spherical_kmeans, gmm); the engine's own default is watson.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_k_min",
@@ -399,7 +502,13 @@
       "default": 10.0,
       "min": 0,
       "help": "Joint sets: competitive margin. joint_sets.competitive_margin: a valid K whose primary pseudo-BIC is within this of the selected K's is competitive and can raise optimization_unstable (>= 0).",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_stability_bootstraps",
@@ -440,7 +549,13 @@
       "default": 5000,
       "min": 1000,
       "help": "Joint sets: criteria subsample. joint_sets.criteria_subsample: above this many facets, silhouette and Calinski-Harabasz run on a seeded subsample of this size (>= 1000).",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_kmeans_n_init_min",
@@ -449,7 +564,13 @@
       "default": 50,
       "min": 1,
       "help": "Joint sets: K-means++ min restarts. joint_sets.kmeans_n_init_min: fewest k-means++ restarts per K (spherical K-means; also gmm's start). Inert without those methods.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_kmeans_n_init_max",
@@ -458,7 +579,13 @@
       "default": 200,
       "min": 1,
       "help": "Joint sets: K-means++ max restarts. joint_sets.kmeans_n_init_max: ceiling of k-means++ restarts per K (>= the minimum).",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_kmeans_tol",
@@ -468,7 +595,13 @@
       "min": 1e-06,
       "max": 0.999999,
       "help": "Joint sets: K-means tolerance. joint_sets.kmeans_tol: relative tolerance on the K-means objective, strictly between 0 and 1.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_em_min_starts",
@@ -477,7 +610,13 @@
       "default": 50,
       "min": 1,
       "help": "Joint sets: EM min starts. joint_sets.em_min_starts: fewest EM starts per candidate K (the Watson and gmm start rule).",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_em_max_starts",
@@ -486,7 +625,13 @@
       "default": 200,
       "min": 1,
       "help": "Joint sets: EM max starts. joint_sets.em_max_starts: ceiling of EM starts per K (>= the minimum); reaching it without the stop rule marks the fit unstable.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_em_min_recoveries",
@@ -495,7 +640,13 @@
       "default": 3,
       "min": 1,
       "help": "Joint sets: EM min recoveries. joint_sets.em_min_recoveries: converged starts that must reach the best basin.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_em_final_window",
@@ -504,7 +655,13 @@
       "default": 25,
       "min": 1,
       "help": "Joint sets: EM final window. joint_sets.em_final_window: none of the last this-many starts may improve the best.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "joint_sets_kappa_precision_deg",
@@ -513,14 +670,20 @@
       "default": 0.5,
       "min": 0.001,
       "help": "Joint sets: declared precision (deg). joint_sets.kappa_precision_deg: declared orientation precision; the Watson kappa ceiling is 1 / (2 sigma^2) (0.5 deg -> 6565.6) and gmm's covariance floor derives from it. > 0.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "adopt",
       "label": "Adopt (batch runs)",
       "type": "str",
       "default": "",
-      "help": "Joint sets: adopt (batch runs). Joint-set adoption for a run without the review prompt (--yes): selected_valid, {\"K\": N} or {\"method\": \"watson\", \"K\": N}. Leave empty to decide at the review.",
+      "help": "Joint sets: adopt (batch runs). Joint-set adoption for a run without the review prompt (--yes). 'selected_valid' (the Watson selected valid model) or {\"K\": N} (the Watson search fit at K = N): Watson forms, only with watson as the downstream source - refused with spherical K-means or GMM. {\"method\": m, \"K\": N} or {\"method\": m, \"criterion\": c}: m must be the downstream source (a ticked method), N a valid K of its search, c a ticked criterion. Leave empty to decide at the review.",
       "group": "Advanced"
     },
     {
@@ -529,7 +692,13 @@
       "type": "str",
       "default": "",
       "help": "Kinematics: declared joint families. kinematics.declared_joint_families: Rows 'id dip dipdir tolerance' separated by ';' - face-parallel candidate sets declared joint families (role j) without the stage-05 role question. Empty = none.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "kinematics_face_surface_families",
@@ -537,7 +706,13 @@
       "type": "str",
       "default": "",
       "help": "Kinematics: face-surface families. kinematics.face_surface_families: Rows 'id dip dipdir tolerance' separated by ';' - sets declared face surfaces (role f); any set may be named. A set in both lists stops the stage. Empty = none.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "kinematics_interactive_role_tolerance_deg",
@@ -547,7 +722,13 @@
       "min": 0.01,
       "max": 89.99,
       "help": "Kinematics: role tolerance (deg). kinematics.interactive_role_tolerance_deg: the tolerance_deg written into an interactive j / f declaration. Strictly between 0 and 90.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "kinematics_face_parallel_candidate_deg",
@@ -771,7 +952,13 @@
       "default": 0.05,
       "min": 0,
       "help": "Hazard: set-spacing gap floor (m). hazard.set_spacing_gap_floor_m: centroid gaps along the set normal at or below this are discarded before the median spacing. >= 0.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "hazard_set_spacing_min_facets",
@@ -780,7 +967,13 @@
       "default": 3,
       "min": 2,
       "help": "Hazard: set-spacing min facets. hazard.set_spacing_min_facets: a set with fewer facets has no median spacing. >= 2.",
-      "group": "Advanced"
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
     },
     {
       "key": "point_density_enabled",
@@ -883,7 +1076,7 @@
       "label": "Allow unverified outward",
       "type": "bool",
       "default": false,
-      "help": "Waiver: allow an unverified outward orientation. orientation.allow_unverified_outward. WARNING: lets stage 05 run on normals whose outward sign was not verified (flipped normals, supplied normals kept without a reference, a waived sign conflict). 05 then classifies nothing as convex or concave - every convexity is NA. Recorded in the run card.",
+      "help": "Waiver: allow an unverified outward orientation. orientation.allow_unverified_outward. WARNING: lets stage 05 run on normals whose outward sign was not verified (flipped normals, supplied normals kept without a reference, a waived sign conflict). 05 then classifies nothing as convex or concave - every convexity is NA. Recorded in the run card. With Orientation reference Legacy up (Legacy preset) the adapter writes it as true.",
       "group": "Advanced"
     },
     {
@@ -935,12 +1128,213 @@
       "group": "Advanced"
     },
     {
+      "key": "convexity_estimator",
+      "label": "Convexity estimator",
+      "type": "choice",
+      "default": "validity_domain",
+      "choices": [
+        "validity_domain",
+        "facet_centroid"
+      ],
+      "help": "convexity.estimator: the edge convexity estimator of the default mode. validity_domain (audited default): a side with too few annulus points is undefined and the edge NA. facet_centroid (estimator B) failed its synthetic gate and is not audited convexity evidence; the pipeline refuses it unless 'Allow unaudited estimator' is ticked. The legacy stage reads neither key.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
+    },
+    {
       "key": "convexity_allow_unaudited_estimator",
       "label": "Allow unaudited estimator",
       "type": "bool",
       "default": false,
-      "help": "Waiver: allow the unaudited convexity estimator. convexity.allow_unaudited_estimator. WARNING: permits convexity.estimator 'facet_centroid', which failed its synthetic gate and is not audited convexity evidence. The estimator key is not in this form, so the waiver alone changes nothing. Recorded.",
-      "group": "Advanced"
+      "help": "Waiver: allow the unaudited convexity estimator. convexity.allow_unaudited_estimator. WARNING: permits convexity.estimator 'facet_centroid', which failed its synthetic gate and is not audited convexity evidence. Pair it with Convexity estimator 'facet_centroid'. Recorded.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "audited"
+        ]
+      }
+    },
+    {
+      "key": "orientation_allow_legacy_up",
+      "label": "Allow legacy up",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. orientation.allow_legacy_up: the waiver for orientation.reference 'legacy_up' (the pre-O1 rule: keep a component iff its mean n_z >= 0, no ambiguity gate). The adapter writes it as true whenever Orientation reference is Legacy up.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "facets_growth_order",
+      "label": "Growth order",
+      "type": "choice",
+      "default": "canonical",
+      "choices": [
+        "canonical",
+        "legacy"
+      ],
+      "help": "Reproduction only. facets.growth_order: 'legacy' visits the region-growing graph in KD-tree row order with an unstable seed sort (the fa564dc behaviour, whose facet map depends on the neighbour visiting order); needs 'Allow legacy growth order'. 'canonical' is the audited order.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "facets_allow_legacy_growth_order",
+      "label": "Allow legacy growth order",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. facets.allow_legacy_growth_order: the waiver for Growth order 'legacy'. Recorded in the run card.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "joint_sets_em_mode",
+      "label": "EM mode",
+      "type": "choice",
+      "default": "multi_start",
+      "choices": [
+        "multi_start",
+        "legacy_single_start"
+      ],
+      "help": "Reproduction only. joint_sets.em_mode: 'legacy_single_start' is the pre-U5 joint-set selection (one random EM start per K in the facet-table order, the best BIC over every K, no minimum-support rule); watson only, K from 1 to max K; needs 'Allow legacy single start'. 'multi_start' is the audited selection.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "joint_sets_allow_legacy_single_start",
+      "label": "Allow legacy single start",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. joint_sets.allow_legacy_single_start: the waiver for EM mode 'legacy_single_start'. Recorded in the run card.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "edges_legacy_mode",
+      "label": "Legacy edges",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. edges.legacy_mode: the published 04 chains - unsplit (a chain may mix set pairs), the chain length the sum of its members' lengths, no chain minimum in 04; needs 'Allow legacy edges'.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "edges_allow_legacy_edges",
+      "label": "Allow legacy edges",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. edges.allow_legacy_edges: the waiver for Legacy edges. Recorded in the run card.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "stereonet_min_chain_length_m",
+      "label": "Legacy 05 min chain (m)",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "help": "Reproduction only. stereonet.min_chain_length_m: the published 05's own minimum chain length in metres (0.4 in the August 2026 runs). A default 05 accepts only 0 or the stage-04 value, so the adapter writes it under this preset only.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "kinematics_legacy_mode",
+      "label": "Legacy kinematics",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. kinematics.legacy_mode: the published 05 (faces folded to the upper hemisphere, the global face for every planar / toppling test, the old set exclusion); records kinematics_status legacy_unassessed; needs 'Allow legacy kinematics'.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "kinematics_allow_legacy_kinematics",
+      "label": "Allow legacy kinematics",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. kinematics.allow_legacy_kinematics: the waiver for Legacy kinematics. Recorded in the run card.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "hazard_legacy_mode",
+      "label": "Legacy hazard",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. hazard.legacy_mode: the published 06 layers (its own Markland and Goodman-Bray tests against a folded cell face, the summed chain length); needs a legacy 05 and 'Allow legacy hazard'.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
+    },
+    {
+      "key": "hazard_allow_legacy_hazard",
+      "label": "Allow legacy hazard",
+      "type": "bool",
+      "default": false,
+      "help": "Reproduction only. hazard.allow_legacy_hazard: the waiver for Legacy hazard. Recorded in the run card.",
+      "group": "Advanced",
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      }
     },
     {
       "key": "batch_yes",
@@ -955,7 +1349,7 @@
       "label": "Run tag",
       "type": "str",
       "default": "",
-      "help": "Suffix for geohazard's native run folder name (CLI --tag); the launch time _HHMMSS is appended. Empty = none.",
+      "help": "Suffix for geohazard's native run folder name (CLI --tag); the launch time _HHMMSS is appended. Empty = the preset's name (e.g. audited_HHMMSS).",
       "group": "Advanced"
     }
   ]
