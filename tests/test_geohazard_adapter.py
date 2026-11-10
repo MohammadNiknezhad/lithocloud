@@ -132,7 +132,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.2.0"                 # G2: complete form + full registration
+    assert engine.version == "1.2.1"                 # G3c: short labels, downstream source auto
     assert engine.action_ids == ("run", "redo_stage")
     assert all(a.interactive for a in engine.actions)  # prompts need a console
     assert "joint-set review" in engine.description
@@ -188,7 +188,7 @@ def test_config_defaults_are_transcribed_faithfully() -> None:
             p["joint_sets_method_gmm"]) == (True, False, False)
     assert (p["joint_sets_crit_silhouette"], p["joint_sets_crit_elbow"], p["joint_sets_crit_ch"],
             p["joint_sets_crit_bootstrap"]) == (True, True, True, False)
-    assert p["joint_sets_downstream_source"] == "watson"
+    assert p["joint_sets_downstream_source"] == "auto"     # G3c: the first ticked method
     assert p["joint_sets_stability_bootstraps"] == 10
     assert p["joint_sets_bootstrap_restarts"] == 10
     assert p["joint_sets_kmeans_tol"] == 1e-6
@@ -257,24 +257,71 @@ def test_bounds_mirror_config_py() -> None:
         assert (field.min, field.max) == (low, high), key
 
 
+#: Mohammad's short labels for the frequently used fields (G3c, B1)
+SHORT_LABELS = {
+    "to_stage": "Run up to stage",
+    "reference_mode": "Orientation reference",
+    "reference_xyz": "Reference point (E N Z)",
+    "facets_use_input_normals": "Use the cloud's normals",
+    "joint_sets_method_watson": "Watson method",
+    "joint_sets_method_spherical_kmeans": "Spherical K-means",
+    "joint_sets_method_gmm": "Gaussian mixture (GMM)",
+    "joint_sets_k_mode": "K mode",
+    "joint_sets_fixed_k": "Fixed K",
+    "joint_sets_crit_silhouette": "Silhouette criterion",
+    "joint_sets_crit_elbow": "Elbow criterion",
+    "joint_sets_crit_ch": "Calinski-Harabasz criterion",
+    "joint_sets_crit_bootstrap": "Bootstrap (slow)",
+    "edges_min_chain_length_m": "Min chain length (m)",
+    "stereonet_cat_jj": "Joint-joint wedges",
+    "stereonet_cat_jf": "Joint-face wedges",
+    "stereonet_cat_ff": "Face-face wedges",
+    "stereonet_cat_ju": "Joint-unresolved",
+    "stereonet_cat_fu": "Face-unresolved",
+    "stereonet_cat_uu": "Unresolved-unresolved",
+    "stereonet_exclude_sets": "Excluded sets",
+    "stereonet_ask_exclusion": "Ask about exclusion",
+    "kinematics_friction_deg": "Friction angle (deg)",
+}
+
+
+@pytest.mark.parametrize("action", ["run", "redo_stage"])
+def test_every_label_is_short_and_plain(action: str) -> None:
+    """G3c (B1): every label <= 28 characters, no "Section:" prefix."""
+    for field in spec_for(action):
+        assert len(field.label) <= 28, (field.key, field.label)
+        assert ": " not in field.label, (field.key, field.label)
+
+
 def test_the_dictated_labels_and_help_texts() -> None:
     spec = spec_for("run")
-    assert spec.field("facets_use_input_normals").label == (
-        "Use the cloud's own normals (Nx, Ny, Nz) \u2014 signs are verified")
-    assert spec.field("joint_sets_crit_bootstrap").label == (
-        "Bootstrap stability \u2014 slow, doubles stage 03")
-    assert spec.field("stereonet_exclude_sets").label == "Excluded sets"
-    assert spec.field("stereonet_exclude_sets").help == (
+    assert {key: spec.field(key).label for key in SHORT_LABELS} == SHORT_LABELS
+    # a renamed field keeps its old label's detail in front of its help, and every old sentence
+    assert spec.field("facets_use_input_normals").help.startswith(
+        "Use the cloud's own normals (Nx, Ny, Nz) \u2014 signs are verified. facets.use_input_normals.")
+    assert spec.field("joint_sets_crit_bootstrap").help.startswith(
+        "Bootstrap stability \u2014 slow, doubles stage 03. joint_sets.criteria: bootstrap_stability")
+    assert spec.field("stereonet_ask_exclusion").help.startswith(
+        "Also ask about exclusion at the set-role question (adds x = exclude). When ticked")
+    assert spec.field("reference_xyz").help.startswith("Reference E N Z (or dx dy dz). Three numbers")
+    assert spec.field("facets_normal_radius_mult").label == "Normal radius (x s)"
+    assert spec.field("facets_normal_radius_mult").help.startswith(
+        "Facets: normal radius (x s). facets.normal_radius_mult:")
+    assert spec.field("stereonet_exclude_sets").help == (          # label unchanged: help unchanged
         "Rows 'id dip dipdir tolerance' separated by ';', e.g. '0 62 135 10; 2 80 300 10'. "
         "Empty = exclude nothing.")
-    assert spec.field("stereonet_ask_exclusion").label == (
-        "Also ask about exclusion at the set-role question (adds x = exclude)")
     assert "fits every K twice; hours on a wall" in spec.field("joint_sets_method_gmm").help
     assert "stop here for a wall; resume to 06 later" in spec.field("to_stage").help
     assert "STOPS" in spec.field("batch_yes").help
     assert spec.field("reference_mode").choices == ("reference_point", "direction")
     assert spec.field("joint_sets_k_mode").choices == ("auto", "fixed")
-    assert spec.field("joint_sets_downstream_source").choices == adapter.JOINT_SET_METHODS
+    source = spec.field("joint_sets_downstream_source")
+    assert source.label == "Downstream source"
+    assert source.choices == ("auto",) + adapter.JOINT_SET_METHODS
+    assert source.default == "auto"
+    assert source.label_for("auto") == "Auto (first ticked method)"
+    assert [source.label_for(m) for m in adapter.JOINT_SET_METHODS] == [
+        spec.field(key).label for key in adapter.METHOD_FIELDS]    # same words as the tick boxes
     for key in WAIVER_KEYS:
         field = spec.field(key)
         assert field.group == "Advanced" and field.type == "bool" and field.default is False, key
@@ -532,11 +579,101 @@ def test_none_ticked_is_an_early_error() -> None:
 
 
 def test_downstream_source_must_be_a_ticked_method() -> None:
-    with pytest.raises(adapter.AdapterError, match="'gmm' is not a ticked method \\(watson\\)"):
-        adapter.build_config_overrides(params_with_reference(joint_sets_downstream_source="gmm"))
     config = adapter.build_config_overrides(params_with_reference(
         joint_sets_downstream_source="gmm", joint_sets_method_gmm=True))
-    assert config["joint_sets"]["downstream_source"] == "gmm"
+    assert config["joint_sets"]["downstream_source"] == "gmm"     # explicit and ticked: passed on
+
+
+# -- downstream source (G3c, B2) --------------------------------------------- #
+
+METHOD_KEYS = tuple(adapter.METHOD_FIELDS)          # watson, spherical_kmeans, gmm tick boxes
+TICK_COMBOS = [
+    combo for size in (1, 2, 3) for combo in __import__("itertools").combinations(METHOD_KEYS, size)
+]
+
+
+@pytest.mark.parametrize("combo", TICK_COMBOS, ids=lambda c: "+".join(k.split("_method_")[1] for k in c))
+def test_auto_is_the_first_ticked_method_in_the_pipelines_order(combo: tuple) -> None:
+    ticks = {key: key in combo for key in METHOD_KEYS}
+    params = params_with_reference(joint_sets_downstream_source="auto", **ticks)
+    expected = adapter.METHOD_FIELDS[combo[0]]           # combinations keep the pipeline order
+    assert adapter.resolve_downstream_source(params) == (expected, True)
+    config = adapter.build_config_overrides(params)
+    assert config["joint_sets"]["downstream_source"] == expected
+    assert config["joint_sets"]["methods"] == [adapter.METHOD_FIELDS[k] for k in combo]
+    assert "auto" not in json.dumps(config["joint_sets"]["downstream_source"])
+
+
+@pytest.mark.parametrize("method", adapter.JOINT_SET_METHODS)
+def test_an_explicit_unticked_source_names_the_fix(method: str) -> None:
+    ticks = {key: adapter.METHOD_FIELDS[key] != method for key in METHOD_KEYS}
+    params = params_with_reference(joint_sets_downstream_source=method, **ticks)
+    message = ("Downstream source is '{0}' (Advanced) but {0} is not ticked. Tick it, or set "
+               "Downstream source to Auto.".format(method))
+    with pytest.raises(adapter.AdapterError) as info:
+        adapter.build_config_overrides(params)
+    assert str(info.value) == message
+
+
+def test_main_logs_an_auto_resolution_and_only_then(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(adapter, "run_geohazard", lambda argv, run_dir=None: 1)
+    monkeypatch.setattr(adapter, "pipeline_version",
+                        lambda: {"engine": "geohazard", "pipeline_commit": "x", "dirty": False})
+    for source, expected in (("auto", "downstream source: watson (auto: first ticked method)"),
+                             ("watson", None)):
+        run_dir = tmp_path / source
+        run_dir.mkdir()
+        params_file = run_dir / "params.json"
+        params_file.write_text(json.dumps(params_with_reference(joint_sets_downstream_source=source)),
+                               encoding="utf-8")
+        adapter.main(["run", "--params", str(params_file), "--out", str(run_dir), "--cloud=" + CLOUD])
+        lines = capsys.readouterr().out.splitlines()
+        logged = [line for line in lines if line.startswith("downstream source:")]
+        assert logged == ([expected] if expected else []), lines
+
+
+# -- the early batch check (G3c, B3) ----------------------------------------- #
+
+KMEANS_ONLY = {"joint_sets_method_watson": False, "joint_sets_method_spherical_kmeans": True}
+
+
+@pytest.mark.parametrize("params", [
+    dict(batch_yes=True, **KMEANS_ONLY),                                        # auto -> K-means
+    dict(batch_yes=True, joint_sets_method_spherical_kmeans=True,
+         joint_sets_downstream_source="spherical_kmeans"),                       # explicit K-means
+], ids=["auto-kmeans", "explicit-kmeans"])
+def test_batch_kmeans_without_adopt_is_refused_before_launch(params: dict) -> None:
+    with pytest.raises(adapter.AdapterError) as info:
+        adapter.build_config_overrides(params_with_reference(**params))
+    assert str(info.value) == (
+        "Batch mode with spherical K-means as the downstream source needs 'adopt' "
+        "(e.g. {\"method\": \"spherical_kmeans\", \"K\": 4}); otherwise the run would stop "
+        "after stage 03.")
+
+
+@pytest.mark.parametrize("params", [
+    dict(batch_yes=False, **KMEANS_ONLY),                                       # interactive: the review decides
+    dict(batch_yes=True, adopt='{"method": "spherical_kmeans", "K": 4}', **KMEANS_ONLY),
+    dict(batch_yes=True, joint_sets_k_mode="fixed", joint_sets_fixed_k=4, **KMEANS_ONLY),
+    dict(batch_yes=True),                                                       # watson: the pipeline decides
+    dict(batch_yes=True, joint_sets_method_watson=False, joint_sets_method_gmm=True),       # gmm
+    dict(batch_yes=True, joint_sets_method_spherical_kmeans=True),              # K-means ticked, watson first
+    dict(batch_yes=True, to_stage="02_orientation", **KMEANS_ONLY),             # 03 never runs
+], ids=["interactive", "adopt-given", "fixed-k", "watson", "gmm", "kmeans-not-source", "stops-before-03"])
+def test_the_batch_check_fires_only_in_its_case(params: dict) -> None:
+    config = adapter.build_config_overrides(params_with_reference(**params))
+    assert config["joint_sets"]["downstream_source"] in adapter.JOINT_SET_METHODS
+
+
+@pytest.mark.parametrize(("redo", "refused"), [
+    ("01_ingest", True), ("03_facets", True), ("04_edges", False), ("06_hazard", False)])
+def test_a_batch_redo_is_checked_only_when_it_reruns_stage_03(redo: str, refused: bool) -> None:
+    params = params_with_reference("redo_stage", redo=redo, batch_yes=True, **KMEANS_ONLY)
+    if refused:
+        with pytest.raises(adapter.AdapterError, match="Batch mode with spherical K-means"):
+            adapter.build_config_overrides(params)
+    else:
+        assert adapter.build_config_overrides(params)["joint_sets"]["downstream_source"] == "spherical_kmeans"
 
 
 # -- hidden fields are gated on their controller, never on emptiness -------- #
@@ -727,12 +864,18 @@ def test_every_writable_key_exists_in_config_py_at_dd806ff() -> None:
     assert set(spec_for("run").field("point_density_kernel").choices) == set(
         cfg_mod._MODE_SETS["point_density.kernel"])
     assert set(spec_for("run").field("sectors_mode").choices) == set(cfg_mod._MODE_SETS["sectors.mode"])
+    # downstream source: every real choice is one the loader accepts; "auto" never reaches it
+    choices = spec_for("run").field("joint_sets_downstream_source").choices
+    assert choices[0] == adapter.DOWNSTREAM_AUTO
+    assert tuple(choices[1:]) == cfg_mod._MODE_SETS["joint_sets.downstream_source"] == cfg_mod.JOINT_SET_METHODS
 
 
 #: form defaults that are NOT the dataclass default, each with its reason
 TRANSCRIPTION_EXCEPTIONS = {
     "kinematics_friction_deg": "audited preset 34.0 (decision 7); the engine's None means 30",
     "joint_sets_fixed_k": "spec 2.3: 3 shown under K mode 'fixed'; the engine's None = unset",
+    "joint_sets_downstream_source": "G3c: 'auto' = the first ticked method; with the default "
+                                    "tick (watson only) it sends watson, the engine default",
 }
 
 
@@ -760,11 +903,15 @@ def test_every_scalar_default_is_the_dataclass_default() -> None:
     assert tuple(config["stereonet"]["wedge_edge_categories"]) == base.stereonet.wedge_edge_categories
     assert tuple(config["hazard"]["grid_modes"]) == base.hazard.grid_modes
     assert config["random_seed"] == base.random_seed
+    assert config["joint_sets"]["downstream_source"] == base.joint_sets.downstream_source
 
 
 STRICT_CASES = {
     "defaults": {},
     "all_methods": {"joint_sets_method_spherical_kmeans": True, "joint_sets_method_gmm": True},
+    # G3c: one method only, downstream source auto -> that method
+    "kmeans_only": {"joint_sets_method_watson": False, "joint_sets_method_spherical_kmeans": True},
+    "gmm_only": {"joint_sets_method_watson": False, "joint_sets_method_gmm": True},
     "fixed_k": {"joint_sets_k_mode": "fixed", "joint_sets_fixed_k": 4},
     "bootstrap": {"joint_sets_crit_bootstrap": True},
     "families_exclusions": {"stereonet_exclude_sets": "0 62 135 10; 2 80 300 10",
@@ -809,15 +956,17 @@ def test_the_pipelines_strict_loader_accepts_every_built_config(
     assert not getattr(cfg, "deprecated_keys_used", ())
     given = set(getattr(cfg, "given_keys", ()))
     assert not given & set(adapter.RETIRED_CONFIG_KEYS)
-    assert cfg.joint_sets.downstream_source == "watson"
     assert cfg.stereonet.wedge_edge_categories == adapter.WEDGE_EDGE_CATEGORIES
     assert cfg.hazard.grid_modes == ("face", "plan")
 
     overrides = STRICT_CASES[case]
-    if case == "all_methods":
-        assert cfg.joint_sets.methods == ("watson", "spherical_kmeans", "gmm")
-    else:
-        assert cfg.joint_sets.methods == ("watson",)
+    expected_methods = {
+        "all_methods": ("watson", "spherical_kmeans", "gmm"),
+        "kmeans_only": ("spherical_kmeans",),
+        "gmm_only": ("gmm",),
+    }.get(case, ("watson",))
+    assert cfg.joint_sets.methods == expected_methods
+    assert cfg.joint_sets.downstream_source == expected_methods[0]      # auto: the first ticked
     if case == "fixed_k":
         assert (cfg.joint_sets.fixed_k, cfg.joint_sets.k_mode) == (4, "fixed")
         assert "joint_sets.k_min" not in given and "joint_sets.k_max" not in given

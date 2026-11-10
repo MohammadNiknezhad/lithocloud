@@ -465,6 +465,60 @@ def ticked(fields: dict, params: dict, *, what: str) -> list[str]:
     return names
 
 
+#: G3c: the form's downstream-source choice that defers to the ticked methods
+DOWNSTREAM_AUTO = "auto"
+
+
+def resolve_downstream_source(params: dict) -> tuple[str, bool]:
+    """``(method, was_auto)`` for ``joint_sets.downstream_source``.
+
+    "auto" (the form default) is the first ticked method in the pipeline's own
+    order (JOINT_SET_METHODS: watson, spherical_kmeans, gmm). An explicit
+    method must be ticked: the pipeline refuses a downstream_source outside
+    joint_sets.methods (config.py:1363, rule L2), and "auto" itself is not a
+    value it accepts (config.py:1231, the mode set). Both are caught here,
+    before launch, with a message that names the form's fields.
+    """
+    methods = ticked(METHOD_FIELDS, params, what="joint_sets.methods")
+    chosen = str(params.get("joint_sets_downstream_source", DOWNSTREAM_AUTO)).strip()
+    if chosen == DOWNSTREAM_AUTO:
+        return methods[0], True
+    if chosen not in JOINT_SET_METHODS:
+        raise AdapterError(
+            "joint_sets_downstream_source: expected auto or one of {0}, got {1!r}".format(
+                ", ".join(JOINT_SET_METHODS), chosen
+            )
+        )
+    if chosen not in methods:
+        raise AdapterError(
+            "Downstream source is '{0}' (Advanced) but {0} is not ticked. Tick it, or set "
+            "Downstream source to Auto.".format(chosen)
+        )
+    return chosen, False
+
+
+def _stage03_runs(params: dict) -> bool:
+    """Whether this invocation runs stage 03: --to reaches 03_facets and, for a
+    redo (params carry 'redo'), the redo starts at or before 03 (a later redo
+    reuses the previous run's 03 and its adopted model)."""
+    facets = STAGES.index("03_facets")
+    to_stage = params.get("to_stage", STAGES[-1])
+    if to_stage in STAGES and STAGES.index(to_stage) < facets:
+        return False
+    redo = params.get("redo")
+    return not (redo in STAGES and STAGES.index(redo) > facets)
+
+
+#: G3c (B3): the one batch combination the adapter refuses up front - the
+#: pipeline's own reason is s2_facets.py:5650-5661 (spherical K-means has no
+#: likelihood, so nothing selects its K automatically).
+BATCH_KMEANS_MESSAGE = (
+    "Batch mode with spherical K-means as the downstream source needs 'adopt' "
+    "(e.g. {\"method\": \"spherical_kmeans\", \"K\": 4}); otherwise the run would "
+    "stop after stage 03."
+)
+
+
 # -- parsers for the text fields of _CONFIG_MAP (None = key omitted) -------- #
 
 
@@ -562,8 +616,15 @@ def build_config_overrides(params: dict) -> dict:
       override, density radius); the record lists send ``[]`` when empty;
     * tick boxes -> ``joint_sets.methods``, ``joint_sets.criteria``,
       ``stereonet.wedge_edge_categories``, ``hazard.grid_modes`` in the
-      pipeline's order; none ticked is an error; ``downstream_source`` must
-      be a ticked method;
+      pipeline's order; none ticked is an error; ``downstream_source`` "auto"
+      becomes the first ticked method, an explicit one must be ticked
+      (:func:`resolve_downstream_source`);
+    * batch mode (--yes) without ``adopt`` while spherical K-means is the
+      downstream source under K mode "auto" is refused before launch
+      (:data:`BATCH_KMEANS_MESSAGE`): the pipeline would stop after 03. Under
+      K mode "fixed" a resolved K-means fit is adopted automatically
+      (s2_facets.py:5517), so the pipeline decides there - as for watson and
+      gmm;
     * ``orientation.reference`` is built from ``reference_mode`` +
       ``reference_xyz`` and is REQUIRED (empty -> AdapterError before launch);
     * ``stereonet.exclude_sets``: the rows as entries; empty -> ``[-1]``
@@ -592,17 +653,19 @@ def build_config_overrides(params: dict) -> dict:
     methods = ticked(METHOD_FIELDS, p, what="joint_sets.methods")
     joint_sets["methods"] = methods
     joint_sets["criteria"] = ticked(CRITERION_FIELDS, p, what="joint_sets.criteria")
-    source = joint_sets.get("downstream_source", "watson")
-    if source not in methods:
-        raise AdapterError(
-            "joint_sets_downstream_source: {0!r} is not a ticked method ({1}); the set ids "
-            "stages 04-06 read come from one of the methods that ran".format(
-                source, ", ".join(methods)
-            )
-        )
+    source, _auto = resolve_downstream_source(p)
+    joint_sets["downstream_source"] = source          # never "auto": the pipeline refuses it
     k_mode = joint_sets.setdefault("k_mode", "auto")
     if k_mode == "fixed" and "fixed_k" not in joint_sets:
         raise AdapterError("joint_sets_fixed_k: K mode 'fixed' needs a whole number >= 1")
+    if (
+        p.get("batch_yes", False) is True
+        and parse_adopt(p.get("adopt", "")) is None
+        and source == "spherical_kmeans"
+        and k_mode == "auto"
+        and _stage03_runs(p)
+    ):
+        raise AdapterError(BATCH_KMEANS_MESSAGE)
 
     config.setdefault("orientation", {})["reference"] = orientation_reference(p)
 
@@ -959,6 +1022,9 @@ def main(argv: "list[str] | None" = None) -> int:
     with open(run_dir / CONFIG_NAME, "w", encoding="utf-8") as handle:
         json.dump(config, handle, indent=2)
 
+    source, was_auto = resolve_downstream_source(params)
+    if was_auto:
+        print("downstream source: {0} (auto: first ticked method)".format(source), flush=True)
     print("geohazard_pipeline.main " + " ".join(cli_argv), flush=True)
     code = run_geohazard(cli_argv, run_dir)
     write_engine_version(run_dir)          # provenance, whatever the outcome
