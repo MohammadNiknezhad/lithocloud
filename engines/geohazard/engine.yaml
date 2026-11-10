@@ -1,6 +1,13 @@
+# GENERATED: params_run.json, params_redo.json and presets_run.json are written
+# by tools/gen_params.py - run it from the repo root:
+#     python engines/geohazard/tools/gen_params.py
+# Edit the tables in that script, never the three JSON files by hand; a test
+# checks that the committed files are exactly what the script writes.
+#
 # geohazard adapter (session 4). The pipeline code lives read-only in
 # ../../../geohazard-pipeline (its own repo); this folder holds ONLY this
-# manifest, the params files, and adapter.py. Zero changes inside the sibling.
+# manifest, the params and presets files, adapter.py and tools/ (the params
+# generator). Zero changes inside the sibling.
 #
 # Wiring decided 2026-08-27: the adapter passes --runs-dir = THE STUDIO RUN
 # FOLDER, so geohazard's native <stamp>/ run folder (with its own

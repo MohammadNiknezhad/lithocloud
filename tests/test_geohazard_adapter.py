@@ -1809,3 +1809,34 @@ def test_an_empty_tag_takes_the_preset_name(tmp_path: Path, monkeypatch, action:
     assert tag_of(preset_params("audited", action)) == "audited_101112"
     assert tag_of(preset_params("audited", action, tag="wall")) == "wall_101112"   # the operator's tag wins
     assert tag_of(defaults_for(action)) is None                                     # no preset: no --tag
+
+
+# --------------------------------------------------------------------------- #
+# G3d (2026-11-10): the params generator is committed under tools/
+# --------------------------------------------------------------------------- #
+
+GENERATED_FILES = ("params_run.json", "params_redo.json", "presets_run.json")
+
+
+def _load_generator():
+    spec = importlib.util.spec_from_file_location(
+        "geohazard_gen_params", ENGINE_DIR / "tools" / "gen_params.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_generator_reproduces_the_committed_files_byte_for_byte(tmp_path: Path) -> None:
+    gen = _load_generator()
+    assert gen.ENGINE_DIR == ENGINE_DIR            # run without arguments, it writes next to engine.yaml
+    gen.main(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(GENERATED_FILES)
+    for name in GENERATED_FILES:                   # same bytes: content, LF / CRLF, no BOM
+        assert (tmp_path / name).read_bytes() == (ENGINE_DIR / name).read_bytes(), name
+
+
+def test_engine_yaml_states_the_generator_rule() -> None:
+    head = (ENGINE_DIR / "engine.yaml").read_text(encoding="utf-8").split("\nid:")[0]
+    assert "python engines/geohazard/tools/gen_params.py" in head
+    assert "never the three JSON files by hand" in head
