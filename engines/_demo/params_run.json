@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "fields": [
     {
       "key": "seconds",
@@ -34,7 +34,8 @@
       "type": "choice",
       "default": "normal",
       "choices": ["normal", "crash"],
-      "help": "'crash' exits with code 3 halfway through, WITHOUT writing outputs.json - for testing the shell's failure handling."
+      "visible_when": {"field": "preset", "in": ["slow_crash"]},
+      "help": "'crash' exits with code 3 halfway through, WITHOUT writing outputs.json - for testing the shell's failure handling. Shown only under the 'Slow, then crash' preset (A4: the virtual 'preset' field); the 'ask' action has no presets, so it never shows this row (and never reads it)."
     },
     {
       "key": "message",

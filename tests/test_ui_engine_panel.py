@@ -40,7 +40,31 @@ def test_the_form_is_generated_from_the_params_json(panel: EnginePanel) -> None:
     form = panel.form
     assert form is not None
     assert set(form.spec.keys) == {"seconds", "steps", "rows", "mode", "message"}
-    assert form.values() == form.spec.defaults()
+    # the demo's default preset 'quick' is applied on load (A4): its three
+    # values over the params defaults, everything else at the default
+    assert form.values() == {**form.spec.defaults(), "seconds": 1.0, "steps": 3, "rows": 10}
+    assert panel.current_preset() == ("quick", False)
+
+
+def test_the_demo_crash_mode_shows_only_under_the_crash_preset(panel: EnginePanel) -> None:
+    """The demo exercises the virtual 'preset' field: 'mode' is gated on the
+    'slow_crash' preset, whose warning line appears with it."""
+    form = panel.form
+    assert not form.widget("mode").isVisibleTo(form)              # 'quick': hidden
+    assert panel._preset_warning.isHidden()
+
+    panel.choose_preset("slow_crash")
+    assert form.widget("mode").isVisibleTo(form)
+    assert form.values()["mode"] == "crash" and form.values()["steps"] == 12
+    assert not panel._preset_warning.isHidden()
+    assert "exit" in panel._preset_warning.text().lower()
+    assert panel.current_preset() == ("slow_crash", False)
+
+    # 'ask' shares the params file but declares no presets: no row, 'mode' stays hidden
+    panel._action_combo.setCurrentIndex(1)
+    assert panel.current_preset() is None
+    assert not panel.form.widget("mode").isVisibleTo(panel.form)
+    assert panel.form.values() == panel.form.spec.defaults()
 
 
 def test_pickers_offer_only_type_compatible_artifacts(panel: EnginePanel) -> None:
@@ -64,7 +88,7 @@ def test_run_emits_a_complete_job_request(qtbot, panel: EnginePanel) -> None:
     stats = fake_artifact("a__stats", "table")
     panel.set_artifacts([stats])
     panel.picker("previous")._combo.setCurrentIndex(1)  # choose the artifact
-    panel.form.widget("steps").setValue(3)
+    panel.form.widget("steps").setValue(4)                # an edit after the 'quick' preset
 
     captured: list[JobRequest] = []
     panel.run_requested.connect(captured.append)
@@ -74,9 +98,10 @@ def test_run_emits_a_complete_job_request(qtbot, panel: EnginePanel) -> None:
     request = captured[0]
     assert request.engine.id == "demo"
     assert request.action.id == "run"
-    assert request.params["steps"] == 3
+    assert request.params["steps"] == 4
     assert request.inputs == {"previous": stats}
     assert request.input_ids() == {"previous": "a__stats"}
+    assert (request.preset, request.preset_modified) == ("quick", True)   # A4
 
 
 def test_optional_input_may_stay_none(qtbot, panel: EnginePanel) -> None:

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "default": "quick",
+  "presets": {
+    "quick": {
+      "label": "Quick (default)",
+      "values": {"seconds": 1.0, "steps": 3, "rows": 10}
+    },
+    "slow_crash": {
+      "label": "Slow, then crash",
+      "warning": "Exits with code 3 halfway through and writes no outputs.json - for exercising the shell's failure path.",
+      "values": {"seconds": 6.0, "steps": 12, "mode": "crash", "message": "demo will crash"}
+    }
+  }
+}

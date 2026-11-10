@@ -20,6 +20,9 @@ actions:
     outputs:
       - {key: stats, type: table}
     params: params_run.json
+    # A4 (2026-11-09): two presets, the second with a warning; the shell's
+    # presets row, record and folder suffix are exercised through this action.
+    presets: presets_run.json
   - id: ask
     label: Ask a question in a console (interactive)
     interactive: true

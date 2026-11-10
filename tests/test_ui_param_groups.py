@@ -280,7 +280,8 @@ def test_chained_visibility_in_the_form(qtbot, isolated_settings) -> None:
         # collapsed Advanced) - covered by test_geohazard_adapter.py
         # engines/ricp/params_register.json is schema v2 since A2 session B
         # (grouped, collapsed Advanced) - covered by test_ricp_method_params.py
-        "engines/_demo/params_run.json",
+        # engines/_demo/params_run.json is schema v2 since A4 (a row gated on
+        # the virtual 'preset' field) - covered by test_ui_engine_panel.py
         "docs/examples/params_example.json",
     ],
 )
