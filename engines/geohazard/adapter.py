@@ -34,6 +34,11 @@ complete audited form - every scalar in ``_CONFIG_MAP``, the tick-box lists
 and the two family lists), the hidden-field gates (``_GATES``) and the full
 artifact registration. The console path is unchanged.
 
+G3d (2026-11-10): light progress lines around the in-process run (progress.py,
+loaded by path): a heartbeat after 60 s without console output, and a K counter
+on the per-K fits of the three joint-set methods. Console only - the results
+are byte-identical with and without them.
+
 Stdlib only.
 """
 
@@ -41,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.util
 import json
 import math
 import re
@@ -1063,6 +1069,40 @@ def write_engine_version(run_dir: "str | Path") -> "Path | None":
 # --------------------------------------------------------------------------- #
 
 
+def _load_progress():
+    """engines/geohazard/progress.py, loaded by path: the adapter runs as a
+    script and tests load it by path, so there is no package to import from
+    and nothing is added to sys.path. None when it cannot load (no lines)."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "geohazard_progress", Path(__file__).resolve().with_name("progress.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+progress = _load_progress()
+
+#: G3d: the heartbeat and the K counter around the run (console only); the
+#: equivalence test turns them off to compare
+PROGRESS_LINES = True
+
+
+def _start_progress(run_dir: "str | Path | None"):
+    """progress.start() for this run - the pipeline's main.py has imported
+    s2_facets by now - or None. Never raises."""
+    if progress is None or not PROGRESS_LINES:
+        return None
+    try:
+        s2_facets = sys.modules.get("geohazard_pipeline.s2_facets")
+        return progress.start(s2_facets, run_dir, STAGES)
+    except Exception:
+        return None
+
+
 def run_geohazard(cli_argv: list[str], run_dir: "str | Path | None" = None) -> int:
     """Invoke the pipeline in-process. Its prompts use this console."""
     if not (GEOHAZARD_REPO / "geohazard_pipeline" / "main.py").is_file():
@@ -1076,6 +1116,15 @@ def run_geohazard(cli_argv: list[str], run_dir: "str | Path | None" = None) -> i
 
     from geohazard_pipeline.main import main as geohazard_main
 
+    lines = _start_progress(run_dir)
+    try:
+        return _run_main(geohazard_main, cli_argv, run_dir)
+    finally:
+        if lines is not None:
+            lines.stop()
+
+
+def _run_main(geohazard_main, cli_argv: list[str], run_dir: "str | Path | None") -> int:
     # main() returns None on success; SystemExit propagates its code.
     try:
         geohazard_main(cli_argv)

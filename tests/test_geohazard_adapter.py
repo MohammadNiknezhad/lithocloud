@@ -132,7 +132,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.3.0"                 # G3b: the Audited / Legacy presets
+    assert engine.version == "1.3.1"                 # G3d: console progress lines (G3b: 1.3.0)
     assert engine.action_ids == ("run", "redo_stage")
     assert all(a.interactive for a in engine.actions)  # prompts need a console
     assert "joint-set review" in engine.description
