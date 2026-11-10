@@ -234,11 +234,33 @@ _CONFIG_MAP = {
     "hazard_set_spacing_min_facets": ("hazard", "set_spacing_min_facets"),
     "hazard_dpi": ("hazard", "dpi"),
     "hazard_save_pdf": ("hazard", "save_pdf"),
+    # convexity estimator (G3b), next to its waiver
+    "convexity_estimator": ("convexity", "estimator"),
+}
+
+#: G3b: the legacy block - live (and written) only under the 'legacy_aug2026'
+#: preset (see _GATES). stereonet.min_chain_length_m is on the blocklist
+#: everywhere else: a default 05 accepts only 0 or the stage-04 value.
+_LEGACY_CONFIG_MAP = {
+    "orientation_allow_legacy_up": ("orientation", "allow_legacy_up"),
+    "facets_growth_order": ("facets", "growth_order"),
+    "facets_allow_legacy_growth_order": ("facets", "allow_legacy_growth_order"),
+    "joint_sets_em_mode": ("joint_sets", "em_mode"),
+    "joint_sets_allow_legacy_single_start": ("joint_sets", "allow_legacy_single_start"),
+    "edges_legacy_mode": ("edges", "legacy_mode"),
+    "edges_allow_legacy_edges": ("edges", "allow_legacy_edges"),
+    "stereonet_min_chain_length_m": ("stereonet", "min_chain_length_m"),
+    "kinematics_legacy_mode": ("kinematics", "legacy_mode"),
+    "kinematics_allow_legacy_kinematics": ("kinematics", "allow_legacy_kinematics"),
+    "hazard_legacy_mode": ("hazard", "legacy_mode"),
+    "hazard_allow_legacy_hazard": ("hazard", "allow_legacy_hazard"),
 }
 
 #: (section, field) pairs built outside _CONFIG_MAP (lists, records, dicts)
 _BUILT_KEYS = (
     ("orientation", "reference"),
+    ("orientation", "allow_legacy_up"),
+    ("orientation", "allow_unverified_outward"),
     ("joint_sets", "methods"),
     ("joint_sets", "criteria"),
     ("joint_sets", "adopt"),
@@ -253,7 +275,9 @@ _BUILT_KEYS = (
 def writable_config_keys() -> tuple[tuple[str, str], ...]:
     """Every (section, field) this adapter can write - the sibling-dependent
     test checks each one against the dataclass fields of config.py."""
-    return tuple(sorted(set(_CONFIG_MAP.values()) | set(_BUILT_KEYS)))
+    return tuple(sorted(
+        set(_CONFIG_MAP.values()) | set(_LEGACY_CONFIG_MAP.values()) | set(_BUILT_KEYS)
+    ))
 
 
 #: Keys this plug may NEVER write (gap analysis section 1.1): the legacy
@@ -272,14 +296,48 @@ RETIRED_CONFIG_KEYS = (
     "joint_sets.allow_provisional_sets",
     "assume_yes",
 )
+#: G3b: retired keys the Legacy preset writes on purpose (legacy_reproduction.json)
+LEGACY_ALLOWED_KEYS = ("stereonet.min_chain_length_m",)
+
+#: G3b: the presets (presets_run.json, amendment A4). The shell writes the
+#: chosen preset's name into params.json as "preset"; a params.json without
+#: it (written before presets existed) behaves as the Audited preset.
+PRESET_KEY = "preset"
+AUDITED = "audited"
+LEGACY = "legacy_aug2026"
+LEGACY_UP = "legacy_up"             # config.py ORIENTATION_REFERENCE_TOKENS
+LEGACY_UP_MESSAGE = (
+    "legacy_up is reproduction-only. Choose the 'Legacy reproduction (Aug 2026)' preset, or "
+    "give a reference point / direction."
+)
+#: Fields hidden under the Legacy preset: refused or ignored in legacy mode
+#: (the config.py / s2_facets.py lines are in the G3b report). Not written then.
+AUDITED_ONLY = (
+    "joint_sets_method_watson", "joint_sets_method_spherical_kmeans", "joint_sets_method_gmm",
+    "joint_sets_crit_silhouette", "joint_sets_crit_elbow", "joint_sets_crit_ch",
+    "joint_sets_crit_bootstrap",
+    "stereonet_cat_jj", "stereonet_cat_jf", "stereonet_cat_ff", "stereonet_cat_ju",
+    "stereonet_cat_fu", "stereonet_cat_uu",
+    "stereonet_exclude_sets", "stereonet_ask_exclusion",
+    "kinematics_declared_joint_families", "kinematics_face_surface_families",
+    "kinematics_interactive_role_tolerance_deg",
+    "joint_sets_downstream_source", "joint_sets_competitive_margin", "joint_sets_criteria_subsample",
+    "joint_sets_kmeans_n_init_min", "joint_sets_kmeans_n_init_max", "joint_sets_kmeans_tol",
+    "joint_sets_em_min_starts", "joint_sets_em_max_starts", "joint_sets_em_min_recoveries",
+    "joint_sets_em_final_window", "joint_sets_kappa_precision_deg",
+    "hazard_set_spacing_gap_floor_m", "hazard_set_spacing_min_facets",
+    "convexity_estimator", "convexity_allow_unaudited_estimator",
+)
 
 #: Hidden-field gates: params key -> (controller key, the controller's
 #: default, the controller values under which the field is LIVE). They mirror
 #: the visible_when rules of params_run.json (a test compares them). The shell
 #: keeps the value of a hidden field (A2), so the adapter gates on the
 #: controller, never on emptiness: a field that is not live is not written and
-#: not applied.
+#: not applied. Liveness is transitive, as the shell's visibility is: a field
+#: whose controller is itself hidden is hidden too.
 _GATES = {
+    "reference_xyz": ("reference_mode", "reference_point", ("reference_point", "direction")),
     "joint_sets_fixed_k": ("joint_sets_k_mode", "auto", ("fixed",)),
     "joint_sets_k_min": ("joint_sets_k_mode", "auto", ("auto",)),
     "joint_sets_k_max": ("joint_sets_k_mode", "auto", ("auto",)),
@@ -287,8 +345,14 @@ _GATES = {
     "joint_sets_bootstrap_restarts": ("joint_sets_crit_bootstrap", False, (True,)),
     "facets_input_normal_orientation": ("facets_use_input_normals", False, (True,)),
     "facets_invalid_input_normal_policy": ("facets_use_input_normals", False, (True,)),
-    "stereonet_ask_exclusion": ("batch_yes", False, (False,)),
+    **{key: (PRESET_KEY, AUDITED, (AUDITED,)) for key in AUDITED_ONLY},
+    **{key: (PRESET_KEY, AUDITED, (LEGACY,)) for key in _LEGACY_CONFIG_MAP},
 }
+
+
+def preset_of(params: dict) -> str:
+    """The preset the form was set from ("audited" for an old params.json)."""
+    return str(params.get(PRESET_KEY) or AUDITED)
 
 
 def is_live(key: str, params: dict) -> bool:
@@ -297,7 +361,9 @@ def is_live(key: str, params: dict) -> bool:
     if gate is None:
         return True
     controller, default, live_values = gate
-    return params.get(controller, default) in live_values
+    if controller == PRESET_KEY:
+        return preset_of(params) in live_values
+    return params.get(controller, default) in live_values and is_live(controller, params)
 
 
 #: orientation.reference forms the plug builds (config.py ORIENTATION_REFERENCE_KEYS)
@@ -611,7 +677,9 @@ def build_config_overrides(params: dict) -> dict:
     * a field hidden by the form (``_GATES``) is not written: ``fixed_k`` only
       under k_mode 'fixed', ``k_min`` / ``k_max`` only under 'auto', the two
       bootstrap keys only with the bootstrap criterion, the two input-normal
-      keys only with input normals, ``ask_exclusion`` only outside batch mode;
+      keys only with input normals, the presets' own fields under their preset;
+    * ``ask_exclusion`` is ignored in batch mode ([] would stop a --yes run) -
+      an adapter rule since G3b, when its form gate became the preset;
     * text fields: empty = key omitted (rotation, multiscale radii, face
       override, density radius); the record lists send ``[]`` when empty;
     * tick boxes -> ``joint_sets.methods``, ``joint_sets.criteria``,
@@ -632,29 +700,43 @@ def build_config_overrides(params: dict) -> dict:
       in an interactive run;
     * ``joint_sets.adopt`` only when ``adopt`` is non-empty;
     * the top-level ``assume_yes`` is never written: --yes is a CLI flag.
+
+    Presets (G3b): ``params["preset"]`` is a controller like any other. Under
+    "legacy_aug2026" the legacy block is written, the Audited-only fields are
+    not (methods, criteria, downstream source, categories, exclusion entries,
+    family lists, ...: refused or ignored in legacy mode), exclude_sets is the
+    file's [-1], use_input_normals is written only when ticked, and
+    reference_mode "legacy_up" sends the token with its two waivers. Under
+    "audited" (or no preset) the legacy block is never written and
+    "legacy_up" is refused.
     """
     p = dict(params)
+    legacy = preset_of(p) == LEGACY
     config: dict = {"random_seed": p.get("random_seed", 42)}
 
     def put(section: str, field: str, value) -> None:
         config.setdefault(section, {})[field] = value
 
-    for key, (section, field) in _CONFIG_MAP.items():
-        if key not in p or not is_live(key, p):
-            continue
-        value = p[key]
-        if key in _CONFIG_PARSERS:
-            value = _CONFIG_PARSERS[key](value)
-            if value is None:
+    for mapping in (_CONFIG_MAP, _LEGACY_CONFIG_MAP):
+        for key, (section, field) in mapping.items():
+            if key not in p or not is_live(key, p):
                 continue
-        put(section, field, value)
+            value = p[key]
+            if key in _CONFIG_PARSERS:
+                value = _CONFIG_PARSERS[key](value)
+                if value is None:
+                    continue
+            if legacy and key == "facets_use_input_normals" and value is not True:
+                continue      # the legacy file leaves it out (dataclass default false)
+            put(section, field, value)
 
     joint_sets = config.setdefault("joint_sets", {})
-    methods = ticked(METHOD_FIELDS, p, what="joint_sets.methods")
-    joint_sets["methods"] = methods
-    joint_sets["criteria"] = ticked(CRITERION_FIELDS, p, what="joint_sets.criteria")
-    source, _auto = resolve_downstream_source(p)
-    joint_sets["downstream_source"] = source          # never "auto": the pipeline refuses it
+    source = None
+    if is_live("joint_sets_method_watson", p):           # the Audited joint-set fields
+        joint_sets["methods"] = ticked(METHOD_FIELDS, p, what="joint_sets.methods")
+        joint_sets["criteria"] = ticked(CRITERION_FIELDS, p, what="joint_sets.criteria")
+        source, _auto = resolve_downstream_source(p)
+        joint_sets["downstream_source"] = source      # never "auto": the pipeline refuses it
     k_mode = joint_sets.setdefault("k_mode", "auto")
     if k_mode == "fixed" and "fixed_k" not in joint_sets:
         raise AdapterError("joint_sets_fixed_k: K mode 'fixed' needs a whole number >= 1")
@@ -667,27 +749,40 @@ def build_config_overrides(params: dict) -> dict:
     ):
         raise AdapterError(BATCH_KMEANS_MESSAGE)
 
-    config.setdefault("orientation", {})["reference"] = orientation_reference(p)
+    orientation = config.setdefault("orientation", {})
+    if str(p.get("reference_mode", "reference_point")).strip() == LEGACY_UP:
+        if not legacy:
+            raise AdapterError(LEGACY_UP_MESSAGE)
+        orientation["reference"] = LEGACY_UP
+        orientation["allow_legacy_up"] = True          # config.py refuses legacy_up without it
+        orientation["allow_unverified_outward"] = True
+    else:
+        orientation["reference"] = orientation_reference(p)
 
     stereonet = config.setdefault("stereonet", {})
-    stereonet["wedge_edge_categories"] = ticked(
-        CATEGORY_FIELDS, p, what="stereonet.wedge_edge_categories"
-    )
-    exclusions = parse_records(p.get("stereonet_exclude_sets", ""), what="stereonet_exclude_sets")
+    if is_live("stereonet_cat_jj", p):
+        stereonet["wedge_edge_categories"] = ticked(
+            CATEGORY_FIELDS, p, what="stereonet.wedge_edge_categories"
+        )
+    exclusions = []
+    if is_live("stereonet_exclude_sets", p):
+        exclusions = parse_records(p.get("stereonet_exclude_sets", ""), what="stereonet_exclude_sets")
     if exclusions:
         stereonet["exclude_sets"] = exclusions
-    elif is_live("stereonet_ask_exclusion", p) and p.get("stereonet_ask_exclusion", False) is True:
+    elif (
+        is_live("stereonet_ask_exclusion", p)
+        and p.get("stereonet_ask_exclusion", False) is True
+        and p.get("batch_yes", False) is not True  # [] would stop a --yes run
+    ):
         stereonet["exclude_sets"] = []            # no decision: the role question offers 'x'
     else:
-        stereonet["exclude_sets"] = [-1]          # exclude nothing, recorded
+        stereonet["exclude_sets"] = [-1]          # exclude nothing, recorded (both example files)
 
     kinematics = config.setdefault("kinematics", {})
-    kinematics["declared_joint_families"] = parse_records(
-        p.get("kinematics_declared_joint_families", ""), what="kinematics_declared_joint_families"
-    )
-    kinematics["face_surface_families"] = parse_records(
-        p.get("kinematics_face_surface_families", ""), what="kinematics_face_surface_families"
-    )
+    for key, field in (("kinematics_declared_joint_families", "declared_joint_families"),
+                       ("kinematics_face_surface_families", "face_surface_families")):
+        if is_live(key, p):
+            kinematics[field] = parse_records(p.get(key, ""), what=key)
 
     config.setdefault("hazard", {})["grid_modes"] = ticked(
         GRID_MODE_FIELDS, p, what="hazard.grid_modes"
@@ -698,8 +793,10 @@ def build_config_overrides(params: dict) -> dict:
         joint_sets["adopt"] = adopt
 
     # self-checks: nothing on the blocklist (the batch switch included) is
-    # sent, and nothing outside the declared writable keys
-    assert not set(flat_config_keys(config)) & set(RETIRED_CONFIG_KEYS)
+    # sent - the Legacy preset's own retired key excepted - and nothing
+    # outside the declared writable keys
+    blocked = set(RETIRED_CONFIG_KEYS) - (set(LEGACY_ALLOWED_KEYS) if legacy else set())
+    assert not set(flat_config_keys(config)) & blocked
     written = {
         (section, field)
         for section, value in config.items()
@@ -797,7 +894,9 @@ def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path
     if redo:
         argv.extend(["--redo", redo])
     argv.extend(["--runs-dir", str(run_dir)])
-    tag = str(p.get("tag", "")).strip()
+    # G3b: an empty tag takes the preset's name; an old params.json without a
+    # preset keeps the empty tag (no --tag), as before
+    tag = str(p.get("tag", "")).strip() or str(p.get(PRESET_KEY) or "").strip()
     if tag:
         argv.extend(["--tag", "{0}_{1}".format(tag, _tag_suffix())])
     if p.get("batch_yes", False):
@@ -1022,9 +1121,10 @@ def main(argv: "list[str] | None" = None) -> int:
     with open(run_dir / CONFIG_NAME, "w", encoding="utf-8") as handle:
         json.dump(config, handle, indent=2)
 
-    source, was_auto = resolve_downstream_source(params)
-    if was_auto:
-        print("downstream source: {0} (auto: first ticked method)".format(source), flush=True)
+    if is_live("joint_sets_downstream_source", params):     # hidden under the Legacy preset
+        source, was_auto = resolve_downstream_source(params)
+        if was_auto:
+            print("downstream source: {0} (auto: first ticked method)".format(source), flush=True)
     print("geohazard_pipeline.main " + " ".join(cli_argv), flush=True)
     code = run_geohazard(cli_argv, run_dir)
     write_engine_version(run_dir)          # provenance, whatever the outcome
