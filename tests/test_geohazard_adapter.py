@@ -1879,8 +1879,23 @@ class FakeClock:
 #: a list comprehension on purpose: its own frame on Python 3.11 (progress._caller_code)
 FAKE_S2_SOURCE = '''
 calls = []
+plan_calls = []
 FAIL_K = None
 KMEANS_REPEAT = 1
+FACETS_PER_SET = None      # the facet-count cap: K_max_effective = min(k_max, m // FACETS_PER_SET)
+DIAGNOSE = False           # the selected K sits at that cap: watson fits K_max_effective + 1
+
+
+def joint_set_k_plan(cfg, m):
+    plan_calls.append(m)
+    jc = cfg.joint_sets
+    fixed = jc.k_max if jc.k_mode == "fixed" else None
+    k_eff = jc.k_max if FACETS_PER_SET is None else min(jc.k_max, m // FACETS_PER_SET)
+    return {"fixed_k": fixed, "K_max_effective": k_eff,
+            "ks": [fixed] if fixed is not None else list(range(1, k_eff + 1))}
+
+
+PLAN_RULE = joint_set_k_plan   # what the selector calls (a test may hide the public name)
 
 
 def summary(text):
@@ -1916,10 +1931,14 @@ def bootstrap(A):
 
 
 def select_joint_sets(axes, areas, centroids, facet_ids, cfg):
+    plan = PLAN_RULE(cfg, len(axes))
     out = []
-    for K in range(1, cfg.joint_sets.k_max + 1):
+    for K in plan["ks"]:
         out.append(fit_k(axes, "weighted", K, "p", 7, 2, "km", None, "why"))
         out.append(fit_k(axes, "unweighted", K, "p", 7, 2, "km", None, "why"))
+    if DIAGNOSE and plan["fixed_k"] is None:
+        out.append(fit_k(axes, "weighted", plan["K_max_effective"] + 1, "p", 7, 2, "km", None, "diagnostic"))
+        summary("watson diagnostic recorded")
     out.append(bootstrap(axes))
     return out
 
@@ -1981,7 +2000,8 @@ def test_the_k_counter_prints_one_start_and_one_end_line_per_k() -> None:
     def k_lines(method, minutes):
         lines = []
         for K, m in zip((1, 2, 3), minutes):
-            lines.append("[lithocloud] {0}: fitting K={1} (search up to K=3)".format(method, K))
+            lines.append("[lithocloud] {0}: fitting K={1} (search up to K=3 at most; may stop earlier)"
+                         .format(method, K))
             lines.append("[lithocloud] {0}: K={1} done in {2} min — larger K take longer".format(method, K, m))
         return lines
 
@@ -2000,9 +2020,9 @@ def test_an_extra_call_for_a_finished_k_prints_nothing_more() -> None:
     counter, said = counted(module)
     module.select_spherical_kmeans("table", fake_cfg(k_max=2))
     counter.restore()
-    assert said == ["[lithocloud] spherical_kmeans: fitting K=1 (search up to K=2)",
+    assert said == ["[lithocloud] spherical_kmeans: fitting K=1 (search up to K=2 at most; may stop earlier)",
                     "[lithocloud] spherical_kmeans: K=1 done in 0.5 min — larger K take longer",
-                    "[lithocloud] spherical_kmeans: fitting K=2 (search up to K=2)",
+                    "[lithocloud] spherical_kmeans: fitting K=2 (search up to K=2 at most; may stop earlier)",
                     "[lithocloud] spherical_kmeans: K=2 done in 0.5 min — larger K take longer"]
     assert len(module.calls) == 4
 
@@ -2029,21 +2049,23 @@ def test_the_k_counter_lets_a_fit_exception_through_unchanged() -> None:
     with pytest.raises(module.FitError, match="no converged start at K=2") as raised:
         module.select_joint_sets("A", None, None, None, fake_cfg())
     assert raised.traceback[-1].name == "fit_k"                # raised by the original, not re-raised
-    assert said == ["[lithocloud] watson: fitting K=1 (search up to K=3)",
+    assert said == ["[lithocloud] watson: fitting K=1 (search up to K=3 at most; may stop earlier)",
                     "[lithocloud] watson: K=1 done in 1.0 min — larger K take longer",
-                    "[lithocloud] watson: fitting K=2 (search up to K=3)"]   # no "done" for the failed K
+                    "[lithocloud] watson: fitting K=2 (search up to K=3 at most; may stop earlier)"]
+    # no "done" line for the failed K
     module.FAIL_K = None
     del said[:]
     module.select_joint_sets("A", None, None, None, fake_cfg(k_max=1))      # the next call starts clean
-    assert said == ["[lithocloud] watson: fitting K=1 (search up to K=1)",
+    assert said == ["[lithocloud] watson: fitting K=1 (search up to K=1 at most; may stop earlier)",
                     "[lithocloud] watson: K=1 done in 1.0 min — larger K take longer"]
     module.FAIL_K = 2
     del said[:]
     with pytest.raises(module.FitError, match="no K-means fit at K=2"):
-        module.select_spherical_kmeans("table", fake_cfg())                 # one fit per K: the failed
-    assert said == ["[lithocloud] spherical_kmeans: fitting K=1 (search up to K=3)",   # one is not "done"
+        module.select_spherical_kmeans("table", fake_cfg())
+    assert said == ["[lithocloud] spherical_kmeans: fitting K=1 (search up to K=3 at most; may stop earlier)",
                     "[lithocloud] spherical_kmeans: K=1 done in 0.5 min — larger K take longer",
-                    "[lithocloud] spherical_kmeans: fitting K=2 (search up to K=3)"]
+                    "[lithocloud] spherical_kmeans: fitting K=2 (search up to K=3 at most; may stop earlier)"]
+    # one fit per K: the failed one gets no "done" line
     counter.restore()
 
 
@@ -2064,6 +2086,41 @@ def test_a_fixed_k_says_so_instead_of_the_search_range() -> None:
     module.select_spherical_kmeans("table", fake_cfg(k_max=1, k_mode="fixed"))
     counter.restore()
     assert said[0] == "[lithocloud] spherical_kmeans: fitting K=1 (fixed K from the config)"
+
+
+def test_watsons_diagnostic_fit_prints_its_own_pair() -> None:
+    module = fake_s2()
+    module.FACETS_PER_SET, module.DIAGNOSE = 4, True       # 12 facets: the search stops at K=3 of 5
+    counter, said = counted(module)
+    module.summary = said.append                           # the selector's own line after the diagnostic
+    module.select_joint_sets("A" * 12, None, None, None, fake_cfg(k_max=5))
+    counter.restore()
+    search = "(search up to K=5 at most; may stop earlier)"
+    assert said == ["[lithocloud] watson: fitting K=1 " + search,
+                    "[lithocloud] watson: K=1 done in 1.0 min — larger K take longer",
+                    "[lithocloud] watson: fitting K=2 " + search,
+                    "[lithocloud] watson: K=2 done in 1.0 min — larger K take longer",
+                    "[lithocloud] watson: fitting K=3 " + search,
+                    "[lithocloud] watson: K=3 done in 1.0 min — larger K take longer",
+                    "[lithocloud] watson: diagnostic K=4 (never adopted)",      # one fit: 30 s
+                    "[lithocloud] watson: diagnostic K=4 done in 0.5 min",      # right after that fit,
+                    "watson diagnostic recorded"]                               # not at the selector's end
+    assert module.plan_calls == [12, 12]                   # the wrapper's reading, then the selector's own
+
+
+def test_a_k_beyond_the_cap_is_a_diagnostic_only_in_an_auto_search() -> None:
+    module = fake_s2()
+    module.FACETS_PER_SET, module.DIAGNOSE = 4, True
+    counter, said = counted(module)
+    module.select_joint_sets("A" * 12, None, None, None, fake_cfg(k_max=5, k_mode="fixed"))
+    assert said == ["[lithocloud] watson: fitting K=5 (fixed K from the config)",   # 5 > the cap of 3
+                    "[lithocloud] watson: K=5 done in 1.0 min — larger K take longer"]
+    del said[:]
+    del module.joint_set_k_plan              # the rule is not where the wrapper reads it:
+    module.select_joint_sets("A" * 12, None, None, None, fake_cfg(k_max=5))   # K=4 prints as any K
+    counter.restore()
+    assert said[-2:] == ["[lithocloud] watson: fitting K=4 (search up to K=5 at most; may stop earlier)",
+                         "[lithocloud] watson: K=4 done in 0.5 min — larger K take longer"]
 
 
 @pytest.mark.parametrize(("missing", "method"), [
@@ -2379,8 +2436,8 @@ def test_progress_lines_leave_every_03_facets_file_byte_identical(tmp_path: Path
 
     assert "[lithocloud]" not in console["off"]
     for method in ("watson", "spherical_kmeans", "gmm"):
-        starts = re.findall(r"\[lithocloud\] {0}: fitting K=(\d+) \(search up to K=8\)\n".format(method),
-                            console["on"])
+        starts = re.findall(r"\[lithocloud\] {0}: fitting K=(\d+) \(search up to K=8 at most; may stop "
+                            r"earlier\)\n".format(method), console["on"])
         ends = re.findall(r"\[lithocloud\] {0}: K=(\d+) done in \d+\.\d min — larger K take longer\n"
                           .format(method), console["on"])
         assert starts == ends and starts[:2] == ["1", "2"], method

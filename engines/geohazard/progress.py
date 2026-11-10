@@ -42,11 +42,21 @@ K counter
     and unweighted, watson and gmm); the end line follows the K's last fit (or,
     if the pipeline's count changed, the next K's start or the selector's end):
 
-        [lithocloud] watson: fitting K=3 (search up to K=10)
+        [lithocloud] watson: fitting K=3 (search up to K=10 at most; may stop earlier)
         [lithocloud] watson: K=3 done in 0.4 min — larger K take longer
 
-    Under joint_sets.k_mode 'fixed' the start line ends "(fixed K from the
-    config)". A function missing from s2_facets prints, once per method,
+    k_max is the config's joint_sets.k_max; the search itself may end sooner
+    (the facet-count cap, K_max_effective). Under joint_sets.k_mode 'fixed' the
+    start line ends "(fixed K from the config)". Watson's diagnostic fit at
+    K_max_effective + 1 (fitted when the facet-count cap binds on the selected
+    K; recorded, never adopted) prints its own pair instead - the cap is read
+    from the pure s2_facets.joint_set_k_plan(cfg, len(axes)) when the selector
+    starts:
+
+        [lithocloud] watson: diagnostic K=7 (never adopted)
+        [lithocloud] watson: diagnostic K=7 done in 0.3 min
+
+    A function missing from s2_facets prints, once per method,
         [lithocloud] K counter unavailable for <method> (pipeline changed); the run is unaffected
 
 Stdlib only; adapter.py loads this file by path.
@@ -80,6 +90,12 @@ K_COUNTER_TARGETS = {
 }
 
 UNAVAILABLE = PREFIX + " K counter unavailable for {0} (pipeline changed); the run is unaffected"
+
+#: Watson's diagnostic fit at K_max_effective + 1 (select_joint_sets, only when
+#: the facet-count cap binds on the selected K): the cap comes from the pure
+#: s2_facets.joint_set_k_plan(cfg, len(axes)) - the selector's own K rule
+DIAGNOSTIC_METHOD = "watson"
+DIAGNOSTIC_PLAN = "joint_set_k_plan"
 
 #: frames a call can sit in inside its function on Python 3.11 (comprehensions
 #: have their own frame until 3.12): the caller is the function around them
@@ -338,16 +354,32 @@ class KCounter:
 
     def _reset(self, method: str) -> None:
         """No K open; `done_K` is the K whose "done" line was printed last."""
-        self._state[method].update(K=None, t0=None, t_end=None, calls=0, done_K=None)
+        self._state[method].update(K=None, t0=None, t_end=None, calls=0, done_K=None, diagnostic=False)
 
     def _enter(self, method: str, args, kwargs) -> None:
         state = self._state[method]
         self._reset(method)
-        state.update(k_max=None, fixed=False)
+        state.update(k_max=None, fixed=False, k_eff=None)
         cfg = kwargs["cfg"] if "cfg" in kwargs else args[-1]
         jc = cfg.joint_sets
         state["fixed"] = getattr(jc, "k_mode", None) == "fixed"
         state["k_max"] = int(jc.k_max)
+        if method == DIAGNOSTIC_METHOD:
+            state["k_eff"] = self._search_cap(args, kwargs, cfg)
+
+    def _search_cap(self, args, kwargs, cfg) -> "int | None":
+        """K_max_effective of an auto search, by the selector's own rule
+        (joint_set_k_plan(cfg, len(axes)), pure); None under a fixed K or when
+        the rule is not there - then a K beyond the search prints as any K."""
+        try:
+            plan_of = getattr(self.module, DIAGNOSTIC_PLAN, None)
+            if not callable(plan_of):
+                return None
+            axes = kwargs["axes"] if "axes" in kwargs else args[0]
+            plan = plan_of(cfg, len(axes))
+            return None if plan["fixed_k"] is not None else int(plan["K_max_effective"])
+        except Exception:
+            return None
 
     def _leave(self, method: str, ok: bool) -> None:
         if ok:
@@ -364,12 +396,18 @@ class KCounter:
             return None                       # an extra call for a K already reported done
         if state["K"] != K:
             self._close(method)
-            state.update(K=K, t0=self.clock(), t_end=None, calls=0)
-            if state["fixed"]:
-                scope = "fixed K from the config"
+            k_eff = state.get("k_eff")
+            diagnostic = k_eff is not None and K > k_eff          # Watson's K_max_effective + 1 fit
+            state.update(K=K, t0=self.clock(), t_end=None, calls=0, diagnostic=diagnostic)
+            if diagnostic:
+                self.speak("{0} {1}: diagnostic K={2} (never adopted)".format(PREFIX, method, K))
             else:
-                scope = "search up to K={0}".format("?" if state.get("k_max") is None else state["k_max"])
-            self.speak("{0} {1}: fitting K={2} ({3})".format(PREFIX, method, K, scope))
+                if state.get("fixed"):
+                    scope = "fixed K from the config"
+                else:
+                    scope = "search up to K={0} at most; may stop earlier".format(
+                        "?" if state.get("k_max") is None else state["k_max"])
+                self.speak("{0} {1}: fitting K={2} ({3})".format(PREFIX, method, K, scope))
         return method, name == state["fit"]
 
     def _after(self, method: str, counts: bool, ok: bool) -> None:
@@ -378,7 +416,7 @@ class KCounter:
             state["t_end"] = self.clock()
             if counts and ok:                 # a fit that raised is not a finished fit
                 state["calls"] += 1
-                if state["calls"] >= state["per_k"]:
+                if state["calls"] >= (1 if state["diagnostic"] else state["per_k"]):
                     self._close(method)       # every fit of this K is done: say so now
         except Exception:
             pass
@@ -387,10 +425,14 @@ class KCounter:
         state = self._state[method]
         if state["K"] is not None and state["t_end"] is not None:
             minutes = (state["t_end"] - state["t0"]) / 60.0
-            self.speak("{0} {1}: K={2} done in {3:.1f} min {4} larger K take longer".format(
-                PREFIX, method, state["K"], minutes, DASH))
+            if state["diagnostic"]:
+                self.speak("{0} {1}: diagnostic K={2} done in {3:.1f} min".format(
+                    PREFIX, method, state["K"], minutes))
+            else:
+                self.speak("{0} {1}: K={2} done in {3:.1f} min {4} larger K take longer".format(
+                    PREFIX, method, state["K"], minutes, DASH))
             state["done_K"] = state["K"]
-        state.update(K=None, t0=None, t_end=None, calls=0)
+        state.update(K=None, t0=None, t_end=None, calls=0, diagnostic=False)
 
 
 # --------------------------------------------------------------------------- #
