@@ -92,6 +92,44 @@ def test_the_run_manifest_records_the_job(
     assert (job.run_dir / "params.json").is_file()
 
 
+@pytest.mark.parametrize("modified", [False, True])
+def test_a_preset_is_recorded_in_params_manifest_and_folder_name(
+    qtbot, tmp_path: Path, demo_engine, demo_defaults, modified: bool
+) -> None:
+    """Amendment A4: the request's preset reaches the engine's params.json, the
+    run manifest (both values of the flag) and the folder name; the form values
+    themselves stay as sent."""
+    runner = JobRunner(tmp_path)
+    runner.submit(
+        make_request(demo_engine, demo_defaults, preset="quick", preset_modified=modified)
+    )
+    ((job, code, ok),) = wait_finished(qtbot, runner)
+
+    assert ok and code == 0
+    assert job.run_dir.name.endswith("_demo_run_quick")
+    params = json.loads((job.run_dir / "params.json").read_text(encoding="utf-8"))
+    assert params["preset"] == "quick" and params["steps"] == 2
+    manifest = json.loads((job.run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["preset"] == "quick"
+    assert manifest["preset_modified"] is modified
+    assert "preset" not in manifest["params"]
+    assert is_done(job.run_dir)                       # the demo engine ignored the extra key
+
+
+def test_a_request_without_a_preset_records_none_of_it(
+    qtbot, tmp_path: Path, demo_engine, demo_defaults
+) -> None:
+    runner = JobRunner(tmp_path)
+    runner.submit(make_request(demo_engine, demo_defaults))
+    ((job, _code, _ok),) = wait_finished(qtbot, runner)
+
+    assert job.run_dir.name.endswith("_demo_run")
+    params = json.loads((job.run_dir / "params.json").read_text(encoding="utf-8"))
+    assert "preset" not in params
+    manifest = json.loads((job.run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert "preset" not in manifest and "preset_modified" not in manifest
+
+
 def test_progress_lines_reach_the_log(
     qtbot, tmp_path: Path, demo_engine, demo_defaults
 ) -> None:

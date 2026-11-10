@@ -23,6 +23,11 @@ One job at a time (16 GB RAM); further requests queue. Every run:
    CANCELLED, not FAILED, the file is echoed to the log, and - as for every
    non-zero exit - nothing registers and no ``_DONE.json`` is written. The
    file is ignored after a zero exit.
+9. Presets (amendment A4, 2026-11-09): when the request carries a preset
+   name, ``params.json`` gains ``"preset": "<name>"`` (adapters ignore unknown
+   keys), ``manifest.json`` gains ``preset`` and ``preset_modified``, and the
+   run folder name ends in ``_<preset>``. An action without presets gets none
+   of it.
 
 A crashing engine can never crash the shell: every failure path ends in a
 recorded run folder without ``_DONE.json`` and an error line in the log.
@@ -92,6 +97,10 @@ class JobRequest:
     #: input key -> Artifact | ExternalFile, or a list of either for a
     #: ``multiple`` input (the two may be mixed).
     inputs: dict[str, Any] = field(default_factory=dict)
+    #: amendment A4: the preset the form was set from (None for an action
+    #: without presets) and whether a field was edited after applying it.
+    preset: str | None = None
+    preset_modified: bool = False
 
     def input_ids(self) -> dict[str, Any]:
         """Input ids per key, as recorded in the run manifest.
@@ -310,12 +319,15 @@ class JobRunner(QObject):
     def _prepare(self, request: JobRequest) -> Job:
         engine, action = request.engine, request.action
 
-        run_dir = create_run_dir(self.workspace, engine.id, action.id)
+        run_dir = create_run_dir(self.workspace, engine.id, action.id, preset=request.preset)
 
         params_file: Path | None = None
         if action.params:
             params_file = run_dir / PARAMS_NAME
-            atomic_write_json(params_file, request.params)
+            payload = dict(request.params)
+            if request.preset is not None:
+                payload["preset"] = request.preset       # A4: for the adapter's record
+            atomic_write_json(params_file, payload)
 
         argv = render_argv(
             engine,
@@ -339,6 +351,10 @@ class JobRunner(QObject):
             params_file=params_file,
             inputs=request.input_paths(),
         )
+        extra: dict[str, Any] = {"argv": argv, "interactive": action.interactive}
+        if request.preset is not None:
+            extra["preset"] = request.preset
+            extra["preset_modified"] = bool(request.preset_modified)
         write_run_manifest(
             run_dir,
             engine=engine.id,
@@ -348,7 +364,7 @@ class JobRunner(QObject):
             inputs=request.input_ids(),
             command=display,
             cwd=cwd,
-            extra={"argv": argv, "interactive": action.interactive},
+            extra=extra,
         )
         return Job(request, run_dir, argv, cwd)
 

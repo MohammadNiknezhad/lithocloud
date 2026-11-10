@@ -51,6 +51,29 @@ def test_run_dir_names_sort_chronologically() -> None:
     assert early < late
 
 
+def test_run_dir_name_with_a_preset() -> None:
+    """Amendment A4: '_<preset>' after the action, before any collision suffix."""
+    assert run_dir_name("geohazard", "run", WHEN, preset="audited") == (
+        "2026-08-26_1432_geohazard_run_audited"
+    )
+    assert run_dir_name("geohazard", "run", WHEN, preset="audited", suffix=2) == (
+        "2026-08-26_1432_geohazard_run_audited_2"
+    )
+    assert run_dir_name("geohazard", "run", WHEN, preset=None) == "2026-08-26_1432_geohazard_run"
+    assert run_dir_name("geohazard", "run", WHEN, preset="") == "2026-08-26_1432_geohazard_run"
+    assert run_dir_name("e", "a", WHEN, preset="odd name!") == "2026-08-26_1432_e_a_odd-name"
+
+
+def test_create_run_dir_with_a_preset(tmp_path: Path) -> None:
+    first = create_run_dir(tmp_path, "geohazard", "run", when=WHEN, preset="audited")
+    second = create_run_dir(tmp_path, "geohazard", "run", when=WHEN, preset="audited")
+    plain = create_run_dir(tmp_path, "geohazard", "run", when=WHEN)
+    assert first.name == "2026-08-26_1432_geohazard_run_audited"
+    assert second.name == "2026-08-26_1432_geohazard_run_audited_2"
+    assert plain.name == "2026-08-26_1432_geohazard_run"           # no preset: nothing added
+    assert first.is_dir() and second.is_dir() and plain.is_dir()
+
+
 # --------------------------------------------------------------------------- #
 # Creating the folder
 # --------------------------------------------------------------------------- #

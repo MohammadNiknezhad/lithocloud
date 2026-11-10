@@ -5,6 +5,8 @@ This generalises the convention geohazard-pipeline and ricp already use
 
 * one folder per engine run, **never** overwritten - a name that is already
   taken gets a ``_2``, ``_3``, ... suffix;
+* an action run under a preset (amendment A4, 2026-11-09) adds ``_<preset>``
+  before that suffix: ``..._geohazard_run_audited``;
 * ``manifest.json`` records engine id and version, action, params, input
   artifact ids, timestamps and the exit code;
 * ``_DONE.json`` is written **only** when the run succeeded, so a folder
@@ -60,15 +62,24 @@ class RunError(RuntimeError):
 
 
 def run_dir_name(
-    engine: str, action: str, when: _dt.datetime | None = None, *, suffix: int = 1
+    engine: str,
+    action: str,
+    when: _dt.datetime | None = None,
+    *,
+    suffix: int = 1,
+    preset: str | None = None,
 ) -> str:
     """Build the folder name ``2026-08-26_1432_ricp_register``.
 
-    *when* defaults to now, in local time. *suffix* > 1 appends ``_<suffix>``,
-    which is how collisions inside the same minute are resolved.
+    *when* defaults to now, in local time. *preset* (amendment A4) appends
+    ``_<preset>``: ``2026-11-09_1432_geohazard_run_audited``. *suffix* > 1
+    appends ``_<suffix>`` last, which is how collisions inside the same minute
+    are resolved.
     """
     stamp = (when or _dt.datetime.now()).strftime(_STAMP_FMT)
     name = "{0}_{1}_{2}".format(stamp, safe_token(engine), safe_token(action))
+    if preset:
+        name = "{0}_{1}".format(name, safe_token(preset))
     if suffix > 1:
         name = "{0}_{1}".format(name, suffix)
     return name
@@ -81,11 +92,13 @@ def create_run_dir(
     *,
     when: _dt.datetime | None = None,
     max_attempts: int = 999,
+    preset: str | None = None,
 ) -> Path:
     """Create and return a fresh run folder. Never returns an existing folder.
 
     The folder is created with ``os.mkdir``, which fails if the name is taken,
-    so two studios writing into the same workspace cannot collide.
+    so two studios writing into the same workspace cannot collide. *preset*
+    is passed through to :func:`run_dir_name`.
     """
     runs_root = Path(workspace) / RUNS_DIRNAME
     try:
@@ -95,7 +108,7 @@ def create_run_dir(
 
     when = when or _dt.datetime.now()
     for suffix in range(1, max_attempts + 1):
-        candidate = runs_root / run_dir_name(engine, action, when, suffix=suffix)
+        candidate = runs_root / run_dir_name(engine, action, when, suffix=suffix, preset=preset)
         try:
             candidate.mkdir()
         except FileExistsError:
