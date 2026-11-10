@@ -32,7 +32,10 @@ from lithocloud.core import (
     Engine,
     IOSpec,
     ParamsError,
+    PresetSpec,
+    PresetsError,
     load_params,
+    load_presets,
 )
 
 from .engine_cards import ENGINE_ROLE, ICON_PATH_ROLE, configure_card_view
@@ -378,6 +381,13 @@ class EnginePanel(QWidget):
         self._pickers: dict[str, _InputPicker] = {}
         #: last folder a file dialog was used in; seeded by the main window
         self._last_browse_dir: Path | None = None
+        #: the preset row (amendment A4) - only for an action that declares presets
+        self._presets: PresetSpec | None = None
+        self._presets_broken = False
+        self._preset_combo: QComboBox | None = None
+        self._preset_status: QLabel | None = None
+        self._preset_warning: QLabel | None = None
+        self._preset_modified = False
 
         self._engine_list = QListWidget(self)
         configure_card_view(self._engine_list)  # A3: rounded cards, same widget
@@ -517,6 +527,11 @@ class EnginePanel(QWidget):
         self._form = None
         self._pickers = {}
         self._status.setText("")
+        # the preset row is rebuilt with the detail: switching action resets it
+        self._presets = None
+        self._presets_broken = False
+        self._preset_combo = self._preset_status = self._preset_warning = None
+        self._preset_modified = False
 
         action = self.current_action()
         engine = self.current_engine()
@@ -565,8 +580,13 @@ class EnginePanel(QWidget):
                     self._detail_host,
                     state_key="{0}/{1}".format(engine.id, action.id),
                 )
+                if action.presets:
+                    self._add_preset_row(engine, action, spec)   # above the form (A4)
                 self._detail_layout.addWidget(QLabel("Parameters", self._detail_host))
                 self._detail_layout.addWidget(self._form)
+                self._form.value_edited.connect(self._on_form_edited)
+                if self._presets is not None:
+                    self._apply_preset(self._presets.default)   # the default, on load
 
         self._detail_layout.addStretch(1)
         self._refresh_run_enabled()
@@ -576,7 +596,94 @@ class EnginePanel(QWidget):
         ready = action is not None
         if action is not None and action.params and self._form is None:
             ready = False  # broken params file - refuse to run blind
+        if action is not None and action.presets and self._presets is None:
+            ready = False  # broken presets file - same rule
         self._run_button.setEnabled(bool(ready))
+
+    # -- presets (amendment A4, 2026-11-09) ----------------------------------- #
+
+    def _add_preset_row(self, engine: Engine, action: Action, spec) -> None:
+        """The 'Preset' row above the form: a combo of the presets' labels, the
+        status text to its right, and the chosen preset's warning as an amber
+        line under the row (hidden when the preset has none)."""
+        try:
+            presets = load_presets(
+                engine.presets_path(action), spec, engine=engine.id, action=action.id
+            )
+        except PresetsError as exc:
+            warn = QLabel("Broken presets file:\n{0}".format(exc), self._detail_host)
+            warn.setWordWrap(True)
+            self._detail_layout.addWidget(warn)
+            self._presets_broken = True
+            return
+        self._presets = presets
+
+        host = QWidget(self._detail_host)
+        column = QVBoxLayout(host)
+        column.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Preset", host))
+        combo = QComboBox(host)
+        for preset in presets:
+            combo.addItem(preset.label, userData=preset.name)
+            combo.setItemData(combo.count() - 1, preset.name, Qt.ItemDataRole.ToolTipRole)
+        combo.setCurrentIndex(presets.names.index(presets.default))
+        row.addWidget(combo, stretch=1)
+        status = QLabel("", host)
+        status.setObjectName("presetStatus")
+        row.addWidget(status)
+        column.addLayout(row)
+        warning = QLabel("", host)
+        warning.setObjectName("presetWarning")
+        warning.setWordWrap(True)
+        warning.setStyleSheet("color: #9a6700;")   # amber: a caution, not an error
+        warning.setVisible(False)
+        column.addWidget(warning)
+        self._detail_layout.addWidget(host)
+
+        self._preset_combo, self._preset_status, self._preset_warning = combo, status, warning
+        # 'activated' fires on every pick by the operator, the current entry
+        # included - choosing a preset again re-applies it and clears "(modified)"
+        combo.activated.connect(self._on_preset_chosen)
+
+    def choose_preset(self, name: str) -> None:
+        """Select and apply a preset by name - what a pick in the combo does."""
+        if self._presets is None or self._preset_combo is None:
+            raise ValueError("the current action has no presets")
+        self._preset_combo.setCurrentIndex(self._presets.names.index(name))
+        self._apply_preset(name)
+
+    def _apply_preset(self, name: str) -> None:
+        """Set the form from a preset: its values through set_values (hidden
+        fields keep what they are given, every other field returns to the
+        params default), the virtual 'preset' field, the status and warning."""
+        assert self._form is not None and self._presets is not None
+        preset = self._presets.get(name)
+        self._form.set_preset_name(name)
+        self._form.set_values(dict(preset.values))
+        self._preset_modified = False
+        self._preset_status.setText(name)
+        self._preset_warning.setText(preset.warning)
+        self._preset_warning.setVisible(bool(preset.warning))
+
+    def _on_preset_chosen(self, index: int) -> None:
+        if self._preset_combo is None or index < 0:
+            return
+        self._apply_preset(str(self._preset_combo.itemData(index)))
+
+    def _on_form_edited(self, _key: str) -> None:
+        """Any field edited by the operator after a preset was applied."""
+        if self._presets is None or self._preset_modified or self._preset_combo is None:
+            return
+        self._preset_modified = True
+        self._preset_status.setText("{0} (modified)".format(self._preset_combo.currentData()))
+
+    def current_preset(self) -> "tuple[str, bool] | None":
+        """``(name, modified)`` of the preset row; ``None`` when the action has
+        no presets (or its presets file is broken)."""
+        if self._presets is None or self._preset_combo is None:
+            return None
+        return str(self._preset_combo.currentData()), self._preset_modified
 
     def _on_run(self) -> None:
         engine, action = self.current_engine(), self.current_action()
@@ -615,6 +722,14 @@ class EnginePanel(QWidget):
             if picker.value() not in (None, [])
         }
         self._status.setText("Note: " + "; ".join(notes) if notes else "")
+        preset = self.current_preset()
         self.run_requested.emit(
-            JobRequest(engine=engine, action=action, params=params, inputs=inputs)
+            JobRequest(
+                engine=engine,
+                action=action,
+                params=params,
+                inputs=inputs,
+                preset=preset[0] if preset else None,
+                preset_modified=preset[1] if preset else False,
+            )
         )

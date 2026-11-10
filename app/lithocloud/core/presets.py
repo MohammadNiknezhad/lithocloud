@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Union
 
 from ._util import read_json
-from .params import ParamSpec, ParamsError
+from .params import PRESET_FIELD_KEY, ParamSpec, ParamsError
 
 __all__ = [
     "PRESETS_SCHEMA_VERSION",
@@ -63,9 +63,9 @@ __all__ = [
 ]
 
 PRESETS_SCHEMA_VERSION = 1
-#: The virtual field through which ``visible_when`` sees the current preset's
-#: name; reserved - a params file of an action with presets may not use it.
-PRESET_FIELD_KEY = "preset"
+#: PRESET_FIELD_KEY ("preset"), the virtual field through which visible_when
+#: sees the current preset's name, lives in core.params and is re-exported
+#: here; a params file of an action with presets may not declare it.
 #: A preset name ends up in folder names and manifests: keep it plain. Anchored
 #: with \A..\Z (a '$' would let one trailing newline through) and applied with
 #: fullmatch.

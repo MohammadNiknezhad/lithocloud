@@ -36,7 +36,9 @@ from ._util import atomic_write_json, read_json
 __all__ = [
     "FIELD_TYPES",
     "PARAMS_SCHEMA_VERSION",
+    "PRESET_FIELD_KEY",
     "SUPPORTED_PARAMS_VERSIONS",
+    "VIRTUAL_FIELDS",
     "ParamField",
     "ParamSpec",
     "ParamsError",
@@ -77,6 +79,17 @@ FIELD_TYPES: tuple[str, ...] = (
 )
 
 _NUMERIC = ("float", "int")
+
+#: Amendment A4 (2026-11-09): the current preset's NAME is a *virtual* field -
+#: no widget, never part of values() - that ``visible_when`` may name as its
+#: controller: ``{"visible_when": {"field": "preset", "in": ["legacy_aug2026"]}}``.
+#: The shell supplies it when it evaluates visibility (``None`` for an action
+#: without presets, so such rows stay hidden there). A params file of an action
+#: WITH presets may not declare a real field by that name (``core.presets``
+#: refuses it); a file that does declare one keeps the old meaning - a real
+#: controller.
+PRESET_FIELD_KEY = "preset"
+VIRTUAL_FIELDS: tuple[str, ...] = (PRESET_FIELD_KEY,)
 
 PathLike = Union[str, Path]
 
@@ -507,12 +520,28 @@ class ParamSpec:
         members = self.fields_in(group)
         return bool(members) and members[0].collapsed
 
+    def is_virtual(self, name: str) -> bool:
+        """Whether *name* is a virtual controller for this file: one of
+        :data:`VIRTUAL_FIELDS` that the file does not declare as a real field."""
+        return name in VIRTUAL_FIELDS and name not in self
+
+    @property
+    def uses_preset(self) -> bool:
+        """Whether some row's visibility depends on the virtual ``preset`` field."""
+        return self.is_virtual(PRESET_FIELD_KEY) and any(
+            f.visible_when is not None and f.visible_when.field == PRESET_FIELD_KEY
+            for f in self.fields
+        )
+
     def controllers(self) -> tuple[str, ...]:
-        """Keys that some other field's visibility depends on."""
+        """Real fields that some other field's visibility depends on (a virtual
+        controller has no widget and is left out)."""
         out: list[str] = []
         for item in self.fields:
-            if item.visible_when is not None and item.visible_when.field not in out:
-                out.append(item.visible_when.field)
+            rule = item.visible_when
+            if rule is None or rule.field in out or self.is_virtual(rule.field):
+                continue
+            out.append(rule.field)
         return tuple(out)
 
     def is_visible(self, key: str, values: Mapping[str, Any]) -> bool:
@@ -523,11 +552,17 @@ class ParamSpec:
         visible, so nothing depends on a value the user cannot see. A
         controller missing from *values* is judged on its default. Hidden or
         not, the field's value is untouched - hiding is display only.
+
+        The virtual ``preset`` controller (A4) is read from *values* too - the
+        shell puts the current preset's name there, ``None`` when the action
+        has no presets - and counts as always visible itself.
         """
         field = self.field(key)
         rule = field.visible_when
         if rule is None:
             return True
+        if self.is_virtual(rule.field):
+            return values.get(rule.field) in rule.values
         controller = self.field(rule.field)
         current = values.get(rule.field, controller.default)
         return current in rule.values and self.is_visible(rule.field, values)
@@ -662,6 +697,16 @@ def _check_layout_rules(fields: list[ParamField], where: str) -> None:
         if rule.field == f.key:
             raise ParamsError(prefix + " cannot reference the field itself")
         controller = by_key.get(rule.field)
+        if controller is None and rule.field in VIRTUAL_FIELDS:
+            # A4: the virtual 'preset' controller - its values are preset names
+            bad = [v for v in rule.values if not isinstance(v, str) or not v]
+            if bad:
+                raise ParamsError(
+                    prefix + " lists {0}, which a preset name can never equal".format(
+                        ", ".join(repr(v) for v in bad)
+                    )
+                )
+            continue
         if controller is None:
             raise ParamsError(
                 prefix + " names {0!r}, which is not a field in this file".format(rule.field)
@@ -689,6 +734,8 @@ def _check_layout_rules(fields: list[ParamField], where: str) -> None:
         node = f
         while node.visible_when is not None:
             nxt = node.visible_when.field
+            if nxt not in by_key:          # a virtual controller ends the chain
+                break
             if nxt in trail:
                 trail.append(nxt)
                 raise ParamsError(

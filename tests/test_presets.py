@@ -17,6 +17,7 @@ from lithocloud.core import (
     PRESET_FIELD_KEY,
     PRESETS_SCHEMA_VERSION,
     ManifestError,
+    ParamsError,
     ParamSpec,
     PresetsError,
     discover_engines,
@@ -26,6 +27,7 @@ from lithocloud.core import (
     parse_presets,
 )
 from lithocloud.core.manifest import Action
+from lithocloud.core.params import VIRTUAL_FIELDS
 
 from conftest import GOOD_MANIFEST, write_manifest
 
@@ -370,3 +372,76 @@ def test_every_declared_presets_file_in_the_repo_loads_against_its_params() -> N
     if not checked:
         pytest.skip("no engine in this checkout declares presets yet")
     assert ("demo", "run") in checked, checked             # the A4 demo presets were exercised
+
+
+# --------------------------------------------------------------------------- #
+# The virtual 'preset' field: a visible_when controller without a widget
+# --------------------------------------------------------------------------- #
+
+GATED: dict[str, Any] = {
+    "version": 2,
+    "fields": [
+        {"key": "voxel", "label": "Voxel", "type": "float", "default": 0.05},
+        {"key": "legacy_note", "label": "Legacy note", "type": "str", "default": "",
+         "visible_when": {"field": "preset", "in": ["legacy_aug2026"]}},
+    ],
+}
+
+
+def test_visible_when_may_name_the_virtual_preset_field() -> None:
+    spec = ParamSpec.from_dict(GATED)
+    assert VIRTUAL_FIELDS == ("preset",) and PRESET_FIELD_KEY == "preset"
+    assert spec.uses_preset is True
+    assert spec.is_virtual("preset") and not spec.is_virtual("voxel")
+    assert spec.controllers() == ()                              # nothing to wire a signal to
+    assert spec.is_visible("legacy_note", {"preset": "legacy_aug2026"}) is True
+    assert spec.is_visible("legacy_note", {"preset": "audited"}) is False
+    assert spec.is_visible("legacy_note", {"preset": None}) is False
+    assert spec.is_visible("legacy_note", {}) is False           # an action without presets: hidden
+    assert spec.is_visible("voxel", {}) is True
+    assert spec.validate({"voxel": 0.1})["legacy_note"] == ""    # hidden or not, a real value
+    with pytest.raises(ParamsError, match="unknown parameter"):
+        spec.validate({"voxel": 0.1, "preset": "audited"})     # never a value of the form
+
+
+@pytest.mark.parametrize("values", [[1], [""], ["ok", None], [True]])
+def test_virtual_preset_values_must_be_names(values: list) -> None:
+    data = json.loads(json.dumps(GATED))
+    data["fields"][1]["visible_when"]["in"] = values
+    with pytest.raises(ParamsError, match=r"visible_when lists .* which a preset name can never equal"):
+        ParamSpec.from_dict(data)
+
+
+def test_a_real_field_named_preset_still_controls_as_before() -> None:
+    """A params file WITHOUT presets may declare 'preset' itself (unchanged
+    behaviour); a presets file for such an action is then refused."""
+    data = {
+        "version": 2,
+        "fields": [
+            {"key": "preset", "label": "Preset", "type": "choice", "default": "a",
+             "choices": ["a", "b"]},
+            {"key": "x", "label": "X", "type": "int", "default": 1,
+             "visible_when": {"field": "preset", "in": ["b"]}},
+        ],
+    }
+    spec = ParamSpec.from_dict(data)
+    assert spec.uses_preset is False
+    assert spec.controllers() == ("preset",)                     # a real controller, with a widget
+    assert spec.is_visible("x", {"preset": "b"}) and not spec.is_visible("x", {})
+    with pytest.raises(PresetsError, match="reserved"):
+        parse_presets({"schema": 1, "default": "p", "presets": {"p": {"label": "P", "values": {}}}}, spec)
+
+
+def test_a_chain_through_the_virtual_controller_ends_cleanly() -> None:
+    data = {
+        "version": 2,
+        "fields": [
+            {"key": "flag", "label": "F", "type": "bool", "default": False,
+             "visible_when": {"field": "preset", "in": ["x"]}},
+            {"key": "n", "label": "N", "type": "int", "default": 1,
+             "visible_when": {"field": "flag", "in": [True]}},
+        ],
+    }
+    spec = ParamSpec.from_dict(data)                              # no cycle error, no KeyError
+    assert spec.is_visible("n", {"preset": "x", "flag": True})
+    assert not spec.is_visible("n", {"preset": "y", "flag": True})   # transitive: flag itself hidden
