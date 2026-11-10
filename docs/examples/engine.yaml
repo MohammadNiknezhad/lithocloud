@@ -47,6 +47,8 @@ actions:
     # Path to this action's params JSON, relative to the engine folder.
     # Omit the field entirely for an action that takes no parameters.
     params: params_example.json
+    # Optional (amendment A4): named presets of the params above; needs `params`.
+    # presets: presets_<action>.json
 
   # -- several inputs, one of them optional, one multi-valued ---------------
   - id: compare
