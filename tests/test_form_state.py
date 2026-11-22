@@ -317,3 +317,82 @@ def test_a_malformed_entry_has_no_target(entry) -> None:
     assert entry_target(entry) is None
     assert entry_target({"artifact": "a__b"}) == ("artifact", "a__b")
     assert entry_target({"file": r"D:\clouds\x.las"}) == ("file", r"D:\clouds\x.las")
+
+
+# -- review follow-ups (2026-11-21) -------------------------------------------- #
+
+def test_a_slot_recorded_as_null_is_an_empty_slot_not_a_dropped_one() -> None:
+    assert usable_input_entries(None) == ([], 0)
+    assert usable_input_entries([]) == ([], 0)
+
+
+def test_a_path_that_cannot_be_examined_counts_as_gone(tmp_path: Path, monkeypatch) -> None:
+    here = tmp_path / "scan.las"
+    here.write_bytes(b"")
+
+    def denied(self):
+        raise PermissionError(13, "Access is denied", str(self))
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    assert usable_input_entries(file_entry(here)) == ([], 1)          # never raises
+    assert usable_input_entries([artifact_entry("a"), file_entry(here)]) == ([{"artifact": "a"}], 1)
+
+
+def test_two_studios_open_on_one_project_keep_each_others_records(tmp_path: Path) -> None:
+    first = FormStateStore(tmp_path)
+    first.put("geohazard/run", state(preset="audited"))
+    first.put("ricp/align", state(preset="fast"))
+    first.save()
+
+    studio_a, studio_b = FormStateStore(tmp_path), FormStateStore(tmp_path)   # both open now
+    studio_a.put("geohazard/run", state(preset="legacy_aug2026"))             # A: Run pressed
+    studio_a.save()
+    studio_b.put("demo/run", state(preset="quick"))                           # B: another action, later
+    studio_b.save()
+
+    after = FormStateStore(tmp_path)
+    assert after.get("geohazard/run").preset == "legacy_aug2026"      # B's stale copy did not undo A
+    assert after.get("demo/run").preset == "quick"
+    assert after.get("ricp/align").preset == "fast"
+    assert studio_b.get("geohazard/run").preset == "legacy_aug2026"   # and B now sees A's record
+
+    studio_a.forget("ricp/align")
+    studio_a.save()                                                    # a forget is written too,
+    assert FormStateStore(tmp_path).keys() == ("geohazard/run", "demo/run")   # and keeps B's demo/run
+
+
+def test_a_save_writes_only_what_changed_since_the_last_save(tmp_path: Path) -> None:
+    mine = FormStateStore(tmp_path)
+    mine.put("demo/run", state(preset="quick"))
+    mine.save()
+    other = FormStateStore(tmp_path)
+    other.put("demo/run", state(preset="slow_crash"))                 # the other studio changes the same action
+    other.save()
+    mine.put("demo/ask", state(preset=None))                          # this studio saves something else
+    mine.save()
+    assert FormStateStore(tmp_path).get("demo/run").preset == "slow_crash"
+
+
+def test_a_newer_schema_that_appears_after_opening_is_not_overwritten(tmp_path: Path) -> None:
+    store = FormStateStore(tmp_path)
+    store.put("demo/run", state())
+    store.save()
+    path = form_state_path(tmp_path)
+    newer = '{"schema": 2, "actions": {}}'
+    path.write_text(newer, encoding="utf-8")                          # a newer LithoCloud saved meanwhile
+    store.put("demo/run", state(preset="careful"))
+    assert store.save() is None and not store.writable
+    assert path.read_text(encoding="utf-8") == newer
+
+
+def test_a_file_corrupted_after_opening_is_replaced_by_what_the_store_holds(tmp_path: Path) -> None:
+    store = FormStateStore(tmp_path)
+    store.put("demo/run", state())
+    store.put("demo/ask", state(preset=None))
+    store.save()
+    form_state_path(tmp_path).write_text("{half written", encoding="utf-8")
+    store.put("demo/run", state(preset="careful"))
+    store.save()
+    after = FormStateStore(tmp_path)
+    assert after.problem is None
+    assert after.get("demo/run").preset == "careful" and after.get("demo/ask") == state(preset=None)
