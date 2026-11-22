@@ -137,7 +137,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.3.1"                 # G3d: console progress lines (G3b: 1.3.0)
+    assert engine.version == "1.3.2"                 # S1: the reference rule (G3d: 1.3.1, G3b: 1.3.0)
     assert engine.action_ids == ("run", "redo_stage")
     assert all(a.interactive for a in engine.actions)  # prompts need a console
     assert "joint-set review" in engine.description
@@ -1845,6 +1845,18 @@ def test_engine_yaml_states_the_generator_rule() -> None:
     head = (ENGINE_DIR / "engine.yaml").read_text(encoding="utf-8").split("\nid:")[0]
     assert "python engines/geohazard/tools/gen_params.py" in head
     assert "never the three JSON files by hand" in head
+
+
+@pytest.mark.parametrize("action", ["run", "redo_stage"])
+def test_the_reference_help_says_when_it_is_not_required(action: str) -> None:
+    """S1 (2026-11-21, engine rules S2 / S7g): the field's help carries the
+    rule; the label and its 28-character limit are unchanged."""
+    field = spec_for(action).field("reference_xyz")
+    # G3b: no-break spaces keep "(E N Z)" on one line
+    assert field.label.replace(" ", " ") == "Reference point (E N Z)" and len(field.label) <= 28
+    assert ("Not required when you use the cloud's own normals and stop at 04_edges; "
+            "needed for stage 05.") in field.help
+    assert field.help.startswith("Reference E N Z (or dx dy dz). ")   # G3c: the old label first
 
 
 # --------------------------------------------------------------------------- #

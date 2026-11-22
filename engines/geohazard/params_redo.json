@@ -60,7 +60,7 @@
           "direction"
         ]
       },
-      "help": "Reference E N Z (or dx dy dz). Three numbers E N Z (or dx dy dz), separated by spaces or commas. Required unless the cloud has verified normals. [0, 0, 0] is wrong for a UTM cloud."
+      "help": "Reference E N Z (or dx dy dz). Three numbers E N Z (or dx dy dz), separated by spaces or commas. Required unless the cloud has verified normals. Not required when you use the cloud's own normals and stop at 04_edges; needed for stage 05. [0, 0, 0] is wrong for a UTM cloud."
     },
     {
       "key": "facets_use_input_normals",

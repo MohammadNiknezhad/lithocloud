@@ -17,7 +17,7 @@
 # history; artifacts register from the nested stage folders.
 id: geohazard
 name: Geohazard (structure & hazard)
-version: 1.3.1   # G3d (2026-11-10): console progress lines (heartbeat + K counter), results unchanged; G3b: the Audited / Legacy reproduction presets; G3c: short labels, downstream source 'auto'; G2: complete audited form + full registration; pipeline ../geohazard-pipeline at dd806ff
+version: 1.3.2   # S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g) - not required with the cloud's own normals up to 04_edges; G3d (2026-11-10): console progress lines (heartbeat + K counter), results unchanged; G3b: the Audited / Legacy reproduction presets; G3c: short labels, downstream source 'auto'; G2: complete audited form + full registration; pipeline ../geohazard-pipeline at dd806ff
 # presets transcribed from configs/*.json at dd806ff (default_example.json = 'audited',
 # legacy_reproduction.json = 'legacy_aug2026'); presets_run.json serves both actions
 icon: icon.svg   # card icon (A3), relative to this folder

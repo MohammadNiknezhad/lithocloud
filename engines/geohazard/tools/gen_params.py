@@ -79,7 +79,8 @@ FREQUENT = [
       choice_labels=["reference_point", "direction", "Legacy up (reproduction)"]),
     f("reference_xyz", "Reference E N Z (or dx dy dz)", "str", "",
       "Three numbers E N Z (or dx dy dz), separated by spaces or commas. Required unless the cloud has "
-      "verified normals. [0, 0, 0] is wrong for a UTM cloud.",
+      "verified normals. Not required when you use the cloud's own normals and stop at 04_edges; needed "
+      "for stage 05. [0, 0, 0] is wrong for a UTM cloud.",
       visible_when=when("reference_mode", "reference_point", "direction")),
     f("facets_use_input_normals", "Use the cloud's own normals (Nx, Ny, Nz) — signs are verified", "bool",
       False,
