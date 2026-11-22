@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMainWindow, QMessageBox, QSplitter, QWidget
 
-from lithocloud.core import Project, discover_engines, scan_project
+from lithocloud.core import FormStateStore, Project, discover_engines, scan_project
 
 from . import settings
 from .about_dialog import AboutDialog
@@ -65,6 +65,15 @@ class MainWindow(QMainWindow):
         self.runner.job_started.connect(self._on_job_started)
         self.runner.job_finished.connect(self._on_job_finished)
 
+        # amendment A5: the form remembers - one state file inside the
+        # workspace, bound before the engines are shown so the first action
+        # opens as it was left. An unusable file is one log line, never fatal.
+        self.form_state = FormStateStore(project.workspace_path)
+        self.engine_panel.form_state_message.connect(self.job_panel.append_log)
+        if self.form_state.problem:
+            self.job_panel.append_log("form state: {0}".format(self.form_state.problem))
+        self.engine_panel.set_form_state_store(self.form_state)
+
         # initial content
         engines, problems = discover_engines(
             engines_root or REPO_ROOT, include_private=dev
@@ -97,6 +106,12 @@ class MainWindow(QMainWindow):
         artifacts = scan_project(self.project.workspace_path)
         self.tree.set_artifacts(artifacts)
         self.engine_panel.set_artifacts(artifacts)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Closing the window closes the project: save the form on screen so
+        unsaved edits are not lost (amendment A5)."""
+        self.engine_panel.save_form_state()
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------ #
 

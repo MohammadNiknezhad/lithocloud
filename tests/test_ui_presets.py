@@ -1,7 +1,8 @@
 """Presets in the shell (Amendment A4, 2026-11-09): the form's virtual 'preset'
 field and edit signal, and the engine panel's Preset row - default applied on
-load, apply with hidden values kept, the warning line, "(modified)", reset on
-action switch, and what the run request carries.
+load, apply with hidden values kept, the warning line, "(modified)", the row
+across an action switch (remembered since amendment A5, 2026-11-21), and what
+the run request carries.
 
 A synthetic engine in tmp_path keeps these independent of the real _demo
 presets (which have their own tests in test_ui_engine_panel.py).
@@ -214,7 +215,10 @@ def test_an_edit_marks_the_preset_modified_until_it_is_chosen_again(panel: Engin
     assert panel.form.values()["voxel"] == 0.1 and panel.form.values()["iters"] == 5
 
 
-def test_switching_action_resets_the_row(panel: EnginePanel) -> None:
+def test_switching_action_rebuilds_the_row_and_remembers_it(panel: EnginePanel) -> None:
+    """A4: the row belongs to the action - an action without presets has none.
+    A5 (2026-11-21) replaced "switching action resets the row": coming back,
+    the action shows the preset and the values it was left with."""
     panel.form.widget("voxel").setValue(0.3)
     panel.choose_preset("careful")
     panel.form.widget("iters").setValue(1)
@@ -228,10 +232,15 @@ def test_switching_action_resets_the_row(panel: EnginePanel) -> None:
     assert panel.form.values() == panel.form.spec.defaults()      # plain defaults, nothing applied
     assert not shown(panel.form, "note")                          # the gated row stays hidden
 
-    panel._action_combo.setCurrentIndex(0)                        # back: the default, fresh
-    assert panel.current_preset() == ("fast", False)
-    assert panel._preset_status.text() == "fast"
-    assert panel.form.values()["iters"] == 5
+    panel._action_combo.setCurrentIndex(0)                        # back: as it was left (A5)
+    assert panel.current_preset() == ("careful", True)
+    assert panel._preset_status.text() == "careful (modified)"
+    assert panel.form.values()["iters"] == 1
+    assert shown(panel.form, "note")                              # 'careful' shows its gated row again
+
+    panel.reset_form()                                            # 'Reset to preset': the chosen preset, fresh
+    assert panel.current_preset() == ("careful", False)
+    assert panel.form.values()["iters"] == 100
 
 
 def test_the_run_request_carries_the_preset_and_the_modified_flag(panel: EnginePanel) -> None:

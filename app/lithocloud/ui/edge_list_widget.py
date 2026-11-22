@@ -96,6 +96,21 @@ class EdgeListWidget(QWidget):
         self._message.setText("")
         self.changed.emit()
 
+    def entry_state(self) -> dict[str, int]:
+        """The fixed / moving boxes: what is set up but not added yet. Not part
+        of :meth:`value`; the engine panel carries it across a rebuild of the
+        form (amendment A5)."""
+        return {"fixed": self._fixed.value(), "moving": self._moving.value()}
+
+    def set_entry_state(self, state) -> None:
+        """Put back what :meth:`entry_state` returned; anything else is ignored."""
+        if not isinstance(state, dict):
+            return
+        for key, box in (("fixed", self._fixed), ("moving", self._moving)):
+            value = state.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                box.setValue(value)
+
     @property
     def message(self) -> str:
         """The last rejection message ('' when the last Add succeeded)."""

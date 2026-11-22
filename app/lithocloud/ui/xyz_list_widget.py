@@ -153,6 +153,27 @@ class XyzListWidget(QWidget):
         self._message.setText("")
         self.changed.emit()
 
+    def entry_state(self) -> dict[str, Any]:
+        """What is typed but not added yet: the X / Y / Z boxes and the index
+        box. Not part of :meth:`value`; the engine panel carries it across a
+        rebuild of the form (amendment A5), so a run that ends while a row is
+        being typed does not wipe it or send the index box back to 0."""
+        state: dict[str, Any] = {"x": self._x.text(), "y": self._y.text(), "z": self._z.text()}
+        if self._index is not None:
+            state["index"] = self._index.value()
+        return state
+
+    def set_entry_state(self, state: Any) -> None:
+        """Put back what :meth:`entry_state` returned; anything else is ignored."""
+        if not isinstance(state, dict):
+            return
+        for key, edit in (("x", self._x), ("y", self._y), ("z", self._z)):
+            if isinstance(state.get(key), str):
+                edit.setText(state[key])
+        index = state.get("index")
+        if self._index is not None and isinstance(index, int) and not isinstance(index, bool):
+            self._index.setValue(index)
+
     @property
     def message(self) -> str:
         """The last rejection message ('' when the last Add succeeded)."""

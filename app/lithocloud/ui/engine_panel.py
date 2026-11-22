@@ -2,6 +2,14 @@
 
 Everything here is generated from manifests and params files - engine screens
 are never hand-written (architecture section 5).
+
+The form remembers (amendment A5, 2026-11-21; architecture section 18): a
+rebuild of the action on screen - a finished run, an artifact refresh - shows
+exactly what was there, and each action's last state is kept per project in
+``<workspace>/.lithocloud/form_state.json`` (``core.form_state``), saved when
+Run is pressed, when the action is left and when the project closes. Nothing
+re-applies the default preset or the params defaults unless the operator asks
+('Reset to preset' / 'Reset form', or a pick in the Preset combo).
 """
 
 from __future__ import annotations
@@ -28,14 +36,24 @@ from PySide6.QtWidgets import (
 
 from lithocloud.core import (
     Action,
+    ActionState,
     Artifact,
     Engine,
+    FormStateError,
+    FormStateStore,
     IOSpec,
     ParamsError,
     PresetSpec,
     PresetsError,
+    action_key,
+    artifact_entry,
+    entry_target,
+    file_entry,
     load_params,
     load_presets,
+    restore_preset,
+    restore_values,
+    usable_input_entries,
 )
 
 from .engine_cards import ENGINE_ROLE, ICON_PATH_ROLE, configure_card_view
@@ -262,7 +280,7 @@ class _InputPicker(QWidget):
         self._list.setCurrentRow(row)
         self._move(delta)
 
-    def _add_external(self, external: ExternalFile) -> None:
+    def _add_external(self, external: ExternalFile, *, select: bool = True) -> None:
         label = self._file_label(external)
         if self._list is not None:
             self._add_row(external)  # appended as the next numbered row
@@ -271,7 +289,77 @@ class _InputPicker(QWidget):
             self._combo.addItem(label, userData=external)
             index = self._combo.count() - 1
             self._combo.setItemData(index, str(external.path), Qt.ItemDataRole.ToolTipRole)
-            self._combo.setCurrentIndex(index)
+            if select:
+                self._combo.setCurrentIndex(index)
+
+    # -- remembered state (amendment A5) --------------------------------------- #
+
+    def artifact(self, artifact_id: str) -> "Artifact | None":
+        """The compatible artifact with this id in the current project, if any."""
+        for artifact in self._compatible:
+            if artifact.artifact_id == artifact_id:
+                return artifact
+        return None
+
+    def left_empty(self) -> bool:
+        """True for a single slot that offers something but shows no choice:
+        an optional slot at "(none)", or a required slot left without a
+        selection. (A slot with nothing to offer is not 'left' empty.)"""
+        return (
+            self._combo is not None
+            and self._combo.count() > 0
+            and self._combo.currentData() is None
+        )
+
+    def set_state(
+        self, offered: "list[ExternalFile]", value: Any, *, keep_empty: bool = False
+    ) -> None:
+        """Show exactly *value* (programmatic; the panel restores a slot with it).
+
+        *offered* are browsed files to keep in a single slot's combo whether
+        chosen or not. *value* is an Artifact, an ExternalFile, the ORDERED
+        list of either for a ``multiple`` slot, or ``None`` / ``[]`` for
+        nothing chosen.
+
+        With nothing to show - no *value*, or a value that is not on offer -
+        an optional single slot shows "(none)". A required one stays EMPTY
+        when a choice was remembered for it (*keep_empty*, or a value that is
+        not on offer): putting another artifact in its place would launch a
+        run on an input the operator did not choose. Only a slot nothing was
+        ever recorded for takes its first entry, as a fresh picker does.
+        """
+        if self._list is not None:
+            rows = value if isinstance(value, list) else ([] if value is None else [value])
+            self._list.clear()
+            for row in rows:
+                self._add_row(row)
+            return
+
+        assert self._combo is not None
+        chosen = value[0] if isinstance(value, list) and value else value
+        if isinstance(chosen, list):
+            chosen = None
+        have = {str(external.path) for external in self.externals()}
+        wanted = list(offered) + ([chosen] if isinstance(chosen, ExternalFile) else [])
+        for external in wanted:
+            if str(external.path) not in have:
+                self._add_external(external, select=False)
+                have.add(str(external.path))
+        target = _value_id(chosen)
+        for index in range(self._combo.count()):
+            if _value_id(self._combo.itemData(index)) == target:
+                self._combo.setCurrentIndex(index)       # the choice, or "(none)" for no choice
+                return
+        if chosen is None and not keep_empty:
+            if self._combo.count():
+                self._combo.setCurrentIndex(0)           # a fresh required slot: its first entry
+            return
+        # nothing to show for a remembered choice: "(none)" in an optional
+        # slot, no selection at all in a required one
+        none_index = next(
+            (i for i in range(self._combo.count()) if self._combo.itemData(i) is None), -1
+        )
+        self._combo.setCurrentIndex(none_index)
 
     # ------------------------------------------------------------------ #
 
@@ -289,18 +377,6 @@ class _InputPicker(QWidget):
                 if isinstance(data, ExternalFile):
                     out.append(data)
         return out
-
-    def restore(self, externals: list[ExternalFile], current: Any) -> None:
-        """Re-offer previously browsed files after an artifact refresh.
-
-        Without this, finishing a run would silently drop the file the user
-        browsed for the next one. For an ordered multi-input the rows ARE the
-        value, so set_value rebuilds them in the remembered order.
-        """
-        if self._list is None:
-            for external in externals:
-                self._add_external(external)
-        self.set_value(current)
 
     def set_value(self, value: Any) -> None:
         wanted = value if isinstance(value, list) else [value]
@@ -364,6 +440,43 @@ def _value_id(value: Any) -> str | None:
     return None
 
 
+#: a slot the form state has no record of (None is a slot recorded as empty)
+_ABSENT = object()
+
+
+def _exists(external: ExternalFile) -> bool:
+    try:
+        return external.path.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def _refreshed(picker: "_InputPicker", value: Any) -> Any:
+    """*value* (a picker's value before a rebuild) with each artifact replaced
+    by the one of the same id in the refreshed project; an artifact that is no
+    longer there keeps its old object, so an ordered list keeps its rows."""
+    if isinstance(value, list):
+        return [_refreshed(picker, item) for item in value]
+    if isinstance(value, Artifact):
+        return picker.artifact(value.artifact_id) or value
+    return value
+
+
+def _input_entry(value: Any) -> Any:
+    """A picker's value as the form state stores it (``core.form_state``):
+    ``{"artifact": id}`` / ``{"file": path}``, the ordered list of those for a
+    ``multiple`` slot, ``None`` when nothing is chosen."""
+    if isinstance(value, Artifact):
+        return artifact_entry(value.artifact_id)
+    if isinstance(value, ExternalFile):
+        return file_entry(value.path)
+    if isinstance(value, list):
+        entries = [_input_entry(item) for item in value]
+        entries = [entry for entry in entries if entry is not None]
+        return entries or None
+    return None
+
+
 class EnginePanel(QWidget):
     """Engine list, action picker, generated form, input pickers, Run button."""
 
@@ -373,12 +486,41 @@ class EnginePanel(QWidget):
     #: window can remember it per project (amendment A1).
     browsed_dir_changed = Signal(object)  # Path
 
+    #: a line for the log: the form state could not be saved (amendment A5)
+    form_state_message = Signal(str)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._engines: list[Engine] = []
         self._artifacts: list[Artifact] = []
         self._form: ParamForm | None = None
         self._pickers: dict[str, _InputPicker] = {}
+        # -- the form remembers (amendment A5) --------------------------------
+        #: where each action's last state is kept; memory only until the main
+        #: window binds the project's store (set_form_state_store)
+        self._store: FormStateStore = FormStateStore(None)
+        #: "<engine>/<action>" and the Action of the detail on screen
+        self._shown_key: str | None = None
+        self._shown_action: Action | None = None
+        #: slot key -> the stored entry of a slot whose artifact is not in the
+        #: project (yet): kept until the operator changes that slot
+        self._pending_inputs: dict[str, Any] = {}
+        #: slot keys recorded as empty (or whose remembered file is gone): they
+        #: stay empty - no other entry takes their place - until the operator
+        #: changes the slot. Kept here because a combo with nothing to offer
+        #: yet cannot show that it was left empty.
+        self._empty_slots: set[str] = set()
+        #: action key -> slot key -> the browsed files its combo offered, chosen
+        #: or not. This session only: the file records what was chosen.
+        self._offered: dict[str, dict[str, list[ExternalFile]]] = {}
+        #: action key -> what was typed but not added in its list fields (the
+        #: X / Y / Z and index boxes). This session only.
+        self._entries: dict[str, dict[str, Any]] = {}
+        #: True while a remembered state is being applied (not operator edits)
+        self._restoring = False
+        self._state_note: QLabel | None = None
+        self._note_text = ""
+        self._reset_button: QPushButton | None = None
         #: last folder a file dialog was used in; seeded by the main window
         self._last_browse_dir: Path | None = None
         #: the preset row (amendment A4) - only for an action that declares presets
@@ -443,19 +585,51 @@ class EnginePanel(QWidget):
     def set_artifacts(self, artifacts: list[Artifact]) -> None:
         """Refresh the pickers after the project's artifacts changed.
 
-        Files browsed from disk survive the rebuild: a run finishing must not
-        silently discard the input the user just chose for the next one.
+        The detail is rebuilt and shows exactly what it showed before
+        (amendment A5): every field value, the preset and its "(modified)"
+        status, and every input slot - a run finishing must not silently
+        discard what the operator set for the next one.
         """
         self._artifacts = list(artifacts)
-        carried = {
-            key: (picker.externals(), picker.value())
-            for key, picker in self._pickers.items()
-        }
         self._rebuild_detail()
-        for key, (externals, current) in carried.items():
-            picker = self._pickers.get(key)
-            if picker is not None and (externals or current):
-                picker.restore(externals, current)
+
+    # -- the form remembers (amendment A5) ----------------------------------- #
+
+    def set_form_state_store(self, store: "FormStateStore | None") -> None:
+        """Bind the project's form-state store (``None``: memory only).
+
+        The main window calls this before :meth:`set_engines`. An action
+        already on screen is shown again from the new store; what it held is
+        not carried into that store.
+        """
+        self._store = store if store is not None else FormStateStore(None)
+        self._offered = {}
+        self._entries = {}
+        self._shown_key = None
+        self._shown_action = None
+        self._rebuild_detail()
+
+    def save_form_state(self) -> None:
+        """Remember the action on screen and write the store. The main window
+        calls this when the project closes; never raises."""
+        self._remember_shown(persist=True)
+
+    def reset_form(self) -> None:
+        """'Reset to preset' / 'Reset form': the chosen preset's values (the
+        params defaults for an action without presets) again, "(modified)"
+        cleared. Input slots are not touched."""
+        if self._form is None:
+            return
+        if self._presets is not None and self._preset_combo is not None:
+            self._apply_preset(str(self._preset_combo.currentData()))
+        else:
+            self._form.reset_to_defaults()
+        self._set_note(0)
+
+    @property
+    def state_note(self) -> str:
+        """The one-line note under the action description ("" when none)."""
+        return self._note_text
 
     # -- current selection --------------------------------------------------- #
 
@@ -489,8 +663,15 @@ class EnginePanel(QWidget):
     def _browse_dir(self) -> "Path | None":
         return self._last_browse_dir
 
-    def _on_picker_changed(self) -> None:
+    def _on_picker_changed(self, key: "str | None" = None) -> None:
         """A picker's value changed - remember any new folder, re-check Run."""
+        if self._restoring:
+            return  # a remembered state being applied, not the operator
+        if key is not None:
+            # the operator chose something else: the remembered artifact that
+            # was not in the project is no longer what this slot means
+            self._pending_inputs.pop(key, None)
+            self._empty_slots.discard(key)
         for picker in self._pickers.values():
             folder = getattr(picker, "browsed_dir", None)
             if folder is not None and folder != self._last_browse_dir:
@@ -518,7 +699,51 @@ class EnginePanel(QWidget):
     def _on_action_changed(self, _index: int) -> None:
         self._rebuild_detail()
 
+    def _current_key(self) -> "str | None":
+        engine, action = self.current_engine(), self.current_action()
+        if engine is None or action is None:
+            return None
+        return action_key(engine.id, action.id)
+
     def _rebuild_detail(self) -> None:
+        """Rebuild the action detail (amendment A5: the form remembers).
+
+        The same action again (an artifact refresh, a finished run): what the
+        detail shows is captured first and shown again afterwards. Another
+        action: the one being left is remembered and saved, and the new one is
+        shown from its remembered state - the default preset / the params
+        defaults only when it has none.
+        """
+        new_key = self._current_key()
+        same_key = new_key is not None and new_key == self._shown_key
+        # a detail that cannot be remembered (a broken params or presets file)
+        # has nothing live worth carrying: when it is rebuilt - the file may be
+        # fixed by now - the action is shown from its record instead
+        same = same_key and self._can_remember()
+        live: "ActionState | None" = None
+        live_inputs: dict[str, Any] = {}
+        live_empty: frozenset[str] = frozenset()
+        entry: dict[str, Any] = {}
+        offered: dict[str, list[ExternalFile]] = {}
+        note_before = self._note_text
+        if same:
+            live = self._capture_state()
+            # in memory only: should the params file break before the next
+            # rebuild, the record still holds what is on screen now
+            self._store.put(self._shown_key, live)
+            # the slots as objects: a rebuild of the same action shows them as
+            # they are, whether or not a browsed file exists on disk right now
+            live_inputs = {key: picker.value() for key, picker in self._pickers.items()}
+            live_empty = frozenset(
+                k for k, picker in self._pickers.items()
+                if k in self._empty_slots or picker.left_empty()
+            )
+            offered = {key: picker.externals() for key, picker in self._pickers.items()}
+            if self._form is not None:
+                entry = self._form.entry_state()
+        elif not same_key and self._shown_key is not None:
+            self._remember_shown(persist=True)      # leaving an action
+
         while self._detail_layout.count():
             item = self._detail_layout.takeAt(0)
             widget = item.widget()
@@ -527,14 +752,20 @@ class EnginePanel(QWidget):
         self._form = None
         self._pickers = {}
         self._status.setText("")
-        # the preset row is rebuilt with the detail: switching action resets it
+        # the preset row is rebuilt with the detail
         self._presets = None
         self._presets_broken = False
         self._preset_combo = self._preset_status = self._preset_warning = None
         self._preset_modified = False
+        self._state_note = self._reset_button = None
+        self._note_text = ""
+        if not same:
+            self._pending_inputs = {}
+            self._empty_slots = set()
 
         action = self.current_action()
         engine = self.current_engine()
+        self._shown_key, self._shown_action = new_key, action
         if action is None or engine is None:
             self._refresh_run_enabled()
             return
@@ -543,6 +774,15 @@ class EnginePanel(QWidget):
             note = QLabel(action.description, self._detail_host)
             note.setWordWrap(True)
             self._detail_layout.addWidget(note)
+
+        # one line when a remembered state could not be restored whole (A5)
+        state_note = QLabel("", self._detail_host)
+        state_note.setObjectName("formStateNote")
+        state_note.setWordWrap(True)
+        state_note.setStyleSheet("color: #9a6700;")   # amber, like a preset's warning
+        state_note.setVisible(False)
+        self._detail_layout.addWidget(state_note)
+        self._state_note = state_note
 
         if action.inputs:
             inputs_form = QFormLayout()
@@ -553,7 +793,7 @@ class EnginePanel(QWidget):
                     browse_dir_provider=self._browse_dir,
                     parent=self._detail_host,
                 )
-                picker.changed.connect(self._on_picker_changed)
+                picker.changed.connect(lambda key=slot.key: self._on_picker_changed(key))
                 self._pickers[slot.key] = picker
                 label = "{0} ({1}{2})".format(
                     slot.key,
@@ -582,14 +822,225 @@ class EnginePanel(QWidget):
                 )
                 if action.presets:
                     self._add_preset_row(engine, action, spec)   # above the form (A4)
-                self._detail_layout.addWidget(QLabel("Parameters", self._detail_host))
+                    self._detail_layout.addWidget(QLabel("Parameters", self._detail_host))
+                else:
+                    # no presets: the reset button sits beside the title (A5)
+                    title = QWidget(self._detail_host)
+                    title_row = QHBoxLayout(title)
+                    title_row.setContentsMargins(0, 0, 0, 0)
+                    title_row.addWidget(QLabel("Parameters", title))
+                    title_row.addStretch(1)
+                    title_row.addWidget(self._make_reset_button("Reset form", title))
+                    self._detail_layout.addWidget(title)
                 self._detail_layout.addWidget(self._form)
                 self._form.value_edited.connect(self._on_form_edited)
                 if self._presets is not None:
                     self._apply_preset(self._presets.default)   # the default, on load
 
         self._detail_layout.addStretch(1)
+
+        # what this action showed last: the live state when the same action was
+        # rebuilt, else its remembered state; with neither, the defaults above
+        if same and live is not None:
+            dropped = self._apply_state(live, offered, live_inputs, live_empty)
+            self._set_note(dropped, keep=note_before)
+            if self._form is not None:
+                self._form.set_entry_state(entry)
+        elif not same:
+            remembered = self._store.get(new_key) if new_key is not None else None
+            if remembered is not None:
+                # the files this action's combos offered earlier in the session,
+                # those that still exist (a file dropped as missing stays out)
+                offered = {
+                    slot: [external for external in files if _exists(external)]
+                    for slot, files in self._offered.get(new_key, {}).items()
+                }
+                self._set_note(self._apply_state(remembered, offered))
+                if self._form is not None:
+                    self._form.set_entry_state(self._entries.get(new_key))
         self._refresh_run_enabled()
+
+    # -- remembering and restoring (amendment A5) ---------------------------- #
+
+    def _make_reset_button(self, text: str, parent: QWidget) -> QPushButton:
+        button = QPushButton(text, parent)
+        button.setObjectName("formReset")
+        button.setToolTip(
+            "Set every field back to the chosen preset's values."
+            if text == "Reset to preset"
+            else "Set every field back to its default."
+        )
+        button.clicked.connect(self.reset_form)
+        self._reset_button = button
+        return button
+
+    def _set_note(self, dropped: int, *, keep: str = "") -> None:
+        """The one-line note of a restore that dropped something; *keep* is the
+        note to show again when this restore dropped nothing (a rebuild of the
+        same action must not wipe what the operator has not read yet)."""
+        if dropped == 1:
+            text = "1 saved setting was no longer valid and was reset."
+        elif dropped > 1:
+            text = "{0} saved settings were no longer valid and were reset.".format(dropped)
+        else:
+            text = keep
+        self._note_text = text
+        if self._state_note is not None:
+            self._state_note.setText(text)
+            self._state_note.setVisible(bool(text))
+
+    def _can_remember(self) -> bool:
+        """False when the detail on screen must not be recorded: nothing is
+        shown, or its params / presets file is broken (recording it would
+        replace a good record with an empty one), or it has nothing to record."""
+        action = self._shown_action
+        if action is None or self._shown_key is None:
+            return False
+        if action.params and self._form is None:
+            return False
+        if action.presets and self._presets is None:
+            return False
+        return self._form is not None or bool(self._pickers)
+
+    def _capture_state(self) -> ActionState:
+        """What the detail on screen shows."""
+        preset = self.current_preset()
+        inputs: dict[str, Any] = {}
+        for key, picker in self._pickers.items():
+            # a slot still waiting for its artifact keeps what was remembered
+            if key in self._pending_inputs:
+                inputs[key] = self._pending_inputs[key]
+                continue
+            entry = _input_entry(picker.value())
+            if entry is not None:
+                inputs[key] = entry
+            elif key in self._empty_slots or picker.left_empty():
+                inputs[key] = None              # left empty on purpose: stays empty
+        return ActionState(
+            preset=preset[0] if preset else None,
+            preset_modified=preset[1] if preset else False,
+            values=self._form.raw_values() if self._form is not None else {},
+            inputs=inputs,
+        )
+
+    def _remember_shown(self, *, persist: bool) -> None:
+        """Record the detail on screen in the store; write the store when
+        *persist*. Never raises: a failed write is one log line."""
+        if self._can_remember():
+            self._store.put(self._shown_key, self._capture_state())
+            # this session only: what each combo offered, what is half-typed
+            self._offered[self._shown_key] = {
+                key: picker.externals() for key, picker in self._pickers.items()
+            }
+            if self._form is not None:
+                self._entries[self._shown_key] = self._form.entry_state()
+        if persist:
+            try:
+                self._store.save()
+            except FormStateError as exc:
+                self.form_state_message.emit("form state not saved: {0}".format(exc))
+
+    def _apply_state(
+        self,
+        state: ActionState,
+        offered: "dict[str, list[ExternalFile]]",
+        live_inputs: "dict[str, Any] | None" = None,
+        live_empty: "frozenset[str]" = frozenset(),
+    ) -> int:
+        """Show *state* in the detail just built; returns how many of its
+        settings were dropped (see ``core.form_state``: an unknown field key,
+        a value that fails its field's check, a preset that no longer exists,
+        a browsed file that no longer exists).
+
+        *live_inputs* (a rebuild of the same action) are the slots' values as
+        objects, *live_empty* the slots that were left empty: they are shown
+        again as they are. Only a slot still waiting for its remembered
+        artifact goes through the stored entry."""
+        dropped = 0
+        self._restoring = True
+        try:
+            if self._form is not None:
+                base = None
+                name = None
+                as_preset = None
+                if self._presets is not None and self._preset_combo is not None:
+                    name, lost = restore_preset(
+                        self._presets.names, self._presets.default, state.preset
+                    )
+                    dropped += lost
+                    base = self._form.spec.validate(dict(self._presets.get(name).values))
+                    self._preset_combo.setCurrentIndex(self._presets.names.index(name))
+                    self._form.set_preset_name(name)
+                    # the preset as the widgets hold it (a spin box rounds), to
+                    # tell below whether the restored form still is the preset
+                    self._form.set_values(base)
+                    as_preset = self._form.raw_values()
+                values, lost = restore_values(self._form.spec, state.values, base)
+                dropped += lost
+                self._form.set_values(values)
+                if name is not None:
+                    # "(modified)" as the operator saw it - and also whenever the
+                    # form is not the preset as it is defined NOW (the stored
+                    # preset is gone, or the engine changed it or a default
+                    # since): a run must never be recorded as an unmodified
+                    # preset with other values
+                    differs = self._form.raw_values() != as_preset
+                    seen = state.preset_modified and name == state.preset
+                    self._show_preset_status(name, seen or differs)
+            for key, picker in self._pickers.items():
+                if live_inputs is not None and key not in self._pending_inputs:
+                    picker.set_state(
+                        offered.get(key, []),
+                        _refreshed(picker, live_inputs.get(key)),
+                        keep_empty=key in live_empty,
+                    )
+                    continue
+                dropped += self._restore_input(
+                    key, picker, state.inputs.get(key, _ABSENT), offered.get(key, [])
+                )
+        finally:
+            self._restoring = False
+        return dropped
+
+    def _restore_input(
+        self, key: str, picker: _InputPicker, stored: Any, offered: "list[ExternalFile]"
+    ) -> int:
+        """One slot from its stored entry.
+
+        Never recorded (``_ABSENT``): shown as a fresh form shows it. Recorded:
+        the slot shows what was chosen or stays empty - it never takes another
+        entry by itself. A browsed file that no longer exists is dropped
+        (counted). An artifact that is not in the project is left out of the
+        display but stays remembered until the operator changes the slot - the
+        artifact list may simply not be loaded yet."""
+        self._pending_inputs.pop(key, None)
+        self._empty_slots.discard(key)
+        if stored is _ABSENT:
+            picker.set_state(offered, None)
+            return 0
+        entries, dropped = usable_input_entries(stored)
+        chosen: list[Any] = []
+        waiting = False
+        for entry in entries:
+            kind, target = entry_target(entry)
+            if kind == "file":
+                chosen.append(ExternalFile(Path(target)))
+                continue
+            artifact = picker.artifact(target)
+            if artifact is None:
+                waiting = True
+            else:
+                chosen.append(artifact)
+        if waiting:
+            self._pending_inputs[key] = entries if isinstance(stored, list) else entries[0]
+        elif not chosen and not picker.slot.multiple:
+            self._empty_slots.add(key)          # recorded as empty, or its file is gone
+        picker.set_state(
+            offered,
+            chosen if picker.slot.multiple else (chosen[0] if chosen else None),
+            keep_empty=True,
+        )
+        return dropped
 
     def _refresh_run_enabled(self) -> None:
         action = self.current_action()
@@ -633,6 +1084,13 @@ class EnginePanel(QWidget):
         status.setObjectName("presetStatus")
         row.addWidget(status)
         column.addLayout(row)
+        # A5: 'Reset to preset', right-aligned on its own line under the row -
+        # in the row itself it would widen a narrow panel into a horizontal
+        # scrollbar (the layout policy of 2026-11-09 forbids that)
+        tools = QHBoxLayout()
+        tools.addStretch(1)
+        tools.addWidget(self._make_reset_button("Reset to preset", host))
+        column.addLayout(tools)
         warning = QLabel("", host)
         warning.setObjectName("presetWarning")
         warning.setWordWrap(True)
@@ -661,22 +1119,28 @@ class EnginePanel(QWidget):
         preset = self._presets.get(name)
         self._form.set_preset_name(name)
         self._form.set_values(dict(preset.values))
-        self._preset_modified = False
-        self._preset_status.setText(name)
-        self._preset_warning.setText(preset.warning)
-        self._preset_warning.setVisible(bool(preset.warning))
+        self._show_preset_status(name, False)
+
+    def _show_preset_status(self, name: str, modified: bool) -> None:
+        """The status text beside the combo and the preset's warning line."""
+        assert self._presets is not None
+        self._preset_modified = modified
+        self._preset_status.setText("{0} (modified)".format(name) if modified else name)
+        warning = self._presets.get(name).warning
+        self._preset_warning.setText(warning)
+        self._preset_warning.setVisible(bool(warning))
 
     def _on_preset_chosen(self, index: int) -> None:
         if self._preset_combo is None or index < 0:
             return
         self._apply_preset(str(self._preset_combo.itemData(index)))
+        self._set_note(0)
 
     def _on_form_edited(self, _key: str) -> None:
         """Any field edited by the operator after a preset was applied."""
         if self._presets is None or self._preset_modified or self._preset_combo is None:
             return
-        self._preset_modified = True
-        self._preset_status.setText("{0} (modified)".format(self._preset_combo.currentData()))
+        self._show_preset_status(str(self._preset_combo.currentData()), True)
 
     def current_preset(self) -> "tuple[str, bool] | None":
         """``(name, modified)`` of the preset row; ``None`` when the action has
@@ -723,6 +1187,9 @@ class EnginePanel(QWidget):
         }
         self._status.setText("Note: " + "; ".join(notes) if notes else "")
         preset = self.current_preset()
+        # A5: remember what is launched - the slots as they are shown now
+        self._pending_inputs = {}
+        self._remember_shown(persist=True)
         self.run_requested.emit(
             JobRequest(
                 engine=engine,

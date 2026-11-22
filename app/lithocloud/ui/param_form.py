@@ -348,6 +348,32 @@ class ParamForm(QWidget):
 
     # -- values -------------------------------------------------------------- #
 
+    def raw_values(self) -> dict[str, Any]:
+        """What every widget holds right now - EVERY field, hidden ones
+        included - without the spec's check. The engine panel remembers the
+        form with this (amendment A5): a value the operator left half-typed is
+        kept as it is, and is checked when it is restored."""
+        return self._raw_values()
+
+    def entry_state(self) -> dict[str, Any]:
+        """Per list field, what is typed in its entry boxes but not added yet
+        (see the list widgets). Not a value: the engine panel carries it across
+        a rebuild within a session; it is never written to a file."""
+        return {
+            key: widget.entry_state()
+            for key, widget in self._widgets.items()
+            if hasattr(widget, "entry_state")
+        }
+
+    def set_entry_state(self, state: Any) -> None:
+        """Put back what :meth:`entry_state` returned. Not an edit."""
+        if not isinstance(state, dict):
+            return
+        for key, entry in state.items():
+            widget = self._widgets.get(key)
+            if widget is not None and hasattr(widget, "set_entry_state"):
+                widget.set_entry_state(entry)
+
     def values(self) -> dict[str, Any]:
         """Current form values - EVERY field, hidden ones included - validated
         and coerced by the spec."""
