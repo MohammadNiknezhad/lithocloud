@@ -304,7 +304,8 @@ params file:
   params default, and a hidden field keeps what it is given (A2). The row
   shows the preset's `warning`, if any, as an amber line. After the operator
   edits any field the status reads `<name> (modified)`; choosing a preset
-  again clears it; switching action resets the row.
+  again clears it; switching action resets the row (superseded 2026-11-21 by
+  A5, §18: the action comes back as it was left).
 * A params file may gate rows on the preset:
   `{"visible_when": {"field": "preset", "in": ["legacy_aug2026"]}}`. `preset`
   is a virtual field — no widget, never a value — holding the current preset's
@@ -313,3 +314,47 @@ params file:
   unknown keys); the run `manifest.json` gains `preset` and
   `preset_modified`; the run folder name ends in `_<preset>`
   (`…_geohazard_run_audited`). Nothing is added for actions without presets.
+
+## 18. Amendment A5 (2026-11-21) — the form remembers
+
+**Problem found in use, and decision (Mohammad, 2026-11-21).** Every finished
+run refreshed the artifact list, which rebuilt the action's form and
+re-applied the default preset: the operator's values were gone after each
+run, and after every restart. The form now keeps and remembers its state.
+*Within a session*, any rebuild of the action on screen — a run ending
+(done, failed or cancelled), an artifact refresh — shows exactly what was
+there: every field value (hidden ones included), the chosen preset, its
+`(modified)` status and every input slot (artifact choice or browsed file).
+Nothing re-applies the default preset or the params defaults unless the
+operator asks: a pick in the Preset combo, or the new **Reset to preset**
+button under the Preset row (**Reset form** beside the Parameters title for
+an action without presets). *Across sessions*, the last state of each action
+is kept per project in one file inside the workspace,
+`<workspace>/.lithocloud/form_state.json` — never QSettings — written
+atomically: `{"schema": 1, "actions": {"<engine>/<action>": {"preset":
+name|null, "preset_modified": bool, "values": {…}, "inputs": {"<slot>":
+entry}}}}`, an input entry being `{"artifact": "<id>"}` or `{"file":
+"<absolute path>"}` (the ordered list of entries for a `multiple` slot), or
+`null` for a slot left empty. It is saved when Run is pressed (the values
+that were launched), when the operator leaves the action and when the project
+closes, and restored when the action is shown again; a save writes only the
+actions that changed, over the file as it is on disk, so two studios open on
+one project keep each other's records. Restoring is tolerant: an unknown
+field key is ignored; a value that no longer passes its field's own check
+falls back to what the form shows otherwise (the chosen preset's value, else
+the params default); a preset that no longer exists falls back to the default
+preset; a browsed file that no longer exists leaves the slot empty; and the
+panel then says in one line how many saved settings were reset. A slot on
+record never takes another entry by itself: a required slot whose file is
+gone, or that was left empty, stays empty and Run asks for it. An artifact
+that is not in the project is not shown and stays on record until the
+operator changes the slot. The status reads `(modified)` as the operator saw
+it, and also whenever the restored form is not the preset as it is defined
+now (the engine changed the preset or a default since), so a run is never
+recorded as an unmodified preset with other values. A corrupt or unreadable
+state file is ignored and reported in the log, never fatal; a file written
+by a newer schema is ignored and left as it is. Within a session the panel
+also keeps what is not part of the record: browsed files a slot offered but
+did not choose, and what is typed but not yet added in a list field. Code:
+`core/form_state.py`, `ui/engine_panel.py`. This replaces A4's "switching
+action resets the row".
