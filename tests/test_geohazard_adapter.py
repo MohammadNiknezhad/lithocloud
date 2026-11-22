@@ -2457,3 +2457,237 @@ def test_progress_lines_leave_every_03_facets_file_byte_identical(tmp_path: Path
     assert not any(hasattr(getattr(s2, name), "__wrapped__") for name in
                    ("fit_k", "kmeans_fit_k", "gmm_fit_k", "select_joint_sets", "select_spherical_kmeans",
                     "select_gmm"))                              # the originals are back
+
+
+# --------------------------------------------------------------------------- #
+# S1 (2026-11-21): the reference rule mirrors the engine (stage rules S2, S7g)
+# --------------------------------------------------------------------------- #
+#
+# ../geohazard-pipeline at 53e43ff, docs/engine_interface.json:
+#   config.stage_rules[1]  S2:  orientation.reference null stops 03 when the
+#       pipeline decides the normal signs (computed normals, or
+#       facets.input_normal_orientation 'pipeline');
+#   config.stage_rules[19] S7g: when 03 could not verify the outward orientation
+#       of the normals, 05 stops unless orientation.allow_unverified_outward is true;
+#   configs/README.md:13: supplied normals under 'preserve' keep their signs,
+#       recorded as unverified, and stage 05 stops.
+
+S2_MESSAGE = ("Fill the reference point (E N Z of the scanner or UAV position, on the free side of the "
+              "face). The engine cannot orient computed normals without it.")
+S7G_MESSAGE = ("Without a reference point the engine keeps your normals but records them as unverified, "
+               "and stage 05 stops (engine rule S7g). Give a reference point or direction, or stop at "
+               "04_edges, or tick 'Allow unverified outward' (convex / concave classification is then "
+               "not available).")
+#: the cloud's own normals, kept as they are
+OWN_NORMALS = {"facets_use_input_normals": True, "facets_input_normal_orientation": "preserve"}
+STAGES_TO_04 = ("01_ingest", "02_orientation", "03_facets", "04_edges")
+STAGES_PAST_04 = ("05_stereonet", "06_hazard")
+
+
+def reference_of(params: dict):
+    """The orientation.reference the adapter writes, or the string 'omitted'."""
+    return adapter.build_config_overrides(params)["orientation"].get("reference", "omitted")
+
+
+def refusal(params: dict) -> str:
+    with pytest.raises(adapter.AdapterError) as raised:
+        adapter.build_config_overrides(params)
+    return str(raised.value)
+
+
+def test_the_two_reference_messages_are_the_briefs_words() -> None:
+    assert adapter.EMPTY_REFERENCE_MESSAGE == S2_MESSAGE
+    assert adapter.UNVERIFIED_REFERENCE_MESSAGE == S7G_MESSAGE
+
+
+# -- B1: the run action, Audited preset ---------------------------------------- #
+
+@pytest.mark.parametrize("mode", ["reference_point", "direction"])
+def test_a_filled_reference_is_written_as_before(mode: str) -> None:
+    for normals in ({}, OWN_NORMALS):
+        params = preset_params("audited", reference_mode=mode, reference_xyz="0.3 -0.5 0.8", **normals)
+        assert reference_of(params) == {mode: [0.3, -0.5, 0.8]}
+        assert adapter.reference_decision(params) == (adapter.REFERENCE_GIVEN, {mode: [0.3, -0.5, 0.8]})
+
+
+@pytest.mark.parametrize("to_stage", STAGES_TO_04 + STAGES_PAST_04)
+@pytest.mark.parametrize("waiver", [False, True])
+def test_an_empty_reference_is_refused_when_the_engine_computes_the_normals(to_stage: str, waiver: bool) -> None:
+    """Engine rule S2. Neither stopping early nor the outward waiver helps: the
+    engine has nothing to orient the computed normals with."""
+    params = preset_params("audited", to_stage=to_stage, orientation_allow_unverified_outward=waiver)
+    assert params["reference_xyz"] == "" and params["facets_use_input_normals"] is False
+    assert refusal(params) == S2_MESSAGE
+
+
+@pytest.mark.parametrize("to_stage", STAGES_TO_04 + STAGES_PAST_04)
+def test_an_empty_reference_is_refused_when_the_engine_reorients_the_clouds_normals(to_stage: str) -> None:
+    """Engine rule S2, second case: facets.input_normal_orientation 'pipeline'."""
+    params = preset_params("audited", to_stage=to_stage, facets_use_input_normals=True,
+                           facets_input_normal_orientation="pipeline",
+                           orientation_allow_unverified_outward=True)
+    assert refusal(params) == S2_MESSAGE
+
+
+@pytest.mark.parametrize("to_stage", STAGES_TO_04)
+@pytest.mark.parametrize("mode", ["reference_point", "direction"])
+def test_an_empty_reference_is_allowed_with_the_clouds_normals_up_to_04(to_stage: str, mode: str) -> None:
+    params = preset_params("audited", to_stage=to_stage, reference_mode=mode, **OWN_NORMALS)
+    config = adapter.build_config_overrides(params)
+    assert "reference" not in config["orientation"]             # omitted: the engine's default null
+    assert config["facets"]["use_input_normals"] is True
+    assert config["facets"]["input_normal_orientation"] == "preserve"
+    assert config["orientation"]["allow_unverified_outward"] is False     # no waiver needed up to 04
+    assert adapter.reference_decision(params) == (adapter.REFERENCE_UNVERIFIED, None)
+
+
+@pytest.mark.parametrize("to_stage", STAGES_PAST_04)
+def test_past_04_the_clouds_normals_need_a_reference_or_the_waiver(to_stage: str) -> None:
+    """Engine rule S7g: 05 stops on an unverified outward orientation."""
+    params = preset_params("audited", to_stage=to_stage, **OWN_NORMALS)
+    assert refusal(params) == S7G_MESSAGE
+
+    waived = preset_params("audited", to_stage=to_stage, orientation_allow_unverified_outward=True,
+                           **OWN_NORMALS)
+    config = adapter.build_config_overrides(waived)
+    assert "reference" not in config["orientation"]
+    assert config["orientation"]["allow_unverified_outward"] is True
+    assert adapter.reference_decision(waived) == (adapter.REFERENCE_UNVERIFIED, None)
+
+    given = preset_params("audited", to_stage=to_stage, reference_xyz=REFERENCE, **OWN_NORMALS)
+    assert reference_of(given) == {"reference_point": [607760.0, 5047840.0, -10.0]}
+
+
+def test_the_legacy_preset_is_unchanged() -> None:
+    """legacy_up needs no reference (G3b); a Legacy run with a point or
+    direction form still needs it, whatever the normals."""
+    legacy_up = preset_params("legacy_aug2026", reference_xyz="")
+    assert reference_of(legacy_up) == "legacy_up"
+    for normals in ({}, OWN_NORMALS):
+        point = preset_params("legacy_aug2026", reference_mode="reference_point", reference_xyz="",
+                              to_stage="04_edges", **normals)
+        assert refusal(point) == S2_MESSAGE
+
+
+def test_a_malformed_reference_is_still_refused() -> None:
+    assert "expected three numbers" in refusal(preset_params("audited", reference_xyz="1 2", **OWN_NORMALS))
+    assert "zero vector" in refusal(preset_params(
+        "audited", reference_mode="direction", reference_xyz="0 0 0", **OWN_NORMALS))
+    assert "reference_mode: expected one of" in refusal(preset_params(
+        "audited", reference_mode="upward", **OWN_NORMALS))
+
+
+# -- B2: redo_stage -------------------------------------------------------------- #
+
+@pytest.mark.parametrize("redo", ["04_edges", "05_stereonet", "06_hazard"])
+@pytest.mark.parametrize("preset", ["audited", "legacy_aug2026"])
+def test_a_redo_from_04_or_later_never_needs_the_reference(redo: str, preset: str) -> None:
+    """Stage 03 is reused and its record decides: an empty reference is left
+    out, whoever orients the normals and wherever the run stops."""
+    mode = {"reference_mode": "reference_point"}                # (Legacy defaults to legacy_up)
+    for normals in ({}, OWN_NORMALS, {"facets_use_input_normals": True,
+                                      "facets_input_normal_orientation": "pipeline"}):
+        params = preset_params(preset, "redo_stage", redo=redo, to_stage="06_hazard", **mode, **normals)
+        assert params["reference_xyz"] == ""
+        assert reference_of(params) == "omitted"
+        assert adapter.reference_decision(params) == (adapter.REFERENCE_REUSED, None)
+    filled = preset_params(preset, "redo_stage", redo=redo, reference_xyz=REFERENCE, **mode)
+    assert reference_of(filled) == {"reference_point": [607760.0, 5047840.0, -10.0]}   # given: still sent
+
+
+@pytest.mark.parametrize("redo", ["01_ingest", "02_orientation", "03_facets"])
+def test_a_redo_from_03_or_earlier_follows_the_run_rule(redo: str) -> None:
+    def redo_params(**overrides) -> dict:
+        return preset_params("audited", "redo_stage", redo=redo, **overrides)
+
+    assert refusal(redo_params(to_stage="06_hazard")) == S2_MESSAGE                    # computed normals
+    assert refusal(redo_params(to_stage="04_edges")) == S2_MESSAGE
+    assert reference_of(redo_params(to_stage="04_edges", **OWN_NORMALS)) == "omitted"  # kept normals, stops at 04
+    assert refusal(redo_params(to_stage="06_hazard", **OWN_NORMALS)) == S7G_MESSAGE    # ... but not past it
+    assert reference_of(redo_params(to_stage="06_hazard", orientation_allow_unverified_outward=True,
+                                    **OWN_NORMALS)) == "omitted"                       # ... unless waived
+    assert reference_of(redo_params(to_stage="06_hazard", reference_xyz=REFERENCE)) == {
+        "reference_point": [607760.0, 5047840.0, -10.0]}
+
+
+def test_the_legacy_up_redo_is_unchanged() -> None:
+    params = preset_params("legacy_aug2026", "redo_stage", redo="05_stereonet", reference_xyz="")
+    orientation = adapter.build_config_overrides(params)["orientation"]
+    assert orientation["reference"] == "legacy_up"
+    assert orientation["allow_legacy_up"] is True and orientation["allow_unverified_outward"] is True
+
+
+# -- the launch: the log line, the error file, the strict loader ------------------ #
+
+def _launch(tmp_path: Path, monkeypatch, action: str, params: dict, capsys):
+    """adapter.main() with the pipeline replaced; returns (exit code, stdout,
+    run_dir, the argv lists the pipeline was started with)."""
+    launched = []
+    monkeypatch.setattr(adapter, "run_geohazard", lambda argv, run_dir=None: launched.append(argv) or 1)
+    monkeypatch.setattr(adapter, "pipeline_version",
+                        lambda: {"engine": "geohazard", "pipeline_commit": "abc", "dirty": False})
+    params_file = tmp_path / "params.json"
+    params_file.write_text(json.dumps(params), encoding="utf-8")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    argv = [action, "--params", str(params_file), "--out", str(run_dir)]
+    argv += (["--cloud=" + CLOUD] if action == "run"
+             else ["--previous=" + str(_previous_run(tmp_path) / "resolved_run.json")])
+    capsys.readouterr()
+    code = adapter.main(argv)
+    return code, capsys.readouterr().out, run_dir, launched
+
+
+def test_an_omitted_reference_is_said_once_in_the_log(tmp_path: Path, monkeypatch, capsys) -> None:
+    params = preset_params("audited", to_stage="04_edges", **OWN_NORMALS)
+    code, out, run_dir, launched = _launch(tmp_path, monkeypatch, "run", params, capsys)
+    assert len(launched) == 1                                   # the pipeline was started
+    assert out.count(adapter.UNVERIFIED_REFERENCE_NOTE) == 1
+    assert "unverified" in adapter.UNVERIFIED_REFERENCE_NOTE
+    config = json.loads((run_dir / "config_overrides.json").read_text(encoding="utf-8"))
+    assert "reference" not in config["orientation"]
+    assert out.index(adapter.UNVERIFIED_REFERENCE_NOTE) < out.index("geohazard_pipeline.main ")
+
+
+@pytest.mark.parametrize("case", ["given", "redo_from_05"])
+def test_no_note_when_the_reference_is_given_or_stage_03_is_reused(
+        tmp_path: Path, monkeypatch, capsys, case: str) -> None:
+    if case == "given":
+        action, params = "run", preset_params("audited", reference_xyz=REFERENCE, **OWN_NORMALS)
+    else:
+        action, params = "redo_stage", preset_params("audited", "redo_stage", redo="05_stereonet")
+    code, out, run_dir, launched = _launch(tmp_path, monkeypatch, action, params, capsys)
+    assert len(launched) == 1
+    assert adapter.UNVERIFIED_REFERENCE_NOTE not in out
+
+
+def test_the_s7g_refusal_stops_before_launch_and_is_kept_for_the_shell(tmp_path: Path, monkeypatch, capsys) -> None:
+    params = preset_params("audited", to_stage="06_hazard", **OWN_NORMALS)
+    code, out, run_dir, launched = _launch(tmp_path, monkeypatch, "run", params, capsys)
+    assert code == 2 and launched == []
+    assert (run_dir / "adapter_error.txt").read_text(encoding="utf-8") == "ERROR: " + S7G_MESSAGE + "\n"
+    assert not (run_dir / "config_overrides.json").exists()
+
+
+@sibling
+@pytest.mark.parametrize(("case", "overrides"), [
+    ("stops_at_04", {"to_stage": "04_edges"}),
+    ("waived_to_06", {"to_stage": "06_hazard", "orientation_allow_unverified_outward": True}),
+])
+def test_the_strict_loader_accepts_a_config_without_the_reference(
+        tmp_path: Path, capsys, case: str, overrides: dict) -> None:
+    """The cloud's own normals, kept: no orientation.reference in the file, and
+    the loader reads the engine's default null."""
+    PipelineConfig = _pipeline_config_module().PipelineConfig
+    config = adapter.build_config_overrides(preset_params("audited", **OWN_NORMALS, **overrides))
+    assert "reference" not in config["orientation"]
+    path = tmp_path / "config_overrides.json"
+    path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+    cfg = PipelineConfig.from_json(path)                         # a refusal is SystemExit -> the test fails
+    printed = capsys.readouterr()
+    assert "WARNING" not in printed.out + printed.err
+    assert cfg.orientation.reference is None
+    assert cfg.facets.use_input_normals is True
+    assert cfg.facets.input_normal_orientation == "preserve"
+    assert cfg.orientation.allow_unverified_outward is (case == "waived_to_06")

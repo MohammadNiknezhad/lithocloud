@@ -39,6 +39,13 @@ loaded by path): a heartbeat after 60 s without console output, and a K counter
 on the per-K fits of the three joint-set methods. Console only - the results
 are byte-identical with and without them.
 
+S1 (2026-11-21, ../geohazard-pipeline at 53e43ff): the reference rule mirrors
+the engine's stage rules S2 and S7g (``reference_decision``). The reference is
+required when the engine decides the normal signs; with the cloud's own
+normals kept ('preserve') it may be left empty for a run that stops at
+04_edges or carries the 'Allow unverified outward' waiver, and a redo from
+04_edges or later never needs it. An omitted reference is the engine's null.
+
 Stdlib only.
 """
 
@@ -375,13 +382,43 @@ def is_live(key: str, params: dict) -> bool:
 #: orientation.reference forms the plug builds (config.py ORIENTATION_REFERENCE_KEYS)
 REFERENCE_MODES = ("reference_point", "direction")
 
-#: The early error for an empty reference (gap analysis section 3.4: stage 03
-#: cannot orient computed normals without it; written to adapter_error.txt).
+#: S1 (2026-11-21): the reference rule mirrors the engine. Sources, in
+#: ../geohazard-pipeline at 53e43ff (docs/engine_interface.json):
+#:   stage rule S2  (config.stage_rules[1]): "orientation.reference null stops
+#:     03 when the pipeline decides the normal signs (computed normals, or
+#:     facets.input_normal_orientation 'pipeline')";
+#:   stage rule S7g (config.stage_rules[19]): "When 03 could not verify the
+#:     outward orientation of the normals, 05 stops unless
+#:     orientation.allow_unverified_outward is true";
+#:   configs/README.md:13: "With null the run stops at stage 03 when the
+#:     pipeline computes the normals; supplied normals under
+#:     facets.input_normal_orientation: preserve keep their signs, recorded as
+#:     unverified, and stage 05 stops."
+#: The early error for an empty reference when the engine decides the signs
+#: (rule S2; written to adapter_error.txt).
 EMPTY_REFERENCE_MESSAGE = (
     "Fill the reference point (E N Z of the scanner or UAV position, on the "
-    "free side of the face). The pipeline cannot orient computed normals "
+    "free side of the face). The engine cannot orient computed normals "
     "without it."
 )
+#: The early error for an empty reference with the cloud's own normals kept
+#: ('preserve') when the run goes past 04_edges without the waiver (rule S7g).
+UNVERIFIED_REFERENCE_MESSAGE = (
+    "Without a reference point the engine keeps your normals but records them "
+    "as unverified, and stage 05 stops (engine rule S7g). Give a reference "
+    "point or direction, or stop at 04_edges, or tick 'Allow unverified "
+    "outward' (convex / concave classification is then not available)."
+)
+#: The log line when the reference is left out on purpose (the engine's null).
+UNVERIFIED_REFERENCE_NOTE = (
+    "reference: none given - the engine keeps the cloud's own normals and "
+    "records their outward orientation as unverified (engine rule S2: nothing "
+    "to orient; S7g: stage 05 needs a reference or 'Allow unverified outward')"
+)
+#: reference_decision() outcomes
+REFERENCE_GIVEN = "given"            # orientation.reference is written
+REFERENCE_REUSED = "reused"          # a redo from 04 or later: stage 03 is reused, key omitted
+REFERENCE_UNVERIFIED = "unverified"  # the cloud's normals kept as they are, key omitted
 
 ADOPT_HELP = (
     "'selected_valid' or a JSON object such as {\"K\": 3} or "
@@ -472,6 +509,54 @@ def orientation_reference(params: dict) -> dict:
     if mode == "direction" and all(value == 0.0 for value in xyz):
         raise AdapterError("reference_xyz: a direction cannot be the zero vector")
     return {mode: xyz}
+
+
+def reference_decision(params: dict) -> "tuple[str, dict | None]":
+    """What becomes of orientation.reference for a reference_point / direction
+    form (S1, 2026-11-21; the 'legacy_up' mode is handled by the caller).
+
+    Returns ``(REFERENCE_GIVEN, {mode: [x, y, z]})`` when the field is filled
+    (as before), or the key is OMITTED - the engine's default null - with:
+
+    * ``REFERENCE_REUSED``: a redo that starts at 04_edges or later. Stage 03
+      is reused and its record decides; nothing in this invocation reads the
+      reference.
+    * ``REFERENCE_UNVERIFIED``: the cloud's own normals are used and kept as
+      they are (facets.input_normal_orientation 'preserve'), and either the run
+      stops at 04_edges or earlier, or 'Allow unverified outward' is ticked.
+      The engine records the outward orientation as unverified.
+
+    Raises AdapterError before launch otherwise: EMPTY_REFERENCE_MESSAGE when
+    the engine decides the signs (computed normals, or the policy 'pipeline':
+    engine rule S2) and under the Legacy preset (unchanged);
+    UNVERIFIED_REFERENCE_MESSAGE when the normals are kept but the run goes on
+    to stage 05 without the waiver (engine rule S7g).
+    """
+    mode = str(params.get("reference_mode", "reference_point")).strip()
+    if mode not in REFERENCE_MODES:
+        raise AdapterError(
+            "reference_mode: expected one of {0}, got {1!r}".format(
+                " / ".join(REFERENCE_MODES), mode
+            )
+        )
+    if str(params.get("reference_xyz", "")).strip():
+        return REFERENCE_GIVEN, orientation_reference(params)
+
+    edges = STAGES.index("04_edges")
+    redo = params.get("redo")
+    if redo in STAGES and STAGES.index(redo) >= edges:
+        return REFERENCE_REUSED, None
+    if preset_of(params) == LEGACY:
+        raise AdapterError(EMPTY_REFERENCE_MESSAGE)
+    own_normals = params.get("facets_use_input_normals", False) is True
+    policy = str(params.get("facets_input_normal_orientation", "preserve")).strip()
+    if not own_normals or policy == "pipeline":
+        raise AdapterError(EMPTY_REFERENCE_MESSAGE)
+    to_stage = params.get("to_stage", STAGES[-1])
+    stops_by_04 = to_stage in STAGES and STAGES.index(to_stage) <= edges
+    if stops_by_04 or params.get("orientation_allow_unverified_outward", False) is True:
+        return REFERENCE_UNVERIFIED, None
+    raise AdapterError(UNVERIFIED_REFERENCE_MESSAGE)
 
 
 def parse_adopt(text):
@@ -763,7 +848,11 @@ def build_config_overrides(params: dict) -> dict:
         orientation["allow_legacy_up"] = True          # config.py refuses legacy_up without it
         orientation["allow_unverified_outward"] = True
     else:
-        orientation["reference"] = orientation_reference(p)
+        # S1: an empty reference is refused or left out as the engine's own
+        # rules S2 / S7g say (reference_decision); left out = the default null
+        _outcome, reference = reference_decision(p)
+        if reference is not None:
+            orientation["reference"] = reference
 
     stereonet = config.setdefault("stereonet", {})
     if is_live("stereonet_cat_jj", p):
@@ -1174,6 +1263,11 @@ def main(argv: "list[str] | None" = None) -> int:
         source, was_auto = resolve_downstream_source(params)
         if was_auto:
             print("downstream source: {0} (auto: first ticked method)".format(source), flush=True)
+    if (
+        str(params.get("reference_mode", "reference_point")).strip() != LEGACY_UP
+        and reference_decision(params)[0] == REFERENCE_UNVERIFIED
+    ):
+        print(UNVERIFIED_REFERENCE_NOTE, flush=True)        # S1: left out on purpose
     print("geohazard_pipeline.main " + " ".join(cli_argv), flush=True)
     code = run_geohazard(cli_argv, run_dir)
     write_engine_version(run_dir)          # provenance, whatever the outcome
