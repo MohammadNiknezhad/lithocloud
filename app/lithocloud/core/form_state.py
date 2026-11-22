@@ -342,8 +342,14 @@ class FormStateStore:
     # -- writing ------------------------------------------------------------ #
 
     def put(self, key: str, state: ActionState) -> None:
-        """Remember *state* (in memory; :meth:`save` writes it)."""
-        self._actions[key] = state.to_dict()
+        """Remember *state* (in memory; :meth:`save` writes it). A state equal
+        to the one already held changes nothing and is not written: a studio
+        that only shows an action must not put its own, possibly older, copy
+        over a record another studio saved meanwhile."""
+        new = state.to_dict()
+        if self._actions.get(key) == new:
+            return
+        self._actions[key] = new
         self._changed.add(key)
         self._forgotten.discard(key)
 

@@ -396,3 +396,22 @@ def test_a_file_corrupted_after_opening_is_replaced_by_what_the_store_holds(tmp_
     after = FormStateStore(tmp_path)
     assert after.problem is None
     assert after.get("demo/run").preset == "careful" and after.get("demo/ask") == state(preset=None)
+
+
+def test_putting_an_unchanged_state_does_not_overwrite_another_studios_record(tmp_path: Path) -> None:
+    """Both studios show the same action. One edits and saves; the other only
+    shows it and re-puts what it read at start-up when it closes."""
+    first = FormStateStore(tmp_path)
+    first.put("geohazard/run", state(preset="audited"))
+    first.save()
+
+    idle, busy = FormStateStore(tmp_path), FormStateStore(tmp_path)
+    busy.put("geohazard/run", state(preset="legacy_aug2026"))     # Run pressed in the busy studio
+    busy.save()
+    idle.put("geohazard/run", state(preset="audited"))            # the idle studio closes: nothing changed
+    idle.save()
+    assert FormStateStore(tmp_path).get("geohazard/run").preset == "legacy_aug2026"
+
+    idle.put("geohazard/run", state(preset="audited", preset_modified=False))   # a real change is written
+    idle.save()
+    assert FormStateStore(tmp_path).get("geohazard/run").preset_modified is False
