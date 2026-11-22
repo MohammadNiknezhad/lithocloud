@@ -511,16 +511,49 @@ def orientation_reference(params: dict) -> dict:
     return {mode: xyz}
 
 
-def reference_decision(params: dict) -> "tuple[str, dict | None]":
+def stage_completed(native: "str | Path", stage: str) -> bool:
+    """Whether a completed copy of *stage* is on the resume chain that starts
+    at the native run folder *native*: ``<stage>/_DONE.json`` in that folder,
+    else along each manifest.json ``resume_from``, nearest first. This is the
+    engine's own rule for reusing a stage instead of computing it
+    (../geohazard-pipeline docs/engine_interface.json cli.semantics[2], [3];
+    main.py: "reused when a completed copy exists, else computed in this
+    run"). A folder or manifest that cannot be read ends the walk: not found."""
+    seen: set[str] = set()
+    node = Path(native)
+    while True:
+        key = str(node).lower()
+        if key in seen or not node.is_dir():
+            return False
+        seen.add(key)
+        if (node / stage / "_DONE.json").is_file():
+            return True
+        try:
+            with open(node / "manifest.json", "r", encoding="utf-8") as handle:
+                manifest = json.load(handle)
+        except (OSError, ValueError):
+            return False
+        following = manifest.get("resume_from") if isinstance(manifest, dict) else None
+        if not following:
+            return False
+        node = Path(str(following))
+
+
+def reference_decision(params: dict, *, stage03_reused: bool = True) -> "tuple[str, dict | None]":
     """What becomes of orientation.reference for a reference_point / direction
     form (S1, 2026-11-21; the 'legacy_up' mode is handled by the caller).
+
+    *stage03_reused* is whether the run being redone has a completed 03_facets
+    on its resume chain (``stage_completed``; main() passes it). Without one
+    the engine computes stage 03 itself, whatever --redo says, and the rule of
+    a fresh run applies.
 
     Returns ``(REFERENCE_GIVEN, {mode: [x, y, z]})`` when the field is filled
     (as before), or the key is OMITTED - the engine's default null - with:
 
-    * ``REFERENCE_REUSED``: a redo that starts at 04_edges or later. Stage 03
-      is reused and its record decides; nothing in this invocation reads the
-      reference.
+    * ``REFERENCE_REUSED``: a redo that starts at 04_edges or later, with a
+      completed stage 03 to reuse. That stage's record decides; nothing in
+      this invocation reads the reference.
     * ``REFERENCE_UNVERIFIED``: the cloud's own normals are used and kept as
       they are (facets.input_normal_orientation 'preserve'), and either the run
       stops at 04_edges or earlier, or 'Allow unverified outward' is ticked.
@@ -544,7 +577,7 @@ def reference_decision(params: dict) -> "tuple[str, dict | None]":
 
     edges = STAGES.index("04_edges")
     redo = params.get("redo")
-    if redo in STAGES and STAGES.index(redo) >= edges:
+    if redo in STAGES and STAGES.index(redo) >= edges and stage03_reused:
         return REFERENCE_REUSED, None
     if preset_of(params) == LEGACY:
         raise AdapterError(EMPTY_REFERENCE_MESSAGE)
@@ -757,7 +790,7 @@ _CONFIG_PARSERS = {
 }
 
 
-def build_config_overrides(params: dict) -> dict:
+def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict:
     """Nest the form's flat params back into PipelineConfig sections.
 
     Every live field is written explicitly (defaults included) so a run's
@@ -850,7 +883,7 @@ def build_config_overrides(params: dict) -> dict:
     else:
         # S1: an empty reference is refused or left out as the engine's own
         # rules S2 / S7g say (reference_decision); left out = the default null
-        _outcome, reference = reference_decision(p)
+        _outcome, reference = reference_decision(p, stage03_reused=stage03_reused)
         if reference is not None:
             orientation["reference"] = reference
 
@@ -1248,8 +1281,17 @@ def main(argv: "list[str] | None" = None) -> int:
         params = json.load(handle)
     inputs = {"cloud": args.cloud, "previous_run": args.previous}
 
+    # S1: a redo reuses stage 03 only when the run being redone has a completed
+    # one on its chain - otherwise the engine computes 03 and needs the reference
+    stage03_reused = True
+    if args.action == "redo_stage" and args.previous:
+        try:
+            stage03_reused = stage_completed(_native_run_dir_of(args.previous), "03_facets")
+        except AdapterError:
+            pass                # build_cli_argv names the unusable previous run below
+
     try:
-        config = build_config_overrides(params)
+        config = build_config_overrides(params, stage03_reused=stage03_reused)
         cli_argv = build_cli_argv(args.action, params, inputs, run_dir)
     except AdapterError as exc:
         print("ERROR: {0}".format(exc), file=sys.stderr)
@@ -1265,7 +1307,7 @@ def main(argv: "list[str] | None" = None) -> int:
             print("downstream source: {0} (auto: first ticked method)".format(source), flush=True)
     if (
         str(params.get("reference_mode", "reference_point")).strip() != LEGACY_UP
-        and reference_decision(params)[0] == REFERENCE_UNVERIFIED
+        and reference_decision(params, stage03_reused=stage03_reused)[0] == REFERENCE_UNVERIFIED
     ):
         print(UNVERIFIED_REFERENCE_NOTE, flush=True)        # S1: left out on purpose
     print("geohazard_pipeline.main " + " ".join(cli_argv), flush=True)

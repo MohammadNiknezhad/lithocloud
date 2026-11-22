@@ -2619,9 +2619,11 @@ def test_the_legacy_up_redo_is_unchanged() -> None:
 
 # -- the launch: the log line, the error file, the strict loader ------------------ #
 
-def _launch(tmp_path: Path, monkeypatch, action: str, params: dict, capsys):
+def _launch(tmp_path: Path, monkeypatch, action: str, params: dict, capsys, *, previous: "Path | None" = None):
     """adapter.main() with the pipeline replaced; returns (exit code, stdout,
-    run_dir, the argv lists the pipeline was started with)."""
+    run_dir, the argv lists the pipeline was started with). A redo is launched
+    on *previous* (a native run folder); by default a previous run that
+    completed stage 03."""
     launched = []
     monkeypatch.setattr(adapter, "run_geohazard", lambda argv, run_dir=None: launched.append(argv) or 1)
     monkeypatch.setattr(adapter, "pipeline_version",
@@ -2631,8 +2633,13 @@ def _launch(tmp_path: Path, monkeypatch, action: str, params: dict, capsys):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     argv = [action, "--params", str(params_file), "--out", str(run_dir)]
-    argv += (["--cloud=" + CLOUD] if action == "run"
-             else ["--previous=" + str(_previous_run(tmp_path) / "resolved_run.json")])
+    if action == "run":
+        argv.append("--cloud=" + CLOUD)
+    else:
+        if previous is None:
+            previous = _previous_run(tmp_path)
+            _mark_done(previous, "03_facets")
+        argv.append("--previous=" + str(previous / "resolved_run.json"))
     capsys.readouterr()
     code = adapter.main(argv)
     return code, capsys.readouterr().out, run_dir, launched
@@ -2691,3 +2698,84 @@ def test_the_strict_loader_accepts_a_config_without_the_reference(
     assert cfg.facets.use_input_normals is True
     assert cfg.facets.input_normal_orientation == "preserve"
     assert cfg.orientation.allow_unverified_outward is (case == "waived_to_06")
+
+
+# -- B2, completed: the redo reuses stage 03 only when there is one to reuse ------- #
+
+def _mark_done(native: Path, stage: str) -> None:
+    (native / stage).mkdir(parents=True, exist_ok=True)
+    (native / stage / "_DONE.json").write_text("{}", encoding="utf-8")
+
+
+def test_a_stage_is_completed_when_its_done_marker_is_on_the_resume_chain(tmp_path: Path) -> None:
+    """The engine's own reuse rule (engine_interface.json cli.semantics[2], [3]):
+    <stage>/_DONE.json in the run folder, else along manifest.json resume_from."""
+    oldest = tmp_path / "a" / "2026-08-01_10-00-00"
+    middle = tmp_path / "b" / "2026-08-02_10-00-00"
+    newest = tmp_path / "c" / "2026-08-03_10-00-00"
+    for native, resume in ((oldest, None), (middle, oldest), (newest, middle)):
+        native.mkdir(parents=True)
+        (native / "manifest.json").write_text(
+            json.dumps({"input_file": "x.las", "resume_from": None if resume is None else str(resume)}),
+            encoding="utf-8")
+    assert not adapter.stage_completed(newest, "03_facets")
+    (oldest / "03_facets").mkdir()                              # the folder alone is not a completed stage
+    assert not adapter.stage_completed(newest, "03_facets")
+    _mark_done(oldest, "03_facets")                             # completed two runs back
+    assert adapter.stage_completed(newest, "03_facets")
+    assert adapter.stage_completed(oldest, "03_facets") and not adapter.stage_completed(oldest, "04_edges")
+
+    (oldest / "manifest.json").write_text(json.dumps({"resume_from": str(newest)}), encoding="utf-8")
+    assert not adapter.stage_completed(newest, "05_stereonet")  # a chain that loops ends the walk
+    (middle / "manifest.json").write_text("{not json", encoding="utf-8")
+    assert not adapter.stage_completed(newest, "03_facets")     # an unreadable manifest: not found
+    assert not adapter.stage_completed(tmp_path / "no such run", "03_facets")
+
+
+@pytest.mark.parametrize("redo", ["04_edges", "05_stereonet", "06_hazard"])
+def test_a_redo_without_a_completed_03_follows_the_run_rule(redo: str) -> None:
+    """The run being redone stopped before 03 (e.g. at 02_orientation): the
+    engine computes 03 in this invocation, so its rule S2 applies after all."""
+    def decide(**overrides):
+        params = preset_params("audited", "redo_stage", redo=redo, **overrides)
+        return adapter.reference_decision(params, stage03_reused=False)
+
+    with pytest.raises(adapter.AdapterError) as refused:
+        decide(to_stage="06_hazard")
+    assert str(refused.value) == S2_MESSAGE
+    with pytest.raises(adapter.AdapterError) as refused:
+        decide(to_stage="06_hazard", **OWN_NORMALS)
+    assert str(refused.value) == S7G_MESSAGE
+    assert decide(to_stage="06_hazard", orientation_allow_unverified_outward=True,
+                  **OWN_NORMALS) == (adapter.REFERENCE_UNVERIFIED, None)
+    assert decide(reference_xyz=REFERENCE)[0] == adapter.REFERENCE_GIVEN
+    # with a completed 03 (the default): reused, as before
+    assert adapter.reference_decision(preset_params("audited", "redo_stage", redo=redo)) == (
+        adapter.REFERENCE_REUSED, None)
+
+
+def test_main_refuses_a_redo_from_05_on_a_run_that_never_completed_03(tmp_path: Path, monkeypatch, capsys) -> None:
+    previous = _previous_run(tmp_path)                          # stage folders, no 03_facets/_DONE.json
+    params = preset_params("audited", "redo_stage", redo="05_stereonet")
+    code, out, run_dir, launched = _launch(tmp_path, monkeypatch, "redo_stage", params, capsys, previous=previous)
+    assert code == 2 and launched == []                         # stopped before launch, not after the 03 prompts
+    assert (run_dir / "adapter_error.txt").read_text(encoding="utf-8") == "ERROR: " + S2_MESSAGE + "\n"
+
+
+def test_main_reads_the_resume_chain_of_the_run_being_redone(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The picked run is itself a redo run: it holds only the stages it
+    recomputed, and its completed 03 is one run back on the chain."""
+    older = tmp_path / "older_studio_run" / "2026-08-19_09-00-00"
+    older.mkdir(parents=True)
+    (older / "manifest.json").write_text(json.dumps({"input_file": "x.las"}), encoding="utf-8")
+    _mark_done(older, "03_facets")
+    previous = _previous_run(tmp_path)
+    (previous / "manifest.json").write_text(
+        json.dumps({"input_file": r"D:\clouds\cloud.las", "resume_from": str(older)}), encoding="utf-8")
+
+    params = preset_params("audited", "redo_stage", redo="05_stereonet")
+    code, out, run_dir, launched = _launch(tmp_path, monkeypatch, "redo_stage", params, capsys, previous=previous)
+    assert len(launched) == 1                                   # 03 is reused from the chain: no reference needed
+    config = json.loads((run_dir / "config_overrides.json").read_text(encoding="utf-8"))
+    assert "reference" not in config["orientation"]
+    assert adapter.UNVERIFIED_REFERENCE_NOTE not in out
