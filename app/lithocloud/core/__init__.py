@@ -12,6 +12,7 @@ presets    load + validate an action's named presets against its params (A4)
 runs       create run folders, write ``manifest.json`` / ``_DONE.json``
 artifacts  write + read ``provenance.json``; scan a workspace for lineage
 project    create / load ``project.json``
+form_state the last state of each action's form, per project (A5)
 """
 
 from .artifacts import (
@@ -20,6 +21,22 @@ from .artifacts import (
     read_provenance,
     scan_project,
     write_provenance,
+)
+from .form_state import (
+    FORM_STATE_DIRNAME,
+    FORM_STATE_FILENAME,
+    FORM_STATE_SCHEMA,
+    ActionState,
+    FormStateError,
+    FormStateStore,
+    action_key,
+    artifact_entry,
+    entry_target,
+    file_entry,
+    form_state_path,
+    restore_preset,
+    restore_values,
+    usable_input_entries,
 )
 from .manifest import (
     ARTIFACT_TYPES,
@@ -126,4 +143,19 @@ __all__ = [
     "create_project",
     "load_project",
     "save_project",
+    # form state (A5)
+    "FORM_STATE_DIRNAME",
+    "FORM_STATE_FILENAME",
+    "FORM_STATE_SCHEMA",
+    "ActionState",
+    "FormStateError",
+    "FormStateStore",
+    "action_key",
+    "artifact_entry",
+    "entry_target",
+    "file_entry",
+    "form_state_path",
+    "restore_preset",
+    "restore_values",
+    "usable_input_entries",
 ]
