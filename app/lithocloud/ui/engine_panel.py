@@ -989,11 +989,19 @@ class EnginePanel(QWidget):
                     self._show_preset_status(name, seen or differs)
             for key, picker in self._pickers.items():
                 if live_inputs is not None and key not in self._pending_inputs:
-                    picker.set_state(
-                        offered.get(key, []),
-                        _refreshed(picker, live_inputs.get(key)),
-                        keep_empty=key in live_empty,
-                    )
+                    value = _refreshed(picker, live_inputs.get(key))
+                    if (
+                        not picker.slot.multiple
+                        and isinstance(value, Artifact)
+                        and picker.artifact(value.artifact_id) is None
+                    ):
+                        # the chosen artifact is not in the refreshed project: it
+                        # stays on record and the slot waits for it, empty, exactly
+                        # as it does after a restart - never another artifact
+                        self._pending_inputs[key] = artifact_entry(value.artifact_id)
+                        picker.set_state(offered.get(key, []), None, keep_empty=True)
+                        continue
+                    picker.set_state(offered.get(key, []), value, keep_empty=key in live_empty)
                     continue
                 dropped += self._restore_input(
                     key, picker, state.inputs.get(key, _ABSENT), offered.get(key, [])

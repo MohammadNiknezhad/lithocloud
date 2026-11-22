@@ -718,3 +718,46 @@ def test_a_file_dropped_as_missing_does_not_come_back_from_the_session(qtbot, en
     assert panel.picker("previous").value() is None
     assert panel.picker("previous").externals() == []
     assert panel.state_note == "1 saved setting was no longer valid and was reset."
+
+
+def test_a_chosen_artifact_that_leaves_the_refreshed_list_is_waited_for(qtbot, engine, tmp_path: Path) -> None:
+    """Within a session too: the slot never takes another artifact, and the
+    choice is still on record when the artifact is back."""
+    workspace = tmp_path / "ws"
+    panel = open_panel(qtbot, engine, FormStateStore(workspace))
+    panel.picker("cloud")._combo.setCurrentIndex(2)                # the operator chooses s3
+    panel.picker("previous")._combo.setCurrentIndex(1)             # and a__stats
+
+    panel.set_artifacts([])                                        # e.g. runs/ unreachable for a moment
+    assert panel.picker("cloud").value() is None and panel.picker("previous").value() is None
+    panel.set_artifacts(ARTIFACTS)
+    assert snapshot(panel)["slots"]["cloud"] == "artifact:s3"      # not s1, the first entry
+    assert snapshot(panel)["slots"]["previous"] == "artifact:a__stats"
+
+    without_s3 = [a for a in ARTIFACTS if a.artifact_id != "s3"]
+    panel.set_artifacts(without_s3)                                # other artifacts remain
+    assert panel.picker("cloud").value() is None                   # empty, not another artifact
+    panel.save_form_state()
+    assert FormStateStore(workspace).get("fixture/run").inputs["cloud"] == {"artifact": "s3"}   # still on record
+    panel.set_artifacts(ARTIFACTS)
+    assert snapshot(panel)["slots"]["cloud"] == "artifact:s3"
+
+    panel.set_artifacts(without_s3)
+    panel.picker("cloud")._combo.setCurrentIndex(0)                # the operator picks s1 instead
+    panel.set_artifacts(ARTIFACTS)
+    assert snapshot(panel)["slots"]["cloud"] == "artifact:s1"      # and that choice stands
+
+
+def test_a_studio_that_only_shows_an_action_does_not_undo_another_studios_run(qtbot, engine, tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    seed = open_panel(qtbot, engine, FormStateStore(workspace))
+    seed.form.widget("iters").setValue(11)
+    seed.save_form_state()
+
+    idle = open_panel(qtbot, engine, FormStateStore(workspace))    # two studios on one project
+    busy = open_panel(qtbot, engine, FormStateStore(workspace))
+    busy.form.widget("iters").setValue(44)
+    busy._run_button.click()                                       # Run saves what was launched
+    idle.set_artifacts(ARTIFACTS)                                  # a refresh in the idle studio
+    idle.save_form_state()                                         # and it closes, untouched
+    assert FormStateStore(workspace).get("fixture/run").values["iters"] == 44
