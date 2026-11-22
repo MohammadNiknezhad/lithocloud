@@ -1,476 +1,493 @@
-# engine-geohazard v2 — specification (Step 2, for approval)
+# engine-geohazard v2 — specification for the engine at `53e43ff` (Step 2, for approval)
 
 **Status: DRAFT for Mohammad's approval — no implementation before sign-off (Rule 2).**
-Written 2026-11-08 from the Step 1 gap analysis (`docs/specs/geohazard-v2-gap-analysis.md`, read-only,
-against `../geohazard-pipeline` at `dd806ff`) and Mohammad's answers to its §13 open decisions
-(ledger in §0.2). Supersedes `docs/specs/engine-geohazard.md` (v1, written for the pre-audit
-pipeline `ab18f61`). Follows `docs/architecture.md` v1.0 + A1/A2 and the conventions of
-`engine-ricp-v2.md` / `engine-ricp-project.md`.
+Written 2026-11-22. It **replaces** the earlier text of this file (written 2026-11-08 for pipeline
+`dd806ff`; git keeps it). It is built on two read-only analyses, which stay the reference for every
+detail and citation and are not repeated here:
 
-Rule 1 (restated): **the adapter adapts to the pipeline.** Nothing in `../geohazard-pipeline` is
-modified from this project. Everything below cites that repo at `dd806ff`; a later pipeline change goes
-through its own audit protocol and then through a new gap check here.
+- **GA1** = `docs/specs/geohazard-gap-analysis-d338a77.md` (Step 1, 13 sections + appendix);
+- **GA2** = `docs/specs/geohazard-gap-analysis-53e43ff-delta.md` (Step 1b: the delta to `53e43ff`, the
+  Slope-face mapping verified by runs).
+
+Baselines: lithocloud `main` = `203cdcf` (geohazard plug 1.3.2; shell with presets A4 and the
+remembering form A5); `../geohazard-pipeline` `HEAD` = `53e43ff` (F-5a). Engine interface:
+`docs/engine_interface.json`, schema `engine-interface-1` — below **EI** — 196 keys, 36 cross-field
+rules, 29 stage rules, 23 prompts, 2 decision points, 144 outputs.
+
+**Rule 1.** The adapter adapts to the pipeline. Nothing in `../geohazard-pipeline` is modified from
+this project. **Rule 3 (new, from the briefing).** No key name, question, file name, default or range
+is typed by hand in lithocloud: it is read from EI. What EI does not contain (labels, grouping, the
+fixed wording) lives in one small hand-written overlay file, and a test proves every path in it
+exists in EI.
 
 ---
 
 ## 0. Summary and decisions
 
-### 0.1 What v2 does, in one paragraph
+### 0.1 What this builds, in one paragraph
 
-LithoCloud runs the audited geohazard pipeline as a subprocess (`python -u -m geohazard_pipeline.main`)
-over pipes and **drives the pipeline's own console prompts** (Option A): routine prompts (column
-mapping, spacing, CRS, radius, normals, invert, friction, density radius) are answered mechanically
-with the engine's own proposal; the two human decisions — stage-03 joint-set adoption and stage-05
-set roles — are shown as **decision panels** that display the evidence the pipeline already writes
-(criteria plots, stereonets, the K table, the candidate-set table) and translate clicks into the
-pipeline's prompt grammar. The settings panel **is** the config: the adapter builds the strict JSON
-from the form (never by hand), records it in the run folder, and the shell can show, export and
-import it. Two presets, "Audited (default)" and "Legacy reproduction (Aug 2026)", come from
-Mohammad's own example files and are recorded in provenance. The shell gains only engine-agnostic
-features (driven interactive mode, a generic prompt panel, presets, two field types, pre-flight
-warnings); all geohazard knowledge stays in `engines/geohazard/`.
+The geohazard plug is **generated from the engine's own interface description**: the form (every
+default-mode key, grouped as Mohammad asked), the two presets (his two example files, field for
+field), the prompt handling and the result list all come from EI plus one overlay. The engine runs
+as its own process (`python -u -m geohazard_pipeline.main`). First it keeps the console window; then
+LithoCloud **drives the questions itself**: routine questions are answered from the form, the
+data-dependent confirmations (column mapping, spacing, CRS, the global face) appear in a small
+"input check" dialog, and the two human decisions — joint sets (stage 03) and set roles (stage 05) —
+appear as **panels** with the evidence the engine wrote, never answered automatically. Progress is
+read from the engine's `progress.json`. Results are shown inside LithoCloud (figures, tables,
+records) with the fixed wording beside them. The shell gains only engine-neutral features; every
+piece of geohazard knowledge stays in `engines/geohazard/`.
 
-### 0.2 Decision ledger (gap analysis §13 → Mohammad, 2026-11-08)
+### 0.2 Decision ledger
 
-| # | decision | outcome |
-|---|---|---|
-| 1 | Option A or B | **A** — drive the pipeline's prompts over pipes, `python -u`. B is impossible for stage 03 (fails closed before the evidence is written). The `--resume --redo 05_stereonet --yes` loop stays as the fallback for roles (Advanced). |
-| 2 | Interpreter | **stay on rockslope; add `psutil` to `environment.yml`** (approved per CLAUDE.md rule 7). No per-engine interpreter. |
-| 3 | `exclude_sets` empty | **send `[-1]`** (exclude nothing, recorded). A separate tick *Also ask about exclusion* sends `[]` so the roles panel offers `x`. |
-| 4 | Presets | **shell feature** (per-action `presets.json`, selector, preset name in the run manifest). |
-| 5 | Keep `--yes` | **yes, in Advanced** (`batch_yes`), for batch reruns with `adopt` and the family lists filled. Driven mode is the default. |
-| 6 | Ship the four-family synthetic cloud in `data_samples/` | **declined.** The smoke test builds it at test time from the sibling repo's own test module (§2.9). |
-| 7 | Friction default | **34.0°**, as a *preset* value — the Audited preset equals `configs/default_example.json` field for field. |
-| 8 | Reference point entry | **`xyz_point` field (three numbers + Browse) now**; true picking waits for the v2 viewer; the 10× extent check **warns, never refuses**. |
-| 9 | Redo | **one `redo_stage` action** with a stage-aware pre-flight warning (§2.7). |
-| 10 | Memory guard | **warn only, never refuse.** Pre-flight shows the point count and the docs' own numbers; the operator decides (and may choose `to_stage = 04_edges`). |
-| 11 | Legacy preset and `use_input_normals` | preset leaves it to the form (default `false`); the preset warning says "set *Use the cloud's own normals* for the published walls". |
-| 12 | Config record Export / Import | **yes** (Preview / Export / Import buttons, §1.4). |
-| 13 | Register the labelled clouds | **declined — none registered.** They stay in the run folder on disk; the run log prints their paths. |
-| 14 | Fix the current plug first | **yes — v2 commit 1, plug only** (§2.1), so the engine runs again under the console path before any shell work. |
+"M" = decided by Mohammad (date). "B" = stated in his briefing of 2026-11-22. "R" = recommendation
+of GA1 §13 / GA2 §F, adopted here unless Mohammad objects when approving.
+
+| # | decision | outcome | source |
+|---|---|---|---|
+| 1 | Drive the engine's own questions over pipes (not a two-phase `--yes` design) | yes | B §5, M 2026-11-08 |
+| 2 | Engine started as a subprocess from the pipeline root, `-u`, `PYTHONIOENCODING=utf-8`, config written ASCII | yes | B §4, R (GA1 13.2) |
+| 3 | Interpreter: rockslope (no Anaconda base, no per-engine interpreter) | yes | R (GA1 13.16) |
+| 4 | The form is generated from EI + `form_overlay.json`; the adapter refuses a missing EI or another schema; `commit` is never compared | yes | B §2, R (GA1 13.8, 13.9) |
+| 5 | Audited preset = `configs/default_example.json` at `53e43ff`, field for field: gains `joint_sets.fit_on: clean` and `kinematics.overhang_tolerance_deg: 5` (both change results) and four keys at engine default | yes | B §0, §3, §10 |
+| 6 | Legacy preset = `configs/legacy_reproduction.json`: gains `stereonets.enabled: false` | yes | R (GA1 13.1) |
+| 7 | A third engine preset "Working set" (Audited + three methods + all sets are joints) until user presets exist | **to confirm** (default yes) | B §3 |
+| 8 | `facets.verify_input_normals` is not shown and never sent | yes | M 2026-11-22 |
+| 9 | "Input check" dialog for 01 mapping, 01 spacing, 02 CRS / local frame, instead of automatic answers | yes | B §5, R (GA1 13.4) |
+| 10 | The global face (05) is shown for confirmation unless fixed in the form | yes | M 2026-11-22 |
+| 11 | Slope face Local / Global: one form control, mapping in one place, Audited only, hides its three underlying fields under Global | yes | B §10, verified GA2 §E |
+| 12 | Overhang tolerance: frequently used, Audited only, label "Overhang tolerance (deg)", the wanted sentence in the help | yes | B §10, R (GA2 N1) |
+| 13 | The five legacy switches sit in the Legacy group, never in Advanced | yes | R (GA1 13.7) |
+| 14 | Remove `engines/geohazard/progress.py` (G3d); progress comes from the engine's `progress.json` | yes | R (GA1 13.3) |
+| 15 | Redo rule: the adapter computes the earliest stage a changed setting feeds and never lets a later `--redo` pass; whole config always sent; lineage check | yes | B §4, R (GA1 13.11) |
+| 16 | Results registered per §1.10; only the 06 labeled cloud is registered (optional, off by default); no `.pdf`, no internal arrays | yes | R (GA1 13.12, GA2 E5) |
+| 17 | Wording rules W1–W8 (§1.11) are shown beside the results: needs output captions in the shell | yes | B §9, R (GA1 13.13) |
+| 18 | Pre-launch checks for the rules the loader or a stage would only report later (§1.12) | yes | R (GA1 13.10) |
+| 19 | Memory note: the documented 40 GB wall figure + "about 1 M points: roughly an hour for six stages (operator's experience)"; warn only, with a one-click "Stop after 04_edges" | yes | M 2026-11-22, 2026-11-08 |
+| 20 | pyproj added to `environment.yml` (LAS CRS test fixture) | yes | M 2026-11-22 |
+| 21 | User presets ("Save the current form as a preset") stored in the project workspace, full snapshots | yes | B §3, R (GA1 13.19) |
+| 22 | The form remembers its values | **done** (A5, session S1) | M 2026-11-22 |
+| 23 | Empty reference allowed for a run that stops before 03 | yes | R (GA2 N6) |
+| 24 | "Run unattended" (`--yes`) is offered only when the form already holds `joint_sets.adopt` and either all-sets-are-joints or the family declarations | yes | B §5 |
+| 25 | Fixtures: Columns, wall75 (+ wall93 for the overhang status), multi-facet (+ its LAS twin), four-family; built at test time from the pipeline's own generators; no wall runs | yes | R (GA1 13.15, GA2 E.0) |
+| 26 | Pipeline findings (§6) are sent to the pipeline project as a list; nothing is fixed here | yes | R (GA1 13.14, GA2 N7) |
 
 ### 0.3 Boundaries
 
-| lives in the **shell** (`app/lithocloud/`) | lives in the **plug** (`engines/geohazard/`) |
+| engine-neutral **shell** (`app/lithocloud/`) | **plug** (`engines/geohazard/`) |
 |---|---|
-| driven interactive mode: pipes, `-u`, anchor matching, auto answers, generic prompt panel, unexpected-prompt fallback, cancel, stderr capture | the prompt list (`prompts_run.json`): anchors, which are auto-answered and with what, which open a panel, the panel's evidence globs and answer buttons |
-| presets: `presets.json` loader, selector, manifest field | the two preset files' values (transcribed from the pipeline's examples) |
-| field types `record_list`, `xyz_point` | which params use them and their bounds |
-| pre-flight hook: runs the engine's declared pre-flight command, shows warnings in a dialog (Run anyway / Cancel), shows/exports the returned config, imports a JSON through the engine's import command | pre-flight logic: build the config, reference-point check, point-count warning, redo diff against the chain's `config_used.json`; import logic: JSON → form values with the strict loader's own refusals |
-| artifact registration from `outputs.json` (unchanged) | which files are registered under which key (§2.8) |
+| driven mode: pipes, unterminated-line prompt detection, answers, transcript, cancel, failure text | the prompts file generated from EI: anchors, which class each question is, the answer buttons, the evidence |
+| the prompt panel (check layout and decision layout), figure / table viewers | the K table built from `per_k.csv` + `criteria.csv`; what a row click fills |
+| progress display from a file the engine writes (manifest `progress:` block) | the mapping of `progress.json` fields (identity) |
+| result views; output labels and captions shown beside results | which files form which result, their order, the fixed wording W1–W8 |
+| presets (A4), user presets, the remembering form (A5), field types | the form, the presets' values, the controls that are not config keys |
+| pre-flight hook, config view, export / import | every check; building the config; reading a config back |
 
-Science stays out of the shell: the shell never parses `per_k.csv`, never knows what "valid K" means,
-and never chooses anything. It displays what the pipeline printed and wrote and sends what the
-operator clicked.
+The shell never reads a geohazard CSV for meaning, never knows what a valid K or a face status is,
+and never chooses anything.
 
 ---
 
-## Part 1 — Shell changes (engine-agnostic)
+## 1. The plug — design
 
-### 1.1 Driven interactive mode (gap §11.1, size L)
+### 1.1 Files
 
-**Manifest (additive, schema v1 kept).** An action may declare `prompts: <file>` (a JSON file beside
-`engine.yaml`). When present, `interactive` must be `true` and the shell runs the action in *driven*
-mode instead of the detached console. Actions without `prompts` behave exactly as today (console
-window or background `QProcess`). `manifest.py` validates: file exists, schema 1, anchors unique and
-non-empty.
+```
+engines/geohazard/
+  engine.yaml              manifest (hand-written; outputs/prompts/progress blocks included)
+  form_overlay.json        the ONLY hand-written field knowledge: label, place, order,
+                           visible_when, widget, choice labels, controls, redo stage per key,
+                           preset metadata, wording W1-W8, output keys and captions
+  tools/gen_params.py      generator: EI + overlay -> the generated files below (byte-pinned)
+  params_run.json          generated
+  params_redo.json         generated
+  presets_run.json         generated (from the two example configs + overlay)
+  prompts_run.json         generated (from EI prompts + overlay)        [driven mode]
+  adapter.py               run / redo_stage / stereonets / preflight / import_config / evidence
+```
 
-**`prompts_<action>.json` schema v1**
+Generator rules (GA1 §3.3): it refuses a schema other than `engine-interface-1`, an overlay path EI
+does not know, an EI key with no placement, a label over 28 characters, a `visible_when` whose
+controller is not a field. Type, default, choices, range, unit and help text (`meaning`) come from
+EI and are never retyped; open bounds use the inclusive ε convention of G1. The committed generated
+files equal the generator's output byte for byte (existing test).
+
+At run time the adapter reads `<pipeline>/docs/engine_interface.json` before anything else: missing
+file or other schema → exit 2 with `adapter_error.txt` ("this plug speaks engine-interface-1; found
+…"); every path it is about to write must exist in EI (drift guard). `commit` is recorded, never
+compared.
+
+### 1.2 The form (briefing §10; types, defaults and ranges from EI)
+
+**Frequently used**, in this order (labels ≤ 28 characters; the long text is the help):
+
+| field | EI path / meaning | notes |
+|---|---|---|
+| Run up to stage | `--to` | hint on 04: "stop here for big clouds; continue later" |
+| Orientation reference, Reference point (E N Z) | `orientation.reference` (point or direction) | rule of §1.12 (S2 / S7g); 3-number field with Browse when the shell has it |
+| Use the cloud's normals | `facets.use_input_normals` | always written (the engine's Enter needs the key given); `facets.input_normal_orientation` directly under it |
+| Fit joint sets on | `joint_sets.fit_on` (all \| clean) | Audited only (X24); help says clean = edge-free facets and that 03 then runs 04's edge detection |
+| Watson / Spherical K-means / GMM | `joint_sets.methods` | as today |
+| K mode, Fixed K, Max K | `joint_sets.k_mode`, `.fixed_k`, `.k_max` | as today |
+| the four criteria | `joint_sets.criteria` | bootstrap labelled "slow — doubles stage 03" |
+| Min chain length (m) | `edges.min_chain_length_m` | |
+| six wedge categories | `stereonet.wedge_edge_categories` | Audited only |
+| Excluded sets | `stereonet.exclude_sets` | rows; empty = `[-1]`; an entry without id = an axial target |
+| Friction angle (deg) | `kinematics.friction_deg` | preset 34; help names the engine's own 30 |
+| All sets are joints | `kinematics.all_sets_are_joints` | Audited only; hides the face-surface family list (X20) |
+| Slope face used in the tests | control `slope_face` (§1.3) | Audited only |
+| Global face override | `stereonet.face_override_dip_dipdir` (two numbers) | shown next to the control; given → the 05 face question is not asked |
+| Overhang tolerance (deg) | `kinematics.overhang_tolerance_deg` 0–20 | Audited only (X35); help = GA2 N1 text |
+| Set probability | `kinematics.set_probability` | help carries W4 |
+| Direct toppling | `kinematics.direct_toppling` | help carries W5 |
+| Edge-free stereonets, Stereonet DPI | `stereonets.enabled`, `stereonets.dpi` | |
+| Grid cell (m) | `hazard.grid_cell_m` | |
+
+**Advanced** (collapsed): every other default-mode key, one group per EI block (ingest, orientation,
+facets, joint_sets, edges, convexity, sectors, stereonet, kinematics, hazard, point_density,
+stereonets, top level), generated from EI; labels from the overlay. `joint_sets.adopt` and the two
+family lists stay here. `kinematics.face_side_margin_deg` keeps its field; its help gains "no effect
+when the overhang tolerance is above 0".
+
+**Legacy** (shown only under the Legacy preset): the 14 legacy-only keys and the five legacy
+switches with their waivers; each waiver off unless the preset sets it, with its plain warning.
+
+**Adapter-owned, never fields:** `progress.*` (left at engine defaults: file on, console auto),
+`assume_yes` (never written; `--yes` is a command-line flag), `facets.verify_input_normals` (never
+written), the deprecated aliases.
+
+**Run options (not config):** Run unattended (`--yes`, §1.12 rule), Accept input proposals (driven
+mode, §1.6), Tag.
+
+Write rule: a hidden field is never written; an empty text field omits its key; every pre-answer
+key of a question LithoCloud answers with Enter is written explicitly, even at its default (GA1
+§4.1 note) — including `facets.use_input_normals` and `facets.flip_normals` under both presets.
+Presence-sensitive keys follow EI's `presence_sensitive` list.
+
+### 1.3 Controls that are not config keys — "Slope face used in the tests"
+
+One overlay entry is the single place of the mapping (GA2 N2), verified on two fixtures at two
+overhang settings (GA2 E1–E7):
 
 ```json
-{
-  "schema": 1,
-  "prompt_tail": [": ", "] "],
-  "settle_ms": 1500,
-  "prompts": [
-    {"id": "mapping", "anchor": "Accept mapping?", "mode": "auto", "answer": "y"},
-    {"id": "review", "anchor": "[enter = accept | k N", "mode": "panel",
-     "title": "Joint-set adoption (stage 03)",
-     "header_regex": null,
-     "evidence": {"figures": ["**/03_facets/joint_sets/*/criteria_*.png",
-                              "**/03_facets/joint_sets/*/stereonet_*.png"],
-                  "tables":  ["**/03_facets/joint_sets/*/per_k.csv", "..."]},
-     "answers": [
-       {"label": "Adopt a method's fit at K", "template": "{method} {K}",
-        "fields": [{"key": "method", "type": "choice", "choices": ["watson", "spherical_kmeans", "gmm"]},
-                   {"key": "K", "type": "int", "min": 1}]},
-       {"label": "Keep the model shown", "template": ""},
-       {"label": "Accept the selected valid K", "template": "accept"},
-       {"label": "Refit with N sets", "template": "k {N}", "fields": [{"key": "N", "type": "int", "min": 1}]},
-       {"label": "Merge sets", "template": "m {ids}", "fields": [{"key": "ids", "type": "int_list", "min_items": 2}]},
-       {"label": "Undo", "template": "u", "terminal": false}
-     ]}
-  ]
-}
+{"control": "slope_face", "label": "Slope face used in the tests",
+ "choices": ["local", "global"], "default": "local", "place": "frequent", "presets": ["audited"],
+ "writes": {"global": {"sectors.min_local_face_points": 1000000000,
+                       "kinematics.local_face_fallback": "global"}},
+ "hides":  {"global": ["sectors.local_face_radius_m", "sectors.min_local_face_points",
+                       "kinematics.local_face_fallback"]},
+ "earliest_stage": "05_stereonet"}
 ```
 
-Field semantics: `anchor` = a substring matched against the **current partial line** (prompts end in
-`: ` or `] ` without a newline; the reader keeps the unterminated tail of stdout and tests it on every
-chunk). `mode: auto` → the shell writes `answer + "\n"` at once and logs `[auto] <anchor> → <answer>`.
-`mode: panel` → the shell opens the generic prompt panel (§1.2) and writes the composed answer when the
-operator confirms. `header_regex` (optional, named groups) is applied to the prompt line to fill the
-panel header (e.g. the candidate set id and its angle). `answers[].enabled_when` (optional substring)
-greys an answer unless the prompt text contains it (used for `x = exclude`). `terminal: false` marks
-answers after which the same prompt will return (undo/refit/merge); the panel stays open and refreshes
-its console pane. `settle_ms`: if the unterminated tail ends with a `prompt_tail` and no anchor matched
-for `settle_ms`, the shell opens the **unexpected-prompt panel** — the tail text, the last 40 console
-lines, a free-text answer and Cancel — so a prompt added to the pipeline later can never hang a run
-silently.
+- Local (default): the three underlying fields keep the operator's values. Global: the adapter
+  writes exactly the two values above; the three fields are hidden. A test pins both.
+- Not shown under the Legacy preset and nothing written there (GA2 N2 option a).
+- Help text (GA2 N3): "Local (the audited default) follows the wall as it turns and leans: each edge
+  and facet is tested against the face around it. Global treats the whole wall as one flat face:
+  overhanging parts and changes of direction are ignored. Use Global for short straight walls, or to
+  compare with a single-slope analysis (for example Dips); 'Global face override' then sets that
+  slope. If the whole wall leans out past the overhang tolerance, nothing is tested in either mode.
+  The per-sector rows of the tables and the stage-06 cell faces are the same in both."
+- One run = one choice. The other choice for an existing run = the redo action from 05 (a second run
+  folder). Import reads a config back as Global only when both values match exactly.
+- A results view of a Global run says "tested against the global face <dip>/<dipdir>" (from
+  `face_source_counts_all` and `face_orientation.json`), not the engine's "fallback" wording.
 
-**Process plumbing (`job_runner.py`, third launch path).** `QProcess`, `SeparateChannels`, stdin kept
-open; the rendered command with `-u` comes from the manifest as today (`{python}` = `sys.executable`,
-decision D2). stdout feeds the console pane and the anchor matcher; stderr is appended to the log
-tagged `[stderr]` and its last block is kept as the **failure text**. On a non-zero exit the job panel
-shows that text (the pipeline's `SystemExit` messages are its fail-closed explanations) in addition to
-`adapter_error.txt` when present. The pipeline's own `unusable answer ...` lines are shown in the
-panel's console pane; the re-asked prompt matches the same anchor and the panel simply stays open.
-Cancel = close stdin, then the existing tree-kill; status CANCELLED as today.
+### 1.4 Presets
 
-**Answer validation before writing.** Panel fields are typed (`int`, `float`, `choice`, `int_list`,
-`text`) with bounds; the shell writes only a fully filled template. Auto answers are constants from
-the prompts file. This keeps the pipeline's "3 unusable answers → SystemExit" rule from ever being
-reached by the UI.
+Generated from the two example configs at the checked-out pipeline + overlay metadata:
 
-**Record.** The shell appends every answer to `<run_dir>/prompt_log.jsonl` (`{t, prompt_id, anchor,
-mode, answer}`) and registers it as a `report` artifact (`prompt_log`). The pipeline records the
-decisions themselves in its own manifest; this log is the UI-side trace.
+- **Audited (default)** = `configs/default_example.json`: now includes `joint_sets.fit_on: clean`,
+  `kinematics.overhang_tolerance_deg: 5`, and the four keys at engine default
+  (`all_sets_are_joints false`, `set_probability true`, `direct_toppling true`,
+  `stereonets.enabled true`). `orientation.reference` stays the operator's.
+- **Legacy reproduction (Aug 2026)** = `configs/legacy_reproduction.json` (+ `stereonets.enabled:
+  false`). Warning text gains the three legacy facts of GA1 §9b.2 (an undefined test counts as "not
+  feasible" there; the published panel titles; no set probability or direct toppling).
+- **Working set** (decision 7): Audited + the three methods + `all_sets_are_joints true`.
 
-### 1.2 Generic prompt panel (gap §11.2, size L)
+The two equivalence tests (every key the example file sets is sent with the same value; every extra
+key equals the EI default) must pass again; they are the proof of decision 5 and 6.
 
-One widget class, configured entirely by the prompt entry; no engine import.
+### 1.5 Starting the engine
 
-- **Console pane**: the stdout text printed since the previous prompt (the pipeline prints its method
-  table, the per-method summary, the figure paths and the set table right before the review prompt;
-  the candidate-set table before each role question). Monospace, read-only, auto-scrolled to the
-  prompt line.
-- **Evidence tabs**: one tab per file matched by the `figures` globs (PNG viewer: fit / 100% / zoom,
-  Open externally) and one per `tables` glob match (CSV grid, sortable, no interpretation). Globs are
-  resolved under the **studio run folder** with `**` (the native run is nested there). Tabs are
-  labelled by the file's parent folder + name (`watson / criteria_watson.png`). Files that do not
-  exist yet are simply absent; the panel re-globs when it refreshes after a non-terminal answer.
-- **Answer area**: one button per `answers[]` entry with its fields inline; the composed answer is
-  shown verbatim ("will send: `watson 4`") before *Send*. `enabled_when` and `terminal` as in §1.1.
-- **Header**: `title` and the `header_regex` groups, if any.
-- The panel never pre-selects anything (DECISION_J2 addendum 2026-11-06: the UI may show the
-  criteria's suggestions, never auto-select K). The pipeline's `*` / `(selected)` marks are visible in
-  the console pane as printed.
+The adapter builds the config (ASCII JSON, `ensure_ascii=True`) into the studio run folder and
+starts `[sys.executable, "-u", "-m", "geohazard_pipeline.main", <cloud>, "--config", <json>,
+"--runs-dir", <studio run folder>, "--to", <stage>, "--tag", <preset or tag>
+[, "--resume", <run>, "--redo", <stage>] [, "--yes"]]` with cwd = the pipeline root and
+`PYTHONIOENCODING=utf-8`; stdin and stdout are inherited, stderr is captured and copied through. No
+in-process run, no `_HHMMSS` tag suffix (each job has its own `--runs-dir`).
 
-Three panels in the geohazard prompts file use this one class: adoption (review), adoption
-confirmation (`s`/`b`/`q`), roles (`j`/`f`/`u`[/`x`]) and the role justification (free text, Enter =
-none). The free-text `text` field type also serves the justification prompt.
+Exit mapping (EI `cli.exit`): 0 → DONE; 1 with no `Traceback` on stderr → the engine **refused**:
+the message is shown **unchanged** (monospace; the loader lists every error line in one message) and
+saved to `adapter_error.txt`; 1 with `Traceback` → crash (FAILED, the tail saved); 2 → usage error
+(a plug bug). Operator stops are CANCELLED, not FAILED: `q` at the adoption confirmation, `q` at
+the column mapping, "stop" at the 02 frame menu, and Cancel in the UI.
 
-### 1.3 Presets (gap §10, §11.3, size M)
+Actions: `run`; `redo_stage` ("Continue / redo a run"); **`stereonets`** — new, non-interactive:
+`python -m geohazard_pipeline.tools.stereonets "<run>"` for a run whose 04 was reused, whose
+diagnostic failed, or that predates S-1 (GA1 §8.5).
 
-- `presets_<action>.json` beside the params file, declared in the manifest as `presets: <file>`:
-  `{"schema": 1, "default": "<name>", "presets": {"<name>": {"label", "warning" (optional),
-  "values": {param_key: value}}}}`. Values must be keys of the action's params file; the loader
-  refuses unknown keys.
-- Engine panel: a *Preset* combo above the form; choosing one applies `values` through the existing
-  `set_values` (hidden fields keep values, A2) and shows `warning` as a one-line amber note under the
-  combo. Editing any field after that leaves the combo on the preset name but shows "(modified)".
-- Provenance: `preset` (name) and `preset_modified` (bool) are written into the run `manifest.json`
-  and appended to the run tag (`<engine>_<action>` folders become `..._geohazard_run_audited`).
-- A param may carry `"visible_when": {"field": "preset", "in": [...]}` because `preset` is exposed
-  to the form as a virtual read-only field; this is how the legacy-only block appears only under the
-  Legacy preset.
+### 1.6 The 23 questions (generated `prompts_run.json`; classes per briefing §5)
 
-### 1.4 Pre-flight, preview, export, import (gap §9.3, §11.7-9, §10; size S-M)
+Anchors, templates and conditions come from EI `prompts[*]`; a question is detected as an
+**unterminated last line containing the anchor** (`anchor in line`, never `endswith`; GA1 §4.3).
 
-Engine-agnostic hook; all logic in the adapter.
+| class | questions | what LithoCloud does |
+|---|---|---|
+| (a) from the form | 03 normal radius, 03 normals source, 03 invert, 05 friction, 06 density radius (both modes), the four legacy 04/05 questions | the adapter has written the pre-answer key; the driver sends Enter. Questions the form suppresses are never asked. |
+| (b) input check | 01 mapping (+ index), 01 spacing (+ out-of-band confirmation), 02 CRS trust / projected, 02 local-frame menu (+ angle), **05 global face** | a small dialog shows the engine's proposal (its console lines) with the valid answers as buttons and typed fields; nothing is sent until the operator confirms. With "Accept input proposals" ticked for the run, the 01/02 questions are answered with the proposal automatically — **never** the 02 frame menu and **never** the 05 face. |
+| (c) decision panel | 03 joint-set review + adoption confirmation; 05 set role + justification | §1.7; never answered automatically |
+| (d) unknown | any unterminated line that matches no anchor | stop feeding stdin, show the console, let the operator type; never guess |
 
-- Manifest, per action (optional): `preflight: <command template>` and `import_config: <command
-  template>`, rendered like `run.command` (same placeholders plus `{json_file}` for import).
-- **Run** with `preflight` declared: the shell writes `params.json`, runs the pre-flight command
-  synchronously (timeout 60 s, spinner), and reads `<run_dir>/preflight.json`:
-  `{"ok": bool, "warnings": [str], "errors": [str], "config": {...}, "notes": [str]}`. Errors →
-  a dialog, no run. Warnings → a dialog listing them with *Run anyway* / *Cancel*. `config` → shown
-  read-only in a *Config* tab of the engine panel (the exact JSON the run will receive).
-- **Preview config** button = pre-flight without launching (into a temporary folder); **Export…**
-  saves that JSON where the operator chooses. **Import…** picks a JSON file, runs `import_config`,
-  and applies the returned `{"values": {...}}` through `set_values`; a returned `{"error": str}` is
-  shown verbatim (the adapter passes the strict loader's own wording through).
-- Nothing here is geohazard-specific; ricp and tlsphoto may adopt the hook later.
+Every answer the UI sends is typed and validated first: six questions crash on a bad answer and two
+stop on the first one (GA1 §12 Table 1, row "Answer validation"). The transcript adds the answer and
+a newline (a pipe does not echo).
 
-### 1.5 Field types (gap §11.4-5, size M)
+### 1.7 The two decision panels
 
-Params schema stays v2; two new `type` values, both with JSON round trip through `set_values`:
+**Joint sets (03).** Evidence is on disk before the question (measured, GA1 §5.1). The panel shows:
+the edge-free comparison on top when `fit_on` is clean (`edge_free/stereonet_comparison.png` + the
+counts from its manifest); one tab per method with its criteria plot and stereonet side by side;
+`comparison.csv` when two or more methods ran; and **the K table** — per method: K | valid | stable
+| suggested by (criterion names) | selected — built by the adapter from `per_k.csv` and
+`criteria.csv` by the rules of GA1 §5.2 (columns copied, nothing recomputed). A row click fills
+"Adopt <method> K"; nothing is pre-selected and Send is always needed. Buttons → grammar: Adopt
+<method> K → `<method> K`; Accept the selected valid K → `accept`; Keep the model shown → Enter;
+Refit with N → `k N`; Merge → `m i,j`; Undo → `u`. Then the confirmation: the adopted sets as the
+engine printed them, with Save (`s`) / Back (`b`) / Quit (`q`).
+The result view shows both records: the algorithm's verdict (`stats.joint_sets.status`) and who
+chose (`adoption`: automatic / operator_adopted), read from `03_facets/_DONE.json` — never inferred
+from the answers sent, and an operator-adopted model is never called "resolved by the algorithm".
 
-- `record_list`: `"columns": [{"key", "label", "type": int|float, "min", "max", "max_exclusive"?}]`;
-  a small table with Add / Remove / Move; value = list of dicts; empty list allowed. Per-cell bounds
-  validated like scalar fields. (Generalises the pending `indexed_xyz_list` of the ricp 0.5.0 shell
-  work; that work is not blocked by this.)
-- `xyz_point`: three float spin boxes (`E`, `N`, `Z`, 3 decimals, unbounded) + *Browse…* that reads the
-  first numeric triple of a small text file (first 64 KB; `,`/`;`/whitespace separated; header lines
-  skipped). Value = `[x, y, z]` or `null` when any box is empty. A `required_when` is not added: the
-  adapter's pre-flight refuses an empty point with its own message.
+**Set roles (05).** Asked only for face-parallel candidates and only when All sets are joints is
+off. The panel shows the candidate (set, dip/dip direction, angle to the face, from the prompt line),
+the engine's set table, `joint_sets.csv`, the stereonets, and the answers Joint family (`j`) / Face
+surface (`f`) / Leave unresolved (`u`) / Exclude (`x`, only when offered), then one optional
+justification line.
 
-### 1.6 Out of scope for the shell in v2
+### 1.8 Progress
 
-Embedded 3D picking of the reference point (viewer, D3 → v2 viewer); parsing panel answers back into
-form values ("save roles into the form") — the pipeline prints the declaration entry line, the
-operator can copy it, and an *Import roles from a run* button is backlog; per-engine interpreter
-(decision 2).
+The manifest declares the engine's file (`*/progress.json`, schema `progress-1`); the shell shows
+stage, task, method, K (k of n), a bar from `fraction` — an indeterminate bar with the `detail` text
+when `fraction` is null (the adaptive restart loops) — and elapsed time. While a question waits the
+display reads "waiting for your decision" (known from stdout; the file has no such state). A dead
+run is detected from the pid. `engines/geohazard/progress.py` is removed.
+
+### 1.9 Continue / redo (briefing §4; GA1 §8)
+
+Stages 01–05 are reused whenever complete, whatever changed. The adapter therefore:
+
+- **R1** computes the redo floor F = the earliest stage fed by any key whose value differs from the
+  settings of the run being continued (per-key earliest stage in the overlay, from GA1 §8.1–8.2 and
+  GA2 §D: e.g. under `fit_on` clean the edge-detection keys feed 03; `stereonet.dpi` feeds 03;
+  `orientation.reference` feeds 03; the overhang tolerance and the slope face feed 05). The redo
+  field offers **"auto (earliest stage my changes need)"** as default; an explicit stage later than F
+  is refused before launch with the list of changed keys. F = 01 → "start a new run".
+- **R2** always sends the whole config rebuilt from the form (never the old `config_used.json`),
+  including the waivers and `adopt` a recomputed stage needs.
+- **R3** checks the lineage of borrowed stages in the run card and lowers F when a later stage was
+  built on another upstream.
+- **R4/R5**: `hazard.dpi` / `save_pdf` changes need a 06 redo; a stereonets-only change runs the
+  `stereonets` action instead.
+- The log names every reused stage and echoes the engine's `NOT reusing` notices. The 05 labeled
+  cloud of a redo run is never registered (stale 06 columns, GA2 E5).
+
+### 1.10 Results — registration and views (briefing §9; GA1 §9, Table 2a)
+
+Output keys (kinds from EI; each gets a label and, where a wording rule applies, a caption):
+
+| key | files | shown first? |
+|---|---|---|
+| `joint_set_figures`, `joint_set_search` | per method: stereonet + criteria PNG; the CSV/JSON search files; `comparison.csv` (the `edge_free/` folder excluded) | yes (figures) |
+| `joint_set_edge_free` | `03_facets/joint_sets/edge_free/` comparison + stereonets, `clean_facets.csv`, `fit_population.csv`, manifest | yes (comparison) |
+| `joint_sets`, `facets` | `joint_sets.csv`, membership; `facets.csv` | yes (`joint_sets.csv`) |
+| `edge_free_stereonets` | `analysis/stereonets/` comparison + stereonets, `fisher_points.csv`, `fisher_facets.csv`, manifest | yes (comparison, Fisher K table) |
+| `dips_export` | `dips_points.csv`, `dips_facets.csv` | behind "Export for Dips" |
+| `edges` | the four 04 CSVs | |
+| `stereonet_figures` | `stereonet_panels.png`, `stereonet_planes.png`, the panel PNGs (not the two below) | yes (panels) |
+| `kinematic_tables` | + `wedge_by_class_and_pair.csv`, `planar_toppling_by_set.csv`, `hinge_candidates.csv`, `sector_kinematics.csv` | yes (the two by-class tables) |
+| `set_probability` | `set_probability.csv`, `.json`, `.png` | yes |
+| `direct_toppling` | `direct_toppling_by_class_and_pair.csv`, `_chains.csv`, `.json`, `.png` | yes |
+| `edge_clouds` | the `edges_*.txt` clouds | "Open in CloudCompare" |
+| `kinematics` | the 05 records + `kinematic_tables.json` | |
+| `hazard_maps`, `hazard_tables`, `layer_guide` | as today | yes (maps) |
+| `labeled_cloud` | `06_hazard/labeled_cloud.las` (optional, off by default) | "Open in CloudCompare" |
+| `run_card`, `run_manifest`, `config_used`, `stage_reports`, `ingest`, `orientation` | as today | records |
+
+Never registered: `.pdf` twins, `point_attrs.npz`, the 01 arrays, the 03–05 labeled clouds,
+`progress.json` (read live).
+
+### 1.11 The fixed wording (method decisions, kept in the overlay as W1–W8)
+
+| | text | shown with |
+|---|---|---|
+| W1 | convex edges = blocks in place: forward-hazard reading | by-class tables, convex panels and clouds |
+| W2 | concave edges = blocks gone: back-analysis reading | by-class tables, concave panels and clouds |
+| W3 | uncertain / no-class edges are reported separately, in neither reading | by-class tables, panels E / F |
+| W4 | probability of kinematic instability (orientation only) — never "probability of failure" | `set_probability` |
+| W5 | kinematic susceptibility, not stability | every kinematic result |
+| W6 | layers are read side by side; there is no combined hazard index | `hazard_maps`, `hazard_tables` |
+| W7 | undefined = not tested, never safe; the undefined counts stand beside every feasible count | every table with feasible counts |
+| W8 | "face leaning out by up to the tolerance, tested as a vertical face" (`overhang_as_vertical`): planar sliding as on the true face (while the planar window is below 90°), wedge and flexural toppling a lower bound — cases can be missed, none is added; direct toppling unchanged; free fall and forward rotation not assessed — shown with the status and the **measured** face dip (columns per GA2 N4) | every result of a run with a tolerance above 0 |
+
+Until the shell can show a caption per result (§2.4), the paragraph of GA1 §9b.2 goes into both
+action descriptions of `engine.yaml`, and the engine name becomes "Geohazard (structure & hazard
+layers)".
+
+### 1.12 Pre-launch checks (in the adapter; later surfaced through the pre-flight hook)
+
+- **Reference** (S2 / S7g, as built in S1) + decision 23.
+- **Loader and stage rules the form can break** (GA1 §2.4, 13.10): X2, X3, X6, X12, X14; X13 under
+  Legacy; the adopt-form rules X15–X18 and S3a (a Watson adopt form with a non-Watson source); X20
+  (all sets are joints with a face-surface family); X25 / X34 (planar window below 90 while direct
+  toppling is on); X35; S6a (one set id in both family lists). Each uses the loader's own message
+  where one exists. The loader's message is always the final word.
+- **Run unattended** (decision 24); the batch K-means check stays.
+- **Warnings** (never refusals): reference point farther than 10× the cloud extent from its bounding
+  box, or inside it, or a near-zero direction; `.laz` without a laspy backend; point count with the
+  memory note of decision 19 and the one-click "Stop after 04_edges"; GMM on a big cloud; the Legacy
+  preset.
 
 ---
 
-## Part 2 — The geohazard plug (`engines/geohazard/`)
+## 2. The shell — engine-neutral additions
 
-### 2.1 Commit 1 — fix the current plug (decision 14; plug only, console path kept)
+Each is an amendment to `docs/architecture.md`; each has its own session and tests; none contains a
+geohazard word.
 
-Minimal change so the engine runs again at `dd806ff` with the existing shell:
+### 2.1 A6 — Driven mode (size L; GA1 §10.2 row 1, §4, §7)
 
-- `_CONFIG_MAP`: `stereonet.display_friction_deg` → `kinematics.friction_deg`;
-  `stereonet.min_chain_length_m` → `edges.min_chain_length_m`; `facets.joint_set_max_k` →
-  `joint_sets.k_max`; `facets.joint_set_fixed_k` → `joint_sets.fixed_k` **+ `joint_sets.k_mode =
-  "fixed"`, omitted entirely when empty**; drop `hazard.friction_sweep_deg`,
-  `hazard.toppling_phi_deg` (legacy-only; break every default 06).
-- `stereonet.exclude_sets`: the old space-separated-ints field is removed; a hidden constant `[-1]`
-  is sent (records a decision the pipeline requires; `[]` would make `--yes` stop).
-- New fields: `reference_mode` (choice `reference_point` / `direction`), `reference_xyz` (plain
-  `str` "E N Z" in commit 1 — `xyz_point` arrives with §1.5), `adopt` (str, Advanced; empty = omitted).
-- Never write `assume_yes`. `--yes` only from the `batch_yes` checkbox (its help corrected per gap §3.4).
-- `collect_outputs`: drop the vanished `sector_kinematics.csv`; add `resolved_run.json`,
-  `config_used.json` (report). Full registration waits for §2.8.
-- Tests: config-building unit tests; a sibling-dependent test (skipped when `../geohazard-pipeline`
-  is absent) that feeds every built config to the pipeline's own strict loader
-  (`geohazard_pipeline.config` imported read-only) and asserts it is accepted without WARNING lines.
-- Equivalence protocol (CLAUDE.md): not applicable — the engine changed, not the shell; the report
-  lists each removed/renamed key with its gap-analysis citation.
+Manifest: an action may declare `prompts: <file>`; with it the action runs in driven mode instead
+of the console window. Third launch path: `QProcess`, separate channels, stdin open, child
+environment `PYTHONIOENCODING=utf-8` and `PYTHONUNBUFFERED=1`. A reader keeps the unterminated tail
+of stdout; a question = tail that contains an entry's anchor and has been quiet for `settle_ms`.
+Entry modes: `auto` (send the constant answer), `check` and `decision` (open the prompt panel),
+with an optional `auto_if_param` (a run option that turns a `check` into `auto`). An unterminated
+tail that ends like a prompt and matches no entry opens the **unknown-question** view (console +
+free text). stderr is logged as `[stderr]` and its text kept as the failure text, shown unchanged on
+a non-zero exit. Cancel = tree kill, recorded CANCELLED. Every answer is appended to
+`<run_dir>/prompt_log.jsonl`. Two entries with the same anchor are allowed only when identical.
+Acceptance: a console run and a driven run with the same answers give the same stage fingerprints.
 
-### 2.2 `engine.yaml` v2
+### 2.2 A7 — Prompt panel (size L; GA1 §10.2 rows 2–4)
 
-```yaml
-id: geohazard
-name: Geohazard (facets · joint sets · edges · kinematics · hazard)
-version: 2.0.0            # pipeline: ../geohazard-pipeline @ dd806ff (recorded in the run manifest)
-actions:
-  - id: run
-    label: Run the pipeline
-    interactive: true
-    prompts: prompts_run.json
-    presets: presets_run.json
-    preflight: "{python} {adapter} preflight run {params_file} {run_dir} {input:cloud}"
-    import_config: "{python} {adapter} import_config {json_file} {run_dir}"
-    inputs:  [{key: cloud, type: pointcloud}]
-    outputs: (§2.8)
-    params: params_run.json
-  - id: redo_stage
-    label: Redo from a stage (resume an earlier run)
-    interactive: true
-    prompts: prompts_run.json
-    presets: presets_run.json
-    preflight: "{python} {adapter} preflight redo_stage {params_file} {run_dir} {input:previous_run}"
-    import_config: "{python} {adapter} import_config {json_file} {run_dir}"
-    inputs:  [{key: previous_run, type: report}]   # the run_card artifact of an earlier run
-    outputs: (§2.8)
-    params: params_redo.json                        # = params_run.json + from_stage first
-run:
-  command: "{python} {adapter} {action} {params_file} {run_dir} {input:cloud} {input:previous_run}"
-  cwd: engines/geohazard
-```
+One widget configured by the prompt entry, two layouts:
 
-(`{adapter}` is written as the existing relative path form used by the other engines; the exact
-placeholder spelling follows `manifest.py` as it is.) The adapter spawns the pipeline as
-`[sys.executable, "-u", "-m", "geohazard_pipeline.main", <cloud>, "--config", <run_dir>/config_overrides.json,
-"--runs-dir", <run_dir>, "--to", <to_stage>, "--tag", <preset>_<HHMMSS>[, "--resume", <native>, "--redo", <stage>][, "--yes"]]`
-with `cwd = Path(__file__).resolve().parents[3] / "geohazard-pipeline"`, inheriting stdin/stdout/stderr
-from the shell's pipes (the adapter is a thin pass-through; it does not read the pipes itself). The
-pipeline's git commit is read with `git rev-parse HEAD` in that cwd (never fatal) and written to
-`<run_dir>/engine_version.json` (`{"engine": "geohazard", "pipeline_commit", "dirty"}`), registered
-as a report — the same backlog item as ricp's.
+- **check**: the console lines since the previous question, the answers as buttons / typed fields,
+  "will send: …", Send.
+- **decision**: evidence tabs (figures and tables found by globs, resolved through the run card so
+  reused stages are found), an optional `evidence_command` (the engine's adapter writes extra tables
+  into `<run_dir>/_evidence/<prompt_id>/` when the panel opens or refreshes) and a `row_fill` map (a
+  table row fills answer fields); the answer area; non-terminal answers keep the panel open and
+  refresh it. It never pre-selects.
 
-### 2.3 Form (`params_run.json`, A2 grouping) — frequently used
+### 2.3 A8 — Progress display (size M; GA1 §10.3)
 
-Exactly gap-analysis §9.1 with the decisions applied. *preset* = value supplied by the Audited preset.
+Manifest `progress:` block (file glob, schema, poll interval, field map, terminal states, stage
+list). The job panel shows a bar and three text slots; never estimates time; a missing or partial
+file keeps the last display; the exit code alone decides the result; a waiting question overrides
+the display. Works with the console launch too.
 
-| key | type | default | config | notes |
-|---|---|---|---|---|
-| `to_stage` | choice of the six stages | `06_hazard` | `--to` | label hint on 04: "stop here for a wall; resume to 06 later" |
-| `reference_mode` | choice `reference_point` / `direction` / `legacy_up` | `reference_point` | `orientation.reference` | `legacy_up` visible only under the Legacy preset (sends `"legacy_up"` + `allow_legacy_up` + `allow_unverified_outward`, which the Legacy preset carries) |
-| `reference_xyz` | `xyz_point` + Browse | empty | `{"reference_point": [E,N,Z]}` or `{"direction": [dx,dy,dz]}` | pre-flight refuses empty: "Fill the reference point (a scanner or UAV position on the free side of the face)"; 10× extent, inside-the-box and near-zero-direction **warnings** (gap §9.3) |
-| `use_input_normals` | bool | `false` *preset* | `facets.use_input_normals` | label "Use the cloud's own normals (Nx, Ny, Nz) — signs are verified" |
-| `method_watson`, `method_spherical_kmeans`, `method_gmm` | bool ×3 | true / false / false | `joint_sets.methods` (ticked, in `JOINT_SET_METHODS` order) | pre-flight error if none ticked; gmm help "fits every K twice; hours on a wall" |
-| `k_mode` | choice `auto` / `fixed` | `auto` | `joint_sets.k_mode` | |
-| `fixed_k` | int ≥ 1 | 3 | `joint_sets.fixed_k` | `visible_when k_mode in [fixed]`; omitted under auto |
-| `crit_silhouette`, `crit_elbow`, `crit_ch`, `crit_bootstrap` | bool ×4 | true/true/true/false | `joint_sets.criteria` | bootstrap label "slow — doubles stage 03"; at least one |
-| `min_chain_length_m` | float ≥ 0 | 0.4 *preset* | `edges.min_chain_length_m` | |
-| `cat_jj … cat_uu` | bool ×6 | all true *preset* | `stereonet.wedge_edge_categories` (full names) | the three `*-unresolved` boxes hidden under Legacy (refused there) |
-| `exclude_sets` | `record_list` {id ≥ 0, dip [0,90], dip_direction [0,360), tolerance_deg (0,90]} | `[]` | `stereonet.exclude_sets` | **empty → `[-1]`** (decision 3); non-empty → the entries |
-| `ask_exclusion` | bool | false | sends `[]` instead of `[-1]` when `exclude_sets` is empty | label "Also ask about exclusion at the roles panel (adds x = exclude)"; `visible_when batch_yes in [false]` |
-| `friction_deg` | float (0, 90) | **34.0 *preset*** | `kinematics.friction_deg` | decision 7; engine default 30 shown in help |
+### 2.4 A9 — Result views and captions (size M + S; GA1 §10.2 rows 7–9)
 
-### 2.4 Form — Advanced (collapsed)
+Double-click on a result opens it inside LithoCloud: PNG viewer (fit / 100 % / zoom / open
+externally), CSV grid (sortable, read-only, "empty table" for a 0-byte file), JSON / text record
+view, status badge. Manifest outputs gain optional `label`, `caption` and `first: true`; the caption
+is shown above the view and in the result list tooltip; results marked `first` are listed at the
+top of a finished run. Point clouds keep "Open in CloudCompare"; no cloud is loaded into the UI.
 
-Gap-analysis §9.2 verbatim, with: `declared_joint_families` / `face_surface_families` as
-`record_list` (same columns as `exclude_sets`), `adopt` as `str` (help: `selected_valid`, `{"K": N}`
-or `{"method": m, "K": N}`; empty = omitted), `batch_yes` with the corrected help (gap §3.4), the
-eight waivers each with its plain-language warning, and the **legacy-only block** shown read-only
-under the Legacy preset only (its values come from the preset; never sent under Audited). Two
-corrections to §9.2 for implementability: `kmeans_*` fields are shown always (no chained visibility;
-A2 has one controller per field); `downstream_source` is validated at pre-flight ("must be one of
-the ticked methods") rather than by visibility.
+### 2.5 A10 — Field types (size M; GA1 §10.2 rows 10–11)
 
-Params file version 2; every field has `help`; the adapter writes **only** keys whose field is
-non-empty or whose preset value exists — an empty field means "engine default" (A2), except the
-decision-carrying keys that are always written: `orientation.reference`, `stereonet.exclude_sets`,
-`stereonet.wedge_edge_categories` (Audited only), `joint_sets.methods`, `joint_sets.k_mode`.
+`record_list` (columns with per-column type and bounds, a column may be optional; Add / Remove /
+Move; JSON round trip) and `number_tuple` (`count` 2 or 3, per-box labels, optional Browse that
+reads the first numeric tuple of a small text file; empty boxes = null). Used by the family lists,
+the excluded sets, the reference point and the global face override; until then those stay text
+fields.
 
-### 2.5 Presets (`presets_run.json`)
+### 2.6 A11 — Pre-flight, config view, export / import (size M; GA1 §10.2 rows 12–13)
 
-Transcribed from `configs/default_example.json` and `configs/legacy_reproduction.json` at `dd806ff`
-(gap §2.13), source commit noted in the file:
+Manifest `preflight:` and `import_config:` command templates. Run → the engine's pre-flight writes
+`preflight.json {ok, errors, warnings[{text, fix?}], config, notes}`; errors stop; warnings offer
+*Run anyway* / *Cancel* and one-click fixes; the *Config* tab shows the exact JSON read-only;
+*Export…* copies those bytes; *Import…* returns form values or the engine's own refusal text.
 
-- `audited` — label "Audited (default)"; values: `use_input_normals false`, `min_chain_length_m 0.4`,
-  the six categories true, `exclude_sets []` (→ `[-1]`), `friction_deg 34.0`, families `[]`,
-  `adopt ""`. `orientation.reference` is left to the form.
-- `legacy_aug2026` — label "Legacy reproduction (Aug 2026)"; warning "Reproduces the August 2026
-  results; not for new analyses. For the published walls also tick *Use the cloud's own normals*."
-  Values: `reference_mode legacy_up`, `adopt selected_valid`, `friction_deg 34.0`,
-  `min_chain_length_m 0.4`, `exclude_sets []` (→ `[-1]`), the legacy block (`facets.growth_order
-  legacy`, `joint_sets.em_mode legacy_single_start`, `edges.legacy_mode`, `kinematics.legacy_mode`,
-  `hazard.legacy_mode`, `stereonet.min_chain_length_m 0.4`) with their five waivers +
-  `allow_legacy_up` + `allow_unverified_outward`. The Legacy preset never sends the six categories or
-  the family lists (refused in legacy mode).
+### 2.7 A12 — User presets (size M; GA1 §10.4)
 
-### 2.6 Prompts (`prompts_run.json`) — every anchor from gap §3.1
+"Save as preset…" / "Delete" beside the Preset row; stored in
+`<workspace>/presets/<engine>/<action>.json` as full snapshots with `based_on`; listed after the
+engine's presets; a user preset that no longer validates is listed disabled with the reason and
+never blocks Run; the run record gains `preset_origin` and `preset_based_on`.
 
-| id | anchor | mode | answer / panel |
+---
+
+## 3. Sessions (one module each; plug sessions touch no `app/` file, shell sessions no `engines/` file)
+
+The first three make the whole new engine usable in the console window; the rest move it into the
+UI.
+
+| # | area | deliverable | needs |
 |---|---|---|---|
-| mapping | `Accept mapping?` | auto | `y` (pre-flight already checked the header; a wrong mapping is visible in the console pane) |
-| mapping_edit | `  index for ` | auto | `` (keep) — unreachable after `y`; listed for completeness |
-| spacing | `Use s = ` | auto | `` (median) |
-| spacing_confirm | `Confirm this out-of-band spacing?` | auto | `` (unreachable) |
-| crs_trust | `Trust this CRS` | auto | `y` |
-| projected | `Confirm the cloud is projected` | auto | `y` |
-| frame_menu | `choice: ` | **panel** | title "Grid north could not be verified (stage 02)"; answers: `1` "+Y IS north (I am sure)", `3` "Stop" (and `2` + angle field → the next anchor). Not auto: this is an orientation decision. |
-| frame_angle | `angle (deg, clockwise` | panel | one `float` field |
-| radius | `Use this radius?` | auto | `` |
-| normals | `Which normals?` | auto | `u` when `use_input_normals` is ticked, else `c` (the adapter writes the prompts file per run with the right constant — see note) |
-| invert | `Invert ALL normals?` | auto | `n` |
-| review | `[enter = accept \| k N` | panel | §1.1 example (adoption); evidence globs for the three method folders + `comparison.csv` |
-| confirm | `[s = save and continue` | panel | "Save and continue" `s` / "Back to the review" `b` / "Quit — nothing saved" `q` |
-| legacy_radius | `normal radius used by 03_facets` | panel | float field or Stop (never on a dd806ff 03) |
-| face | `Adopt [1] ` | auto | `` (accept the proposal) |
-| role | `): role? [` | panel | title "Set role (stage 05)"; `header_regex` captures `sid`, `dip`, `dipdir`, `angle`; answers `j` "Joint family", `f` "Face surface", `u` "Leave unresolved", `x` "Exclude" (`enabled_when: "x = exclude"`); evidence tables `**/03_facets/joint_sets.csv`, figures `**/03_facets/joint_sets/*/stereonet_*.png` |
-| justification | `Justification for set ` | panel | one `text` field, Enter = none |
-| friction | `Friction angle phi` | auto | `` (the config value) |
-| legacy_exclude / legacy_minlen / legacy_cats | `Exclude which sets`, `Use this minimum length?`, `Categories for the kinematic analysis?` | auto | `` (suggestion) — legacy preset only |
-| density_radius | `  Radius? [` | auto | `` |
+| **V1** | plug | Generated form: `form_overlay.json`, the generator on EI, runtime gate; all new fields (`fit_on`, all sets are joints, overhang tolerance, slope-face control + face override, set probability, direct toppling, stereonets, every Advanced key); presets re-read (decisions 5–7); write rules of §1.2; both preset tests green again | — |
+| **V2** | plug | Subprocess launch and exit mapping (§1.5); `progress.py` removed; `stereonets` action; registration of §1.10; wording paragraph and engine name (§1.11); pyproj in `environment.yml` | V1 |
+| **V3** | plug | Redo rule R1–R5 (§1.9) and the pre-launch checks (§1.12) | V2 |
+| **V4** | shell | A9 result views and captions | — |
+| **V5** | shell | A8 progress display | — |
+| **V6** | plug | Manifest `progress:` block, output labels / captions / `first` (W1–W8 beside results) | V4, V5 |
+| **V7** | shell | A10 field types | — |
+| **V8** | shell | A11 pre-flight, config view, export / import | — |
+| **V9** | plug | Pre-flight and import commands; the new field types in the form | V7, V8 |
+| **V10** | shell | A6 driven mode | — |
+| **V11** | shell | A7 prompt panel (check + decision layouts) | V4, V10 |
+| **V12** | plug | Generated `prompts_run.json`, the `evidence` command (K table), both actions switched to driven mode; smoke runs on the fixtures; console-vs-driven fingerprint equivalence | V10, V11 |
+| **V13** | shell | A12 user presets | — |
 
-Note on the `normals` answer: auto answers are constants in the prompts file, so the adapter writes a
-per-run copy `<run_dir>/prompts_resolved.json` with `u`/`c` filled from the form, and the shell is
-told to read the per-run copy when it exists (manifest key unchanged; the shell checks
-`<run_dir>/prompts_resolved.json` first). This is the only prompt whose mechanical answer depends on a
-form value.
-
-### 2.7 Adapter behaviour
-
-- **`preflight run`**: builds the config (§2.3-2.5), validates with the plug's own rules (methods
-  non-empty, `downstream_source` ticked, reference filled, criteria non-empty) and returns
-  `preflight.json` with: the config; **warnings** — reference point farther than 10× the cloud extent
-  from the LAS/LAZ header bbox (text clouds: first 10 000 rows) with the pipeline docs' sentence about
-  `[0, 0, 0]`; point inside the bbox; near-zero direction; **point count** above 5 M: "N points. The
-  pipeline docs report 26-40 GB for 9.6-11.7 M points at stages 04-05 (this machine: X GB). Consider
-  *Stop at 04_edges* and resume later." (warn only, decision 10); `gmm` ticked on > 1 M points
-  ("hours"); `batch_yes` without `adopt`/families ("the run will stop at the first decision"); legacy
-  preset chosen ("not for new analyses").
-- **`preflight redo_stage`**: resolves the native run from the picked `run_card` artifact
-  (`resolved_run.json` → its folder), reads `manifest.json` `input_file` and the chain's
-  `config_used.json`, builds the new config, and warns for every changed key belonging to a stage
-  **before** `from_stage` ("`facets.rg_angle_deg` changed but stage 03 is reused — the change is
-  ignored unless you redo from 03_facets"; key→stage map kept in the adapter, gap §2). Warns when the
-  chain's 03 has no adopted model and `adopt` is empty (the pipeline will stop with its own message —
-  the adapter never invents an adoption). Carries `adopt` and the family lists from the form into the
-  redo config (they are read from THIS invocation's `config_used.json`, gap §6).
-- **`run` / `redo_stage`**: writes `config_overrides.json` and `prompts_resolved.json`, spawns the
-  pipeline (§2.2) with a unique tag, waits, then `collect_outputs`. Exit mapping: pipeline exit 0 →
-  DONE; `SystemExit` texts for `q` at the confirmation (`quit at the joint-set adoption
-  confirmation`) and `stopped: orientation unresolved` → `adapter_cancelled.txt` (CANCELLED, operator
-  stop); any other non-zero → `adapter_error.txt` = the last stderr block (FAILED). The adapter
-  echoes the pipeline's `NOTICE: NOT reusing` lines and lists borrowed stages (`stages.<st>.source_run`
-  from `resolved_run.json`) at the end of the log.
-- **`import_config`**: loads the JSON, feeds it to the pipeline's strict loader
-  (`geohazard_pipeline.config`, imported read-only from the sibling) and returns `{"error": <its
-  message>}` on refusal; on success maps known keys back to form values and lists unmapped keys as
-  `notes` ("`convexity.*` has no form field; kept out"). Never modifies the file.
-- No in-process pipeline run anywhere (today's `run_geohazard` import path is removed).
-
-### 2.8 Artifacts registered (`outputs.json`), from gap §7
-
-| key | files | type |
-|---|---|---|
-| `run_card` | `resolved_run.json` (anchor for `redo_stage`) | report |
-| `run_manifest`, `config_used`, `engine_version`, `prompt_log` | `manifest.json`, `config_used.json`, `engine_version.json`, `prompt_log.jsonl` | report |
-| `stage_reports` | the `<stage>/_DONE.json` present | report |
-| `ingest`, `orientation` | `01_ingest/{columns,spacing}.json`; `02_orientation/orientation.json`, `03_facets/outward_orientation.json` | report |
-| `facets`, `joint_sets` | `03_facets/facets.csv`; `joint_sets.csv`, `joint_set_membership.csv` | table |
-| `joint_set_search` | `03_facets/joint_sets/*/{centres,assignments,per_k,criteria}.csv`, `manifest.json`, `criteria_plot_data.json`, `joint_sets/comparison.csv` | table |
-| `joint_set_figures` | `03_facets/joint_sets/*/{stereonet,criteria}_*.png` | figure |
-| `edges` | `04_edges/{edges,chains,merge_candidates,degenerate_contacts}.csv` | table |
-| `kinematics` | `05_stereonet/{kinematic_summary,kinematics_record,face_orientation}.json` | report |
-| `kinematic_tables` | `05_stereonet/{wedge_chains,facet_kinematics,lineations,edges_wedge_feasible,sectors,centreline}.csv` | table |
-| `stereonet_figures` | `05_stereonet/*.png` | figure |
-| `hazard_tables` | `06_hazard/{grid_cells_face,grid_cells_plan,nodes,edge_lengths,set_spacing}.csv` | table |
-| `hazard_maps` | `06_hazard/map_*.png`, `edge_length_distribution.png` | map / figure |
-| `layer_guide` | `06_hazard/LAYER_GUIDE.txt` | report |
-
-Not registered (decision 13): the four `labeled_cloud.{las,txt}`, the `.pdf` twins, `point_attrs.npz`.
-Missing files are skipped silently (a `--to 04_edges` run has no 05/06); borrowed stages on a redo
-register nothing (their files live in the old run) and the log says so.
-
-### 2.9 Tests and smoke runs
-
-- Shell unit tests: a fake engine script that prints the verbatim prompts of gap §3.1 (including
-  partial lines without newline, `unusable answer` re-asks and a stderr `SystemExit`) drives the
-  anchor matcher, the auto answers, the panel hand-off (headless: scripted answers), the
-  unexpected-prompt fallback, cancel and the failure-text capture. Presets, `record_list`,
-  `xyz_point` and the pre-flight dialog each get their own tests; existing suites must stay green.
-- Plug tests: config building for both presets and both `exclude_sets` paths; the strict-loader
-  acceptance test (§2.1); redo diff warnings; `import_config` round trip; output collection on the
-  §7 fixture tree. Sibling-dependent tests are skipped, not failed, when the sibling is absent.
-- Smoke 1: `tests/data/multi_facet.txt` (sibling repo) to 06, Audited preset, `legacy_up` is **not**
-  used — a `direction` reference is tried first and the run documents whether the 0.10 margin passes
-  on that corner; expected auto answers mapping/spacing/projected/radius/invert/face/friction/radius,
-  one roles panel (set 0) answered `u`; ~50 s.
-- Smoke 2: the four-family cloud **generated at test time** into `%TEMP%` by importing
-  `tests.test_k2_model_selection.build(FAM4)` from the sibling (read-only; decision 6), computed
-  normals with a direction reference; exercises the adoption panel (Watson K = 4), the confirmation
-  `s`, the roles panel for every set, and three methods when ticked.
-- No wall runs from this project.
+Each session ends with the usual report, which Mohammad pastes into the design chat for review
+before the next one starts.
 
 ---
 
-## Part 3 — Implementation plan (one module per session, Rule 2 + CLAUDE.md)
+## 4. Tests and fixtures
 
-Reordered plug-first on 2026-11-08 after G1: the plug's complete form and registration need no
-shell session, and the shell then gains its features against a finished plug.
-
-| session | repo area | deliverable |
-|---|---|---|
-| G1 | plug | §2.1 fix — engine runs again at `dd806ff` under the console path; `environment.yml` + `psutil` (done) |
-| G2 | plug | complete form (§2.3-2.4, params schema v2) + full artifact registration (§2.8) (this session) |
-| G3 | plug + shell | presets: Audited / Legacy (plug files + a small shell selector) |
-| G4 | shell | field types `record_list`, `xyz_point` |
-| G5 | shell | pre-flight & import hooks, stderr failure text |
-| G6 | shell | driven mode |
-| G7 | shell | generic prompt panel |
-| G8 | plug | prompts file, pre-flight, redo diff; smoke + docs |
-
-Each session ends with the usual report; Mohammad pastes it here for review before the next one.
-Shell sessions (G4-G7) touch no `engines/*` file; plug sessions (G1, G2, G8) touch no `app/*` file;
-G3 touches both, in the two places named above.
+- **Drift tests (plug):** every path the adapter and the overlay use exists in EI; schema gate;
+  EI's `examples.valid` / `invalid` as vectors for the list and record fields; the probe of every
+  mirrored cross-field rule is refused before launch; generated files byte-identical to the
+  generator's output.
+- **Preset tests:** the two equivalence tests against the example files at the checked-out pipeline;
+  the strict loader accepts every preset and the working set.
+- **Slope face:** Global builds exactly the two values; on wall75 the Global run's verdicts equal
+  the Local run's `_global` columns (the check of GA2 E2–E3, kept as a sibling-dependent test).
+- **Driven mode (shell):** a fake engine printing EI's prompt templates (partial lines, the
+  unguarded and single-shot questions, a refusal on stderr, a traceback) drives the reader, the
+  three modes, the unknown-question view, cancel and the failure text.
+- **Fixtures** (built at test time from the pipeline's own generators, read-only; GA1 §11.8, GA2
+  E.0): Columns (widest output coverage, F-3 non-zero), wall75 (supplied normals, edges, the role
+  question, Local ≠ Global), wall93 (the `overhang_as_vertical` status), multi-facet and its LAS
+  twin (every 01 / 02 question), four-family (three methods, the joint-set review). No wall runs
+  from this project.
+- Sibling-dependent tests are skipped, never failed, when `../geohazard-pipeline` is absent.
 
 ---
 
-## Part 4 — Risks and open points (non-blocking)
+## 5. What is not in this spec
 
-- Anchor drift: a future pipeline commit that rewords a prompt turns it into an "unexpected prompt"
-  (safe: the run pauses and shows it); the prompts file is then updated through a new gap check.
-- rockslope ≠ Anaconda base versions (gap §8): byte-identity with the audit baseline is not claimed;
-  `engine_version.json` + `config_used.json` make every run reproducible on its own terms.
-- Memory: warn-only means a 10 M-point run to 06 can still exhaust the 16 GB laptop; the warning text
-  carries the docs' numbers and the `04_edges` advice.
-- `legacy_up` on the multi_facet fixture: smoke 1 may need it if no single direction clears the
-  margin on the three-facet corner; the report will say which.
+Embedded 3D viewer and picking the reference point in 3D (architecture D3); a merged "hazard index"
+of any kind (excluded by W6); changing any pipeline file; "both slope-face choices in one run" (the
+engine has none; use the redo action).
 
-**Approval requested on: §0.2 ledger, §1 shell scope (five items), §2 plug design, §3 session order.**
+## 6. Findings for the pipeline project (reported, not fixed here)
+
+From GA1 §8.6, §9b.5, §13.14 and GA2 §A.3, N7: EI lists no face-status vocabulary; a Global-by-choice
+run is recorded as a fallback of every item and the set-level toppling label does not say "global";
+the set-probability and direct-toppling qualifiers (W4, W5) and the convex / concave readings (W1–W3)
+are missing from EI and from the output records; the no-hazard-index and never-safe phrases (W6, W7)
+are stated only in code, MANUAL or README; `random_seed` and `stereonet.dpi` meanings omit stages
+that read them; three refusals are undocumented in `cli.refusals`; no computed stage checks that the
+04 it reads was built on the 03 it resolves; the `ADOPTION_RULE` text disagrees with what Enter on an
+automatic model records; psutil feeds only the 06 memory record; pyproj is not listed in
+`environment`; `HOW_TO_RUN` documents Anaconda base only.
+
+---
+
+**Approval requested on:** the decision ledger (§0.2, in particular 5 and 7), the plug design (§1),
+the shell additions (§2), and the session order (§3).
