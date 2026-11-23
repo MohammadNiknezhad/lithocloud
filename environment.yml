@@ -19,6 +19,7 @@ dependencies:
   # --- geohazard stage-06 peak-memory record (psutil polling thread in the
   #     sibling pipeline; approved 2026-11-08, engine-geohazard-v2 decision 2) ---
   - psutil
+  - pyproj   # geohazard LAS CRS test fixture (approved 2026-11-22, engine-geohazard-v2 decision 20)
   # --- manifests / params ---
   - pyyaml
   - jsonschema
