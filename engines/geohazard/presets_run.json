@@ -5,44 +5,80 @@
     "audited": {
       "label": "Audited (default)",
       "values": {
-        "reference_mode": "reference_point",
         "facets_use_input_normals": false,
+        "adopt": "",
+        "joint_sets_fit_on": "clean",
         "edges_min_chain_length_m": 0.4,
+        "stereonet_exclude_sets": "",
+        "stereonet_ask_exclusion": false,
         "stereonet_cat_jj": true,
         "stereonet_cat_jf": true,
         "stereonet_cat_ff": true,
         "stereonet_cat_ju": true,
         "stereonet_cat_fu": true,
         "stereonet_cat_uu": true,
-        "stereonet_exclude_sets": "",
+        "kinematics_overhang_tolerance_deg": 5.0,
         "kinematics_friction_deg": 34.0,
         "kinematics_declared_joint_families": "",
         "kinematics_face_surface_families": "",
-        "adopt": "",
-        "joint_sets_downstream_source": "auto"
+        "kinematics_all_sets_are_joints": false,
+        "kinematics_set_probability": true,
+        "kinematics_direct_toppling": true,
+        "stereonets_enabled": true
       }
     },
     "legacy_aug2026": {
       "label": "Legacy reproduction (Aug 2026)",
-      "warning": "Reproduces the August 2026 results; not for new analyses. For the published walls also tick 'Use the cloud's normals'.",
+      "warning": "Reproduces the August 2026 results; not for new analyses. In them an undefined test counts as 'not feasible' (undefined is not safe), the convex / concave panels keep the published titles 'forward hazard candidates' / 'failure scars' instead of the forward-hazard / back-analysis readings, and there is no set probability or direct-toppling screen. For the published walls also tick 'Use the cloud's normals'.",
       "values": {
         "reference_mode": "legacy_up",
         "orientation_allow_legacy_up": true,
         "orientation_allow_unverified_outward": true,
         "facets_growth_order": "legacy",
         "facets_allow_legacy_growth_order": true,
+        "adopt": "selected_valid",
         "joint_sets_em_mode": "legacy_single_start",
         "joint_sets_allow_legacy_single_start": true,
-        "adopt": "selected_valid",
         "edges_legacy_mode": true,
         "edges_allow_legacy_edges": true,
         "edges_min_chain_length_m": 0.4,
         "stereonet_min_chain_length_m": 0.4,
+        "stereonet_exclude_sets": "",
+        "stereonet_ask_exclusion": false,
         "kinematics_legacy_mode": true,
         "kinematics_allow_legacy_kinematics": true,
         "kinematics_friction_deg": 34.0,
         "hazard_legacy_mode": true,
-        "hazard_allow_legacy_hazard": true
+        "hazard_allow_legacy_hazard": true,
+        "stereonets_enabled": false
+      }
+    },
+    "working_set": {
+      "label": "Working set",
+      "values": {
+        "facets_use_input_normals": false,
+        "adopt": "",
+        "joint_sets_fit_on": "clean",
+        "joint_sets_method_watson": true,
+        "joint_sets_method_spherical_kmeans": true,
+        "joint_sets_method_gmm": true,
+        "edges_min_chain_length_m": 0.4,
+        "stereonet_exclude_sets": "",
+        "stereonet_ask_exclusion": false,
+        "stereonet_cat_jj": true,
+        "stereonet_cat_jf": true,
+        "stereonet_cat_ff": true,
+        "stereonet_cat_ju": true,
+        "stereonet_cat_fu": true,
+        "stereonet_cat_uu": true,
+        "kinematics_overhang_tolerance_deg": 5.0,
+        "kinematics_friction_deg": 34.0,
+        "kinematics_declared_joint_families": "",
+        "kinematics_face_surface_families": "",
+        "kinematics_all_sets_are_joints": true,
+        "kinematics_set_probability": true,
+        "kinematics_direct_toppling": true,
+        "stereonets_enabled": true
       }
     }
   }

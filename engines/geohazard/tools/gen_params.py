@@ -1,713 +1,1415 @@
-"""Generate the geohazard plug's forms and presets from ONE field table.
+"""Generate the geohazard plug's forms, presets and adapter table.
+
+Two inputs, and nothing typed here:
+    <pipeline>/docs/engine_interface.json   EI, schema "engine-interface-1": every key's
+                                            type, default, choices, range, unit and meaning
+    engines/geohazard/form_overlay.json     the ONLY hand-written field knowledge: labels,
+                                            placement, order, visibility, widgets, controls,
+                                            run options, preset metadata, earliest stages
+plus the example configs the overlay's presets name (<pipeline>/configs/*.json).
 
 Writes, next to engine.yaml (engines/geohazard/):
     params_run.json    the 'run' form                                 (LF)
     params_redo.json   the same fields with 'Redo from stage' first   (CRLF)
-    presets_run.json   the Audited and Legacy presets, both actions   (LF)
-All three are UTF-8 without BOM. The two params files can only differ by the
+    presets_run.json   the presets, both actions                      (LF)
+    form_table.json    what each field writes - read by adapter.py    (LF)
+All four are UTF-8 without BOM. The two params files can only differ by the
 leading 'redo' field.
 
-How to run (from the repo root; stdlib only):
+How to run (from the repo root, in the activated rockslope environment; stdlib only):
     python engines/geohazard/tools/gen_params.py
-Optional arguments: an output folder instead of engines/geohazard, then a
-TSV file that receives the short-label table (key, old label, new label).
+It reads the interface description and the example configs from the sibling
+checkout ../geohazard-pipeline AT GENERATION TIME. Options:
+    --pipeline DIR   another checkout of the pipeline
+    --overlay FILE   another overlay
+    --out DIR        write the four files there instead of engines/geohazard
+    --report FILE    also write the form by group and every place the overlay
+                     overrides the interface description
 
-RULE: edit the tables in this file, never the three JSON files by hand. Then
-run the generator, run tests/test_geohazard_adapter.py, and commit this file
-together with the regenerated JSON files - a test checks that the committed
-files are exactly what this script writes.
+RULE: edit form_overlay.json, never the four generated files. Then run the
+generator, run the geohazard tests, and commit the overlay together with the
+regenerated files - a test checks that the committed files are exactly what
+this script writes.
 
-Defaults, bounds and config keys transcribed from ../geohazard-pipeline
-geohazard_pipeline/config.py at dd806ff (the authority) and the gap analysis
-section 2 / 9 (G2); short labels G3c; presets G3b (configs/*.json at dd806ff).
-Shell min/max are inclusive: an open bound of config.py is shifted by 0.01
-(degrees) or 0.001 (ratios, lengths, multipliers) - the same convention as
-G1's friction angle (0.01 / 89.99).
+The generator REFUSES (GeneratorError, nothing written):
+  * an interface description whose schema is not "engine-interface-1";
+  * an overlay path the interface description does not know;
+  * an interface key with no placement (frequent / advanced / legacy / adapter / hidden);
+  * a label over 28 characters;
+  * a visible_when whose controller is not a field of the form (a choice or a tick box);
+and anything else that would make the form disagree with the interface
+description (a tick list that is not the pipeline's, a control that writes a
+value the interface refuses, a preset whose example config the form cannot
+send, that its own preset hides or that does not come back from the form as
+given, a preset the adapter's own writers refuse or send differently, a
+visible_when cycle, a field named like the redo field or 'preset', a
+presence-sensitive key with no declared treatment).
+
+Shell min/max are inclusive: an open bound of the interface description is
+shifted by 0.01 (degrees) or 0.001 (everything else) - the G1 convention; a
+default nearer to the open bound than that shrinks the step tenfold until it
+fits (joint_sets.kmeans_tol: 1e-06).
 """
+import argparse
+import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
-STAGES = ["01_ingest", "02_orientation", "03_facets", "04_edges", "05_stereonet", "06_hazard"]
+#: engines/geohazard/tools/gen_params.py -> engines/geohazard (next to engine.yaml)
+ENGINE_DIR = Path(__file__).resolve().parents[1]
+#: the sibling checkout the interface description is read from
+PIPELINE_DIR = ENGINE_DIR.parents[2] / "geohazard-pipeline"
+OVERLAY_FILE = ENGINE_DIR / "form_overlay.json"
 
-BATCH_HELP = ("Answer every prompt automatically. The run STOPS (exit 1) where a human decision is "
-              "required: unverified north, unresolved joint sets without 'adopt', or an undecided "
-              "face-parallel set. Prefer running without it.")
-
-ROWS_HELP = "Rows 'id dip dipdir tolerance' separated by ';'"
-
-
-def f(key, label, type_, default, help_, **extra):
-    row = {"key": key, "label": label, "type": type_, "default": default}
-    if type_ == "choice":
-        row["choices"] = extra.pop("choices")
-        if "choice_labels" in extra:
-            row["choice_labels"] = extra.pop("choice_labels")
-    for name in ("min", "max"):
-        if name in extra:
-            row[name] = extra.pop(name)
-    if "visible_when" in extra:
-        row["visible_when"] = extra.pop("visible_when")
-    row["help"] = help_
-    if "group" in extra:
-        row["group"] = extra.pop("group")
-    if "collapsed" in extra:
-        row["collapsed"] = extra.pop("collapsed")
-    assert not extra, extra
-    return row
-
-
-def when(field, *values):
-    return {"field": field, "in": list(values)}
-
-
-# --------------------------------------------------------------------------- #
-# Frequently used (untitled, open) - the order Mohammad gave for G2
-# --------------------------------------------------------------------------- #
-FREQUENT = [
-    f("to_stage", "Run up to stage", "choice", "06_hazard",
-      "Run up to and including this stage (CLI --to; default: the last stage). 04_edges: stop here "
-      "for a wall; resume to 06 later with 'Redo a stage of a previous run'.",
-      choices=STAGES),
-    f("reference_mode", "Orientation reference", "choice", "reference_point",
-      "How outward normals are oriented. reference_point = a position on the free side of the face "
-      "(scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock. "
-      "Legacy up (reproduction) = orientation.reference 'legacy_up' with its waivers, the pre-O1 rule "
-      "(keep a component iff its mean n_z >= 0, no ambiguity gate); only under the 'Legacy "
-      "reproduction (Aug 2026)' preset.",
-      choices=["reference_point", "direction", "legacy_up"],
-      choice_labels=["reference_point", "direction", "Legacy up (reproduction)"]),
-    f("reference_xyz", "Reference E N Z (or dx dy dz)", "str", "",
-      "Three numbers E N Z (or dx dy dz), separated by spaces or commas. Required unless the cloud has "
-      "verified normals. Not required when you use the cloud's own normals and stop at 04_edges; needed "
-      "for stage 05. [0, 0, 0] is wrong for a UTM cloud.",
-      visible_when=when("reference_mode", "reference_point", "direction")),
-    f("facets_use_input_normals", "Use the cloud's own normals (Nx, Ny, Nz) — signs are verified", "bool",
-      False,
-      "facets.use_input_normals. The run stops if the cloud has no Nx, Ny, Nz columns. With them, the "
-      "pipeline checks the supplied signs against its own orientation (Advanced: input normal "
-      "orientation, invalid input normals)."),
-    f("joint_sets_method_watson", "Method: Watson mixture", "bool", True,
-      "joint_sets.methods: the Watson axial mixture - the pipeline's K search; 'selected_valid' and "
-      "{\"K\": N} adoptions name it. At least one method must be ticked."),
-    f("joint_sets_method_spherical_kmeans", "Method: spherical K-means", "bool", False,
-      "joint_sets.methods: spherical K-means++ on the facet normals. No likelihood and no automatic "
-      "selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} "
-      "in a batch run."),
-    f("joint_sets_method_gmm", "Method: Gaussian mixture (gmm)", "bool", False,
-      "joint_sets.methods: the weighted Gaussian mixture in the orientation-tensor embedding; "
-      "fits every K twice; hours on a wall."),
-    f("joint_sets_k_mode", "Joint sets: K mode", "choice", "auto",
-      "joint_sets.k_mode. auto: search K = min K .. max K (the facet count caps it further). fixed: "
-      "every method fits the fixed K only.",
-      choices=["auto", "fixed"]),
-    f("joint_sets_fixed_k", "Joint sets: fixed K", "int", 3,
-      "joint_sets.fixed_k, written only under K mode 'fixed': the one number of joint sets every "
-      "method fits (>= 1). Use when the set count is known from field mapping.",
-      min=1, visible_when=when("joint_sets_k_mode", "fixed")),
-    f("joint_sets_crit_silhouette", "Criterion: axial silhouette", "bool", True,
-      "joint_sets.criteria: silhouette_axial. At least one criterion must be ticked; the table is "
-      "computed in the pipeline's own order."),
-    f("joint_sets_crit_elbow", "Criterion: elbow (kneedle)", "bool", True,
-      "joint_sets.criteria: elbow_kneedle."),
-    f("joint_sets_crit_ch", "Criterion: Calinski-Harabasz (axial)", "bool", True,
-      "joint_sets.criteria: calinski_harabasz_axial."),
-    f("joint_sets_crit_bootstrap", "Bootstrap stability — slow, doubles stage 03", "bool", False,
-      "joint_sets.criteria: bootstrap_stability, computed only when ticked (Advanced: bootstrap "
-      "resamples and restarts per refit)."),
-    f("edges_min_chain_length_m", "Edges: min chain length (m)", "float", 0.4,
-      "Minimum chain length in metres, owned by stage 04 (edges).", min=0),
-    f("stereonet_cat_jj", "Wedge category: joint-joint", "bool", True,
-      "stereonet.wedge_edge_categories: chains whose two parent sets both have role j enter the "
-      "all-edge wedge index. At least one category must be ticked; the primary wedge population "
-      "takes joint-joint chains only, whatever is ticked."),
-    f("stereonet_cat_jf", "Wedge category: joint-face", "bool", True,
-      "stereonet.wedge_edge_categories: joint-face."),
-    f("stereonet_cat_ff", "Wedge category: face-face", "bool", True,
-      "stereonet.wedge_edge_categories: face-face."),
-    f("stereonet_cat_ju", "Wedge category: joint-unresolved", "bool", True,
-      "stereonet.wedge_edge_categories: joint-unresolved (u = a candidate set with no role decision)."),
-    f("stereonet_cat_fu", "Wedge category: face-unresolved", "bool", True,
-      "stereonet.wedge_edge_categories: face-unresolved."),
-    f("stereonet_cat_uu", "Wedge category: unresolved-unresolved", "bool", True,
-      "stereonet.wedge_edge_categories: unresolved-unresolved."),
-    f("stereonet_exclude_sets", "Excluded sets", "str", "",
-      ROWS_HELP + ", e.g. '0 62 135 10; 2 80 300 10'. Empty = exclude nothing."),
-    f("stereonet_ask_exclusion", "Also ask about exclusion at the set-role question (adds x = exclude)",
-      "bool", False,
-      "When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no "
-      "decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers "
-      "'x = exclude' for every undecided candidate set. Ignored in batch mode ([] would stop a "
-      "--yes run).",
-      visible_when=when("preset", "audited")),
-    f("kinematics_friction_deg", "Kinematics: friction angle (deg)", "float", 34.0,
-      "Friction angle for every stage-05 kinematic test (engine default 30; the audited example "
-      "config uses 34).",
-      min=0.01, max=89.99),
-]
-
-# --------------------------------------------------------------------------- #
-# Advanced (collapsed) - gap analysis section 9.2, row by row
-# --------------------------------------------------------------------------- #
-A = {"group": "Advanced"}
-ADVANCED = [
-    f("facets_normal_radius_mult", "Facets: normal radius (x s)", "float", 5.0,
-      "facets.normal_radius_mult: normal-estimation neighbourhood radius in multiples of spacing s "
-      "(the stage-03 prompt proposes it).", group="Advanced", collapsed=True),
-    f("facets_max_neighbors", "Facets: PCA neighbour cap", "str", "auto",
-      "facets.max_neighbors: 'auto' (k from the radius, clipped to 16..96), 'fixed_radius' (every "
-      "point within the radius, no cap) or a whole number >= rg_knn + 1 and <= 4096 (the ceiling).", **A),
-    f("facets_multiscale_radii_mult", "Facets: multi-scale radii (x s)", "str", "",
-      "facets.multiscale_radii_mult: comma-separated multiples of s, e.g. '3, 5, 8'; the best "
-      "planarity wins. Empty = single scale (key omitted).", **A),
-    f("facets_residual_mad_mult", "Facets: residual MAD multiple", "float", 4.0,
-      "facets.residual_mad_mult: plane-fit residual threshold = this x MAD of the pilot residuals.", **A),
-    f("facets_rg_angle_deg", "Facets: region-growing angle (deg)", "float", 12.0,
-      "facets.rg_angle_deg: max angle between neighbour normals.", **A),
-    f("facets_rg_knn", "Facets: kNN graph size", "int", 12,
-      "facets.rg_knn: neighbour graph size for region growing.", min=1, **A),
-    f("facets_rg_min_facet_points", "Facets: min facet points", "int", 30,
-      "facets.rg_min_facet_points: discard smaller facets.", min=1, **A),
-    f("facets_sliver_planarity_rel", "Facets: sliver planarity (relative)", "float", 0.75,
-      "facets.sliver_planarity_rel: facets whose mean planarity is below this fraction of the median "
-      "planarity of large facets are discarded as junction slivers.", **A),
-    f("facets_joint_set_min_facets", "Facets: min facets per joint set", "int", 5,
-      "facets.joint_set_min_facets: the validity minimum per set; twice it is the clustering minimum "
-      "and the facet count divided by it caps the K search.", min=1, **A),
-    f("facets_max_undefined_pca_normal_fraction", "Facets: max undefined-normal fraction", "float", 0.001,
-      "facets.max_undefined_pca_normal_fraction: QC gate - stage 03 stops when more than this fraction "
-      "of PCA normals is undefined (equality passes).", min=0, max=1, **A),
-    f("facets_input_normal_orientation", "Facets: input normal orientation", "choice", "preserve",
-      "facets.input_normal_orientation. preserve: keep the supplied signs and gate on their agreement "
-      "with the pipeline's oriented copy (<= 0.5 stops; waiver below). pipeline: treat them as axes "
-      "and let the orientation reference decide the signs.",
-      choices=["preserve", "pipeline"], visible_when=when("facets_use_input_normals", True), **A),
-    f("facets_invalid_input_normal_policy", "Facets: invalid input normals", "choice", "fail",
-      "facets.invalid_input_normal_policy. fail: a non-finite or zero supplied normal stops the run. "
-      "replace_with_computed: such rows take the PCA normal where it is defined.",
-      choices=["fail", "replace_with_computed"], visible_when=when("facets_use_input_normals", True), **A),
-    f("facets_flip_normals", "Facets: flip normals", "bool", False,
-      "facets.flip_normals: force-invert all normals after automatic orientation. Sign is CRITICAL "
-      "for convex/concave classification in stage 05; flipping makes the orientation 'unverified', so "
-      "05 then needs the waiver 'allow unverified outward' below.", **A),
-    f("orientation_rotation_angle_deg", "Orientation: rotation to north (deg)", "str", "",
-      "orientation.rotation = {\"angle_deg\": v, \"pivot\": \"centroid\"}: a clockwise rotation from +Y "
-      "to true north about the cloud centroid, applied in stage 02 (replaces the local-frame menu; "
-      "honoured under --yes). Empty = none (key omitted).", **A),
-    f("orientation_min_reference_margin", "Orientation: min reference margin", "float", 0.1,
-      "orientation.min_reference_margin: a component whose |mean alignment| with the reference is <= "
-      "this is ambiguous and stage 03 stops. Strictly between 0 and 1.", min=0.001, max=0.999, **A),
-    f("joint_sets_downstream_source", "Joint sets: downstream source", "choice", "auto",
-      "joint_sets.downstream_source: the method whose adopted model gives the set ids stages 04-06 "
-      "read. Must be one of the ticked methods. Auto (the default) takes the first ticked method in "
-      "the pipeline's order (watson, spherical_kmeans, gmm); the engine's own default is watson.",
-      choices=["auto", "watson", "spherical_kmeans", "gmm"],
-      choice_labels=["Auto (first ticked method)", "Watson method", "Spherical K-means",
-                     "Gaussian mixture (GMM)"], **A),
-    f("joint_sets_k_min", "Joint sets: min K", "int", 1,
-      "joint_sets.k_min: smallest K of the search (K mode auto; >= 1).",
-      min=1, visible_when=when("joint_sets_k_mode", "auto"), **A),
-    f("joint_sets_k_max", "Joint sets: max K", "int", 8,
-      "Largest K of the joint-set search (joint_sets.k_max); the facet count caps it further.",
-      min=1, visible_when=when("joint_sets_k_mode", "auto"), **A),
-    f("joint_sets_competitive_margin", "Joint sets: competitive margin", "float", 10.0,
-      "joint_sets.competitive_margin: a valid K whose primary pseudo-BIC is within this of the "
-      "selected K's is competitive and can raise optimization_unstable (>= 0).", min=0, **A),
-    f("joint_sets_stability_bootstraps", "Joint sets: bootstrap resamples", "int", 10,
-      "joint_sets.stability_bootstraps: resamples of the bootstrap_stability criterion [5, 100].",
-      min=5, max=100, visible_when=when("joint_sets_crit_bootstrap", True), **A),
-    f("joint_sets_bootstrap_restarts", "Joint sets: restarts per bootstrap refit", "int", 10,
-      "joint_sets.bootstrap_restarts: restarts of every method's refit on a resample [3, 200].",
-      min=3, max=200, visible_when=when("joint_sets_crit_bootstrap", True), **A),
-    f("joint_sets_criteria_subsample", "Joint sets: criteria subsample", "int", 5000,
-      "joint_sets.criteria_subsample: above this many facets, silhouette and Calinski-Harabasz run on "
-      "a seeded subsample of this size (>= 1000).", min=1000, **A),
-    f("joint_sets_kmeans_n_init_min", "Joint sets: K-means++ min restarts", "int", 50,
-      "joint_sets.kmeans_n_init_min: fewest k-means++ restarts per K (spherical K-means; also gmm's "
-      "start). Inert without those methods.", min=1, **A),
-    f("joint_sets_kmeans_n_init_max", "Joint sets: K-means++ max restarts", "int", 200,
-      "joint_sets.kmeans_n_init_max: ceiling of k-means++ restarts per K (>= the minimum).", min=1, **A),
-    f("joint_sets_kmeans_tol", "Joint sets: K-means tolerance", "float", 0.000001,
-      "joint_sets.kmeans_tol: relative tolerance on the K-means objective, strictly between 0 and 1.",
-      min=0.000001, max=0.999999, **A),
-    f("joint_sets_em_min_starts", "Joint sets: EM min starts", "int", 50,
-      "joint_sets.em_min_starts: fewest EM starts per candidate K (the Watson and gmm start rule).",
-      min=1, **A),
-    f("joint_sets_em_max_starts", "Joint sets: EM max starts", "int", 200,
-      "joint_sets.em_max_starts: ceiling of EM starts per K (>= the minimum); reaching it without the "
-      "stop rule marks the fit unstable.", min=1, **A),
-    f("joint_sets_em_min_recoveries", "Joint sets: EM min recoveries", "int", 3,
-      "joint_sets.em_min_recoveries: converged starts that must reach the best basin.", min=1, **A),
-    f("joint_sets_em_final_window", "Joint sets: EM final window", "int", 25,
-      "joint_sets.em_final_window: none of the last this-many starts may improve the best.", min=1, **A),
-    f("joint_sets_kappa_precision_deg", "Joint sets: declared precision (deg)", "float", 0.5,
-      "joint_sets.kappa_precision_deg: declared orientation precision; the Watson kappa ceiling is "
-      "1 / (2 sigma^2) (0.5 deg -> 6565.6) and gmm's covariance floor derives from it. > 0.",
-      min=0.001, **A),
-    f("adopt", "Joint sets: adopt (batch runs)", "str", "",
-      "Joint-set adoption for a run without the review prompt (--yes). 'selected_valid' (the Watson "
-      "selected valid model) or {\"K\": N} (the Watson search fit at K = N): Watson forms, only with "
-      "watson as the downstream source - refused with spherical K-means or GMM. "
-      "{\"method\": m, \"K\": N} or {\"method\": m, \"criterion\": c}: m must be the downstream source "
-      "(a ticked method), N a valid K of its search, c a ticked criterion. Leave empty to decide at "
-      "the review.", **A),
-    f("kinematics_declared_joint_families", "Kinematics: declared joint families", "str", "",
-      "kinematics.declared_joint_families: " + ROWS_HELP + " - face-parallel candidate sets declared "
-      "joint families (role j) without the stage-05 role question. Empty = none.", **A),
-    f("kinematics_face_surface_families", "Kinematics: face-surface families", "str", "",
-      "kinematics.face_surface_families: " + ROWS_HELP + " - sets declared face surfaces (role f); any "
-      "set may be named. A set in both lists stops the stage. Empty = none.", **A),
-    f("kinematics_interactive_role_tolerance_deg", "Kinematics: role tolerance (deg)", "float", 10.0,
-      "kinematics.interactive_role_tolerance_deg: the tolerance_deg written into an interactive j / f "
-      "declaration. Strictly between 0 and 90.", min=0.01, max=89.99, **A),
-    f("kinematics_face_parallel_candidate_deg", "Kinematics: face-parallel candidate (deg)", "float", 20.0,
-      "kinematics.face_parallel_candidate_deg: a set within this axial angle of the global face is a "
-      "face-parallel candidate (neutral until a role is given). 0 = none; below 90.",
-      min=0, max=89.99, **A),
-    f("stereonet_face_override_dip_dipdir", "Stereonet: global face override", "str", "",
-      "stereonet.face_override_dip_dipdir: 'dip, dipdir' in degrees; skips the stage-05 global-face "
-      "prompt. Empty = ask (key omitted).", **A),
-    f("stereonet_planar_dipdir_window_deg", "Stereonet: planar dip-direction window (deg)", "float", 30.0,
-      "stereonet.planar_dipdir_window_deg: lateral window of facet dip direction around the face dip "
-      "direction (0, 180].", min=0.01, max=180, **A),
-    f("stereonet_toppling_strike_window_deg", "Stereonet: toppling strike window (deg)", "float", 30.0,
-      "stereonet.toppling_strike_window_deg: Goodman & Bray strike window (0, 180].",
-      min=0.01, max=180, **A),
-    f("stereonet_hinge_strike_window_deg", "Stereonet: hinge strike window (deg)", "float", 30.0,
-      "stereonet.hinge_strike_window_deg: strike window of hinge-candidate edges (0, 180].",
-      min=0.01, max=180, **A),
-    f("stereonet_hinge_max_plunge_deg", "Stereonet: hinge max plunge (deg)", "float", 20.0,
-      "stereonet.hinge_max_plunge_deg: hinge-candidate edges plunge at most this [0, 90].",
-      min=0, max=90, **A),
-    f("kinematics_face_side_margin_deg", "Kinematics: face-side margin (deg)", "float", 1.0,
-      "kinematics.face_side_margin_deg: a face within this of dip 90 is face_side_ambiguous (its tests "
-      "are undefined, never false). >= 0 and below 90.", min=0, max=89.99, **A),
-    f("kinematics_wedge_min_dihedral_deg", "Kinematics: wedge min dihedral (deg)", "float", 20.0,
-      "kinematics.wedge_min_dihedral_deg: minimum dihedral angle between the two sides of a chain for "
-      "the primary wedge population [0, 90].", min=0, max=90, **A),
-    f("kinematics_wedge_intersection_tolerance_deg", "Kinematics: wedge intersection tolerance (deg)",
-      "float", 10.0,
-      "kinematics.wedge_intersection_tolerance_deg: largest axial angle between the measured chain "
-      "direction and the intersection of its two planes (0, 90].", min=0.01, max=90, **A),
-    f("kinematics_vertical_ambiguity_margin_deg", "Kinematics: vertical ambiguity margin (deg)", "float", 1.0,
-      "kinematics.vertical_ambiguity_margin_deg: a facet or set verdict that depends on the dip "
-      "direction is undefined when 90 - dip <= max(this, sigma). >= 0 and below 90.",
-      min=0, max=89.99, **A),
-    f("kinematics_local_face_fallback", "Kinematics: local face fallback", "choice", "none",
-      "kinematics.local_face_fallback: an item whose local face has too little support - none: "
-      "undefined; global: the global face (counted).", choices=["none", "global"], **A),
-    f("sectors_mode", "Sectors: mode", "choice", "auto",
-      "sectors.mode. auto: breaks where the face orientation drifts; manual: breaks from config; off: "
-      "a single sector.", choices=["auto", "manual", "off"], **A),
-    f("sectors_max_drift_deg", "Sectors: max drift (deg)", "float", 15.0,
-      "sectors.max_drift_deg: a new sector when the face drifts this far.", **A),
-    f("sectors_local_face_radius_m", "Sectors: local face radius (m)", "float", 5.0,
-      "sectors.local_face_radius_m: radius of an edge's local face.", **A),
-    f("edges_adjacency_tol_mult", "Edges: adjacency tolerance (x s)", "float", 2.5,
-      "edges.adjacency_tol_mult: tau, in multiples of s.", **A),
-    f("edges_min_internormal_angle_deg", "Edges: min inter-normal angle (deg)", "float", 12.0,
-      "edges.min_internormal_angle_deg: reject near-parallel facet pairs.", **A),
-    f("edges_min_edge_length_mult", "Edges: min edge length (x s)", "float", 4.0,
-      "edges.min_edge_length_mult: shorter contacts are degenerate.", **A),
-    f("edges_nms_enabled", "Edges: suppress duplicate chains (NMS)", "bool", True,
-      "edges.nms_enabled: near-parallel, near-coincident chains from different facet pairs are one "
-      "physical break - the longest is kept, the rest marked duplicates.", **A),
-    f("hazard_grid_cell_m", "Hazard: grid cell (m)", "float", 2.0,
-      "hazard.grid_cell_m: grid cell size in metres (physical - hazard concerns real block scales). > 0.",
-      min=0.001, **A),
-    f("hazard_grid_mode_face", "Hazard: face grid", "bool", True,
-      "hazard.grid_modes 'face': u along the strike of the global face, v = elevation. At least one "
-      "grid must be ticked.", **A),
-    f("hazard_grid_mode_plan", "Hazard: plan grid", "bool", True,
-      "hazard.grid_modes 'plan': u = easting, v = northing (map view).", **A),
-    f("hazard_min_cell_points", "Hazard: min cell points", "int", 25,
-      "hazard.min_cell_points: fewest rock points for a cell's local orientation to be trusted (else "
-      "the global face). >= 1.", min=1, **A),
-    f("hazard_min_cell_resultant", "Hazard: min cell resultant", "float", 0.2,
-      "hazard.min_cell_resultant: resultant length below which a cell takes the global face (0, 1].",
-      min=0.001, max=1, **A),
-    f("hazard_set_spacing_gap_floor_m", "Hazard: set-spacing gap floor (m)", "float", 0.05,
-      "hazard.set_spacing_gap_floor_m: centroid gaps along the set normal at or below this are "
-      "discarded before the median spacing. >= 0.", min=0, **A),
-    f("hazard_set_spacing_min_facets", "Hazard: set-spacing min facets", "int", 3,
-      "hazard.set_spacing_min_facets: a set with fewer facets has no median spacing. >= 2.", min=2, **A),
-    f("point_density_enabled", "Point density: enabled", "bool", True,
-      "point_density.enabled: per-point (moving-neighbourhood) hazard fields; off = no radius prompt.", **A),
-    f("point_density_radius_m", "Point density: radius (m)", "str", "",
-      "point_density.radius_m: the neighbourhood radius in metres (> 0). Empty = radius multiple x "
-      "measured spacing, proposed to the operator for confirmation (key omitted).", **A),
-    f("point_density_radius_mult_spacing", "Point density: radius multiple (x s)", "float", 30.0,
-      "point_density.radius_mult_spacing: the proposed radius = this x measured spacing when the "
-      "radius is empty. > 0.", min=0.001, **A),
-    f("point_density_kernel", "Point density: kernel", "choice", "tophat",
-      "point_density.kernel: the neighbourhood weighting.", choices=["tophat", "gaussian"], **A),
-    f("point_density_max_query_nodes", "Point density: max query nodes", "int", 120000,
-      "point_density.max_query_nodes: node cap of the per-point fields. >= 1.", min=1, **A),
-    f("stereonet_length_weighted", "Stereonet: length-weighted", "bool", True,
-      "stereonet.length_weighted: weight each lineation by chain length (recommended).", **A),
-    f("stereonet_dpi", "Stereonet: figure DPI", "int", 300,
-      "stereonet.dpi: stage-05 figure resolution.", min=50, **A),
-    f("hazard_dpi", "Hazard: figure DPI", "int", 300,
-      "hazard.dpi: stage-06 figure resolution. >= 1.", min=1, **A),
-    f("stereonet_save_pdf", "Stereonet: also save PDF", "bool", True,
-      "stereonet.save_pdf: write the .pdf twin of every stage-05 figure (not registered as an artifact).",
-      **A),
-    f("hazard_save_pdf", "Hazard: also save PDF", "bool", True,
-      "hazard.save_pdf: write the .pdf twin of every stage-06 figure (not registered as an artifact).", **A),
-    f("random_seed", "Random seed", "int", 42, "PipelineConfig.random_seed.", **A),
-    # the eight waivers (gap analysis sections 2.12 and 9.2), each with its warning
-    f("orientation_allow_unverified_outward", "Waiver: allow an unverified outward orientation", "bool", False,
-      "orientation.allow_unverified_outward. WARNING: lets stage 05 run on normals whose outward sign "
-      "was not verified (flipped normals, supplied normals kept without a reference, a waived sign "
-      "conflict). 05 then classifies nothing as convex or concave - every convexity is NA. Recorded "
-      "in the run card. With Orientation reference Legacy up (Legacy preset) the adapter writes it as "
-      "true.", **A),
-    f("facets_allow_input_sign_conflict", "Waiver: allow an input sign conflict", "bool", False,
-      "facets.allow_input_sign_conflict. WARNING: continues when the supplied normals agree with the "
-      "pipeline's orientation on 50 % or less of the points (a sign seam, or a tie with no dominant "
-      "convention); the orientation becomes unverified. Recorded in the run card.", **A),
-    f("ingest_allow_prefix_matching", "Opt-in: column prefix matching", "bool", False,
-      "ingest.allow_prefix_matching. WARNING: a role may claim a column whose name only STARTS with a "
-      "synonym ('range' and 'rms' both look like R) - lossy. Under --yes a required role matched by "
-      "prefix still stops. Recorded.", **A),
-    f("ingest_allow_legacy_resume", "Waiver: resume a chain without an input fingerprint", "bool", False,
-      "ingest.allow_legacy_resume. WARNING: resumes a run chain whose manifest predates input "
-      "fingerprints, so the pipeline cannot verify that the reused stages come from this cloud. "
-      "Recorded in the new run's manifest.", **A),
-    f("ingest_allow_unverified_fingerprint", "Waiver: resume with an unverifiable input", "bool", False,
-      "ingest.allow_unverified_fingerprint. WARNING: resumes when the input identity cannot be "
-      "compared (the chain recorded no fingerprint, or this input cannot be fingerprinted now). "
-      "Recorded as fingerprint_unverified.", **A),
-    f("ingest_allow_damaged_source_provenance", "Waiver: accept a damaged source run card", "bool", False,
-      "ingest.allow_damaged_source_provenance. WARNING: consumes a borrowed stage whose "
-      "resolved_run.json is present but unreadable or schema-invalid - that stage's provenance is "
-      "then unknown. Recorded.", **A),
-    f("facets_allow_legacy_normal_validity", "Waiver: accept pre-N11 point attributes", "bool", False,
-      "facets.allow_legacy_normal_validity. WARNING: consumes a point_attrs.npz without the "
-      "final_direction_valid mask (a finite-vector mask is used instead), so the undefined-normal QC "
-      "gate was never applied to that stage 03. Recorded.", **A),
-    f("convexity_estimator", "Convexity estimator", "choice", "validity_domain",
-      "convexity.estimator: the edge convexity estimator of the default mode. validity_domain (audited "
-      "default): a side with too few annulus points is undefined and the edge NA. facet_centroid "
-      "(estimator B) failed its synthetic gate and is not audited convexity evidence; the pipeline "
-      "refuses it unless 'Allow unaudited estimator' is ticked. The legacy stage reads neither key.",
-      choices=["validity_domain", "facet_centroid"], **A),
-    f("convexity_allow_unaudited_estimator", "Waiver: allow the unaudited convexity estimator", "bool", False,
-      "convexity.allow_unaudited_estimator. WARNING: permits convexity.estimator 'facet_centroid', "
-      "which failed its synthetic gate and is not audited convexity evidence. Pair it with Convexity "
-      "estimator 'facet_centroid'. Recorded.", **A),
-    # -- the legacy block (G3b): only under the 'legacy_aug2026' preset; defaults =
-    #    the pipeline's audited defaults (inert), the preset sets the file's values
-    f("orientation_allow_legacy_up", "Allow legacy up", "bool", False,
-      "Reproduction only. orientation.allow_legacy_up: the waiver for orientation.reference "
-      "'legacy_up' (the pre-O1 rule: keep a component iff its mean n_z >= 0, no ambiguity gate). The "
-      "adapter writes it as true whenever Orientation reference is Legacy up.", **A),
-    f("facets_growth_order", "Growth order", "choice", "canonical",
-      "Reproduction only. facets.growth_order: 'legacy' visits the region-growing graph in KD-tree row "
-      "order with an unstable seed sort (the fa564dc behaviour, whose facet map depends on the "
-      "neighbour visiting order); needs 'Allow legacy growth order'. 'canonical' is the audited order.",
-      choices=["canonical", "legacy"], **A),
-    f("facets_allow_legacy_growth_order", "Allow legacy growth order", "bool", False,
-      "Reproduction only. facets.allow_legacy_growth_order: the waiver for Growth order 'legacy'. "
-      "Recorded in the run card.", **A),
-    f("joint_sets_em_mode", "EM mode", "choice", "multi_start",
-      "Reproduction only. joint_sets.em_mode: 'legacy_single_start' is the pre-U5 joint-set selection "
-      "(one random EM start per K in the facet-table order, the best BIC over every K, no "
-      "minimum-support rule); watson only, K from 1 to max K; needs 'Allow legacy single start'. "
-      "'multi_start' is the audited selection.",
-      choices=["multi_start", "legacy_single_start"], **A),
-    f("joint_sets_allow_legacy_single_start", "Allow legacy single start", "bool", False,
-      "Reproduction only. joint_sets.allow_legacy_single_start: the waiver for EM mode "
-      "'legacy_single_start'. Recorded in the run card.", **A),
-    f("edges_legacy_mode", "Legacy edges", "bool", False,
-      "Reproduction only. edges.legacy_mode: the published 04 chains - unsplit (a chain may mix set "
-      "pairs), the chain length the sum of its members' lengths, no chain minimum in 04; needs "
-      "'Allow legacy edges'.", **A),
-    f("edges_allow_legacy_edges", "Allow legacy edges", "bool", False,
-      "Reproduction only. edges.allow_legacy_edges: the waiver for Legacy edges. Recorded in the run "
-      "card.", **A),
-    f("stereonet_min_chain_length_m", "Legacy 05 min chain (m)", "float", 0.0,
-      "Reproduction only. stereonet.min_chain_length_m: the published 05's own minimum chain length "
-      "in metres (0.4 in the August 2026 runs). A default 05 accepts only 0 or the stage-04 value, so "
-      "the adapter writes it under this preset only.", min=0, **A),
-    f("kinematics_legacy_mode", "Legacy kinematics", "bool", False,
-      "Reproduction only. kinematics.legacy_mode: the published 05 (faces folded to the upper "
-      "hemisphere, the global face for every planar / toppling test, the old set exclusion); records "
-      "kinematics_status legacy_unassessed; needs 'Allow legacy kinematics'.", **A),
-    f("kinematics_allow_legacy_kinematics", "Allow legacy kinematics", "bool", False,
-      "Reproduction only. kinematics.allow_legacy_kinematics: the waiver for Legacy kinematics. "
-      "Recorded in the run card.", **A),
-    f("hazard_legacy_mode", "Legacy hazard", "bool", False,
-      "Reproduction only. hazard.legacy_mode: the published 06 layers (its own Markland and "
-      "Goodman-Bray tests against a folded cell face, the summed chain length); needs a legacy 05 and "
-      "'Allow legacy hazard'.", **A),
-    f("hazard_allow_legacy_hazard", "Allow legacy hazard", "bool", False,
-      "Reproduction only. hazard.allow_legacy_hazard: the waiver for Legacy hazard. Recorded in the "
-      "run card.", **A),
-    f("batch_yes", "Batch mode (--yes)", "bool", False, BATCH_HELP, **A),
-    f("tag", "Run tag", "str", "",
-      "Suffix for geohazard's native run folder name (CLI --tag); the launch time _HHMMSS is appended. "
-      "Empty = the preset's name (e.g. audited_HHMMSS).", **A),
-]
-
-REDO = f("redo", "Redo from stage", "choice", "05_stereonet",
-         "Recompute this stage and everything after it (CLI --redo); earlier stages are reused from "
-         "the previous run's checkpoints. Default shows the spec's example (retry a new friction angle).",
-         choices=STAGES)
-
-
-# --------------------------------------------------------------------------- #
-# G3c (2026-11-09): short labels - every label <= 28 characters, plain words, no
-# "Section:" prefix. A renamed field's old label goes in front of its help, so
-# no detail and no help sentence is lost.
-# --------------------------------------------------------------------------- #
+INTERFACE_SCHEMA = "engine-interface-1"
+OVERLAY_SCHEMA = "geohazard-form-overlay-1"
+INTERFACE_RELATIVE = "docs/engine_interface.json"
 MAX_LABEL = 28
-LABELS = {
-    # Frequently used (Mohammad's targets); G3b: no-break spaces keep "(E N Z)" whole
-    "reference_xyz": "Reference point (E N Z)",
-    "facets_use_input_normals": "Use the cloud's normals",
-    "joint_sets_method_watson": "Watson method",
-    "joint_sets_method_spherical_kmeans": "Spherical K-means",
-    "joint_sets_method_gmm": "Gaussian mixture (GMM)",
-    "joint_sets_k_mode": "K mode",
-    "joint_sets_fixed_k": "Fixed K",
-    "joint_sets_crit_silhouette": "Silhouette criterion",
-    "joint_sets_crit_elbow": "Elbow criterion",
-    "joint_sets_crit_ch": "Calinski-Harabasz criterion",
-    "joint_sets_crit_bootstrap": "Bootstrap (slow)",
-    "edges_min_chain_length_m": "Min chain length (m)",
-    "stereonet_cat_jj": "Joint-joint wedges",
-    "stereonet_cat_jf": "Joint-face wedges",
-    "stereonet_cat_ff": "Face-face wedges",
-    "stereonet_cat_ju": "Joint-unresolved",
-    "stereonet_cat_fu": "Face-unresolved",
-    "stereonet_cat_uu": "Unresolved-unresolved",
-    "stereonet_ask_exclusion": "Ask about exclusion",
-    "kinematics_friction_deg": "Friction angle (deg)",
-    # Advanced
-    "facets_normal_radius_mult": "Normal radius (x s)",
-    "facets_max_neighbors": "PCA neighbour cap",
-    "facets_multiscale_radii_mult": "Multi-scale radii (x s)",
-    "facets_residual_mad_mult": "Residual MAD multiple",
-    "facets_rg_angle_deg": "Region-growing angle (deg)",
-    "facets_rg_knn": "kNN graph size",
-    "facets_rg_min_facet_points": "Min facet points",
-    "facets_sliver_planarity_rel": "Sliver planarity (relative)",
-    "facets_joint_set_min_facets": "Min facets per joint set",
-    "facets_max_undefined_pca_normal_fraction": "Undefined-normal fraction",
-    "facets_input_normal_orientation": "Input normal orientation",
-    "facets_invalid_input_normal_policy": "Invalid input normals",
-    "facets_flip_normals": "Flip normals",
-    "orientation_rotation_angle_deg": "Rotation to north (deg)",
-    "orientation_min_reference_margin": "Min reference margin",
-    "joint_sets_downstream_source": "Downstream source",
-    "joint_sets_k_min": "Min K",
-    "joint_sets_k_max": "Max K",
-    "joint_sets_competitive_margin": "Competitive margin",
-    "joint_sets_stability_bootstraps": "Bootstrap resamples",
-    "joint_sets_bootstrap_restarts": "Restarts per bootstrap",
-    "joint_sets_criteria_subsample": "Criteria subsample",
-    "joint_sets_kmeans_n_init_min": "K-means++ min restarts",
-    "joint_sets_kmeans_n_init_max": "K-means++ max restarts",
-    "joint_sets_kmeans_tol": "K-means tolerance",
-    "joint_sets_em_min_starts": "EM min starts",
-    "joint_sets_em_max_starts": "EM max starts",
-    "joint_sets_em_min_recoveries": "EM min recoveries",
-    "joint_sets_em_final_window": "EM final window",
-    "joint_sets_kappa_precision_deg": "Declared precision (deg)",
-    "adopt": "Adopt (batch runs)",
-    "kinematics_declared_joint_families": "Declared joint families",
-    "kinematics_face_surface_families": "Face-surface families",
-    "kinematics_interactive_role_tolerance_deg": "Role tolerance (deg)",
-    "kinematics_face_parallel_candidate_deg": "Face-parallel angle (deg)",
-    "stereonet_face_override_dip_dipdir": "Global face override",
-    "stereonet_planar_dipdir_window_deg": "Planar window (deg)",
-    "stereonet_toppling_strike_window_deg": "Toppling window (deg)",
-    "stereonet_hinge_strike_window_deg": "Hinge strike window (deg)",
-    "stereonet_hinge_max_plunge_deg": "Hinge max plunge (deg)",
-    "kinematics_face_side_margin_deg": "Face-side margin (deg)",
-    "kinematics_wedge_min_dihedral_deg": "Wedge min dihedral (deg)",
-    "kinematics_wedge_intersection_tolerance_deg": "Wedge line tolerance (deg)",
-    "kinematics_vertical_ambiguity_margin_deg": "Vertical margin (deg)",
-    "kinematics_local_face_fallback": "Local face fallback",
-    "sectors_mode": "Sector mode",
-    "sectors_max_drift_deg": "Sector max drift (deg)",
-    "sectors_local_face_radius_m": "Local face radius (m)",
-    "edges_adjacency_tol_mult": "Adjacency tolerance (x s)",
-    "edges_min_internormal_angle_deg": "Min inter-normal angle (deg)",
-    "edges_min_edge_length_mult": "Min edge length (x s)",
-    "edges_nms_enabled": "Suppress duplicate chains",
-    "hazard_grid_cell_m": "Grid cell (m)",
-    "hazard_grid_mode_face": "Face grid",
-    "hazard_grid_mode_plan": "Plan grid",
-    "hazard_min_cell_points": "Min cell points",
-    "hazard_min_cell_resultant": "Min cell resultant",
-    "hazard_set_spacing_gap_floor_m": "Spacing gap floor (m)",
-    "hazard_set_spacing_min_facets": "Spacing min facets",
-    "point_density_enabled": "Point density fields",
-    "point_density_radius_m": "Density radius (m)",
-    "point_density_radius_mult_spacing": "Density radius (x s)",
-    "point_density_kernel": "Density kernel",
-    "point_density_max_query_nodes": "Max query nodes",
-    "stereonet_length_weighted": "Length-weighted stereonet",
-    "stereonet_dpi": "Stereonet DPI",
-    "hazard_dpi": "Hazard map DPI",
-    "stereonet_save_pdf": "Stereonet PDFs",
-    "hazard_save_pdf": "Hazard map PDFs",
-    "orientation_allow_unverified_outward": "Allow unverified outward",
-    "facets_allow_input_sign_conflict": "Allow input sign conflict",
-    "ingest_allow_prefix_matching": "Column prefix matching",
-    "ingest_allow_legacy_resume": "Resume without fingerprint",
-    "ingest_allow_unverified_fingerprint": "Resume unverifiable input",
-    "ingest_allow_damaged_source_provenance": "Accept damaged run card",
-    "facets_allow_legacy_normal_validity": "Accept pre-N11 attributes",
-    "convexity_allow_unaudited_estimator": "Allow unaudited estimator",
+PLACES = ("frequent", "advanced", "legacy", "adapter", "hidden")
+#: earliest_stage values besides the pipeline's stages
+STAGE_MARKS = ("S-1", "none")
+PRESET_FIELD = "preset"                     # the shell's virtual visible_when controller (A4)
+GENERATED = ("params_run.json", "params_redo.json", "presets_run.json", "form_table.json")
+
+#: interface 'check' -> the widget a key gets when the overlay names none
+DEFAULT_WIDGET = {
+    "float": "scalar", "int": "scalar", "bool": "scalar", "mode": "scalar", "str": "scalar",
+    "opt_float": "optional_number", "opt_int": "optional_number",
+    "mode_list": "ticks", "tuple": "json", "opt_pair": "pair",
+    "orientation_reference": "reference", "rotation_spec": "rotation_angle",
+    "int_or_mode": "int_or_choice", "joint_set_adopt": "adopt",
 }
-
-
-def shorten(rows, table_out):
-    """Apply LABELS: the old label goes in front of the help (kept whole)."""
-    for row in rows:
-        new = LABELS.get(row["key"])
-        if new is not None and new != row["label"]:
-            old, old_help = row["label"], row["help"]
-            row["label"] = new
-            row["help"] = "{0}. {1}".format(old, old_help)
-            assert row["help"].endswith(old_help)            # every existing sentence kept
-            table_out.append((row["key"], old, new))
-        assert len(row["label"]) <= MAX_LABEL, (row["key"], row["label"])
-        assert ": " not in row["label"], (row["key"], row["label"])   # no "Section:" prefix
-    return rows
-
-
-# --------------------------------------------------------------------------- #
-# G3b (2026-11-10): the two presets. Fields shown only under one preset (the
-# virtual 'preset' visible_when field, amendment A4); one controller per field.
-# --------------------------------------------------------------------------- #
-AUDITED, LEGACY = "audited", "legacy_aug2026"
-#: hidden under Legacy: refused or ignored in legacy mode (config.py / s2_facets.py
-#: lines in the G3b report); a hidden field is never written
-AUDITED_ONLY = (
-    "joint_sets_method_watson", "joint_sets_method_spherical_kmeans", "joint_sets_method_gmm",
-    "joint_sets_crit_silhouette", "joint_sets_crit_elbow", "joint_sets_crit_ch",
-    "joint_sets_crit_bootstrap",
-    "stereonet_cat_jj", "stereonet_cat_jf", "stereonet_cat_ff", "stereonet_cat_ju",
-    "stereonet_cat_fu", "stereonet_cat_uu",
-    "stereonet_exclude_sets", "stereonet_ask_exclusion",
-    "kinematics_declared_joint_families", "kinematics_face_surface_families",
-    "kinematics_interactive_role_tolerance_deg",
-    "joint_sets_downstream_source", "joint_sets_competitive_margin", "joint_sets_criteria_subsample",
-    "joint_sets_kmeans_n_init_min", "joint_sets_kmeans_n_init_max", "joint_sets_kmeans_tol",
-    "joint_sets_em_min_starts", "joint_sets_em_max_starts", "joint_sets_em_min_recoveries",
-    "joint_sets_em_final_window", "joint_sets_kappa_precision_deg",
-    "hazard_set_spacing_gap_floor_m", "hazard_set_spacing_min_facets",
-    "convexity_estimator", "convexity_allow_unaudited_estimator",
-)
-LEGACY_ONLY = (
-    "orientation_allow_legacy_up", "facets_growth_order", "facets_allow_legacy_growth_order",
-    "joint_sets_em_mode", "joint_sets_allow_legacy_single_start", "edges_legacy_mode",
-    "edges_allow_legacy_edges", "stereonet_min_chain_length_m", "kinematics_legacy_mode",
-    "kinematics_allow_legacy_kinematics", "hazard_legacy_mode", "hazard_allow_legacy_hazard",
-)
-PRESETS = {
-    "schema": 1,
-    "default": AUDITED,
-    "presets": {
-        AUDITED: {
-            "label": "Audited (default)",
-            "values": {
-                "reference_mode": "reference_point",
-                "facets_use_input_normals": False,
-                "edges_min_chain_length_m": 0.4,
-                "stereonet_cat_jj": True, "stereonet_cat_jf": True, "stereonet_cat_ff": True,
-                "stereonet_cat_ju": True, "stereonet_cat_fu": True, "stereonet_cat_uu": True,
-                "stereonet_exclude_sets": "",
-                "kinematics_friction_deg": 34.0,
-                "kinematics_declared_joint_families": "",
-                "kinematics_face_surface_families": "",
-                "adopt": "",
-                "joint_sets_downstream_source": "auto",
-            },
-        },
-        LEGACY: {
-            "label": "Legacy reproduction (Aug 2026)",
-            "warning": "Reproduces the August 2026 results; not for new analyses. For the published "
-                       "walls also tick 'Use the cloud's normals'.",
-            "values": {
-                "reference_mode": "legacy_up",
-                "orientation_allow_legacy_up": True,
-                "orientation_allow_unverified_outward": True,
-                "facets_growth_order": "legacy",
-                "facets_allow_legacy_growth_order": True,
-                "joint_sets_em_mode": "legacy_single_start",
-                "joint_sets_allow_legacy_single_start": True,
-                "adopt": "selected_valid",
-                "edges_legacy_mode": True,
-                "edges_allow_legacy_edges": True,
-                "edges_min_chain_length_m": 0.4,
-                "stereonet_min_chain_length_m": 0.4,
-                "kinematics_legacy_mode": True,
-                "kinematics_allow_legacy_kinematics": True,
-                "kinematics_friction_deg": 34.0,
-                "hazard_legacy_mode": True,
-                "hazard_allow_legacy_hazard": True,
-            },
-        },
-    },
+#: widget -> the interface checks it can carry
+WIDGET_CHECKS = {
+    "scalar": ("float", "int", "bool", "mode", "str"),
+    "number": ("opt_float", "opt_int"),
+    "optional_number": ("opt_float", "opt_int"),
+    "ticks": ("mode_list",),
+    "json": ("tuple",),
+    "numbers": ("tuple",),
+    "pair": ("tuple", "opt_pair"),
+    "records": ("tuple",),
+    "reference": ("orientation_reference",),
+    "rotation_angle": ("rotation_spec",),
+    "int_or_choice": ("int_or_mode",),
+    "adopt": ("joint_set_adopt",),
+    "auto_choice": ("mode",),
 }
+#: the attributes an overlay entry may carry (a typo is refused, not ignored)
+KEY_ATTRS = {
+    "label", "place", "order", "field", "widget", "visible_when", "choice_labels", "help", "bounds",
+    "earliest_stage", "reason", "presence", "ticks", "auto", "fields", "modes", "pivot", "axial",
+    "empty", "if_hidden", "ask",
+}
+OVERLAY_SECTIONS = {
+    "schema", "interface_schema", "about", "defaults", "groups", "stage_of_block", "stage_rules",
+    "presets", "run_options", "controls", "keys",
+}
+#: label derivation: unit -> (the trailing word of the key name, the label suffix)
+UNIT_LABELS = {"deg": ("deg", "(deg)"), "m": ("m", "(m)"), "MB": ("mb", "(MB)"), "s": ("s", "(s)")}
+
+#: what the plug's own text syntaxes are (the widgets), said once per help
+HINT_OPTIONAL = "Empty = not written (the engine's own value applies)."
+HINT_NUMBERS = "Numbers separated by commas or spaces. Empty = not written (the engine default applies)."
+HINT_PAIR = "Two numbers separated by a comma or a space. Empty = not written (the engine default applies)."
+HINT_JSON = "JSON text: {0}. Empty = not written (the engine default applies)."
+HINT_RECORDS = "Rows 'id dip dipdir tolerance' separated by ';'."
+HINT_AXIAL = "A row 'dip dipdir tolerance' without id is an axial target."
+HINT_EMPTY_WRITES = "Empty = {0} is written."
+HINT_TICKS = "At least one box of this list must be ticked; the list is written in the pipeline's own order."
+HINT_ROTATION = "Degrees; written as {{\"angle_deg\": value, \"pivot\": \"{0}\"}}. Empty = none (not written)."
+HINT_INT_OR_CHOICE = "Type {0} or a whole number."
 
 
-def gate_presets(rows):
-    """visible_when on the virtual 'preset' field; a field keeps at most one controller."""
-    keys = {r["key"] for r in rows}
-    assert set(AUDITED_ONLY) <= keys and set(LEGACY_ONLY) <= keys
-    for row in rows:
-        gate = AUDITED if row["key"] in AUDITED_ONLY else LEGACY if row["key"] in LEGACY_ONLY else None
-        if gate is None:
-            continue
-        current = row.get("visible_when")
-        assert current in (None, when("preset", gate)), (row["key"], current)
-        row["visible_when"] = when("preset", gate)
-        if gate == LEGACY:
-            assert row["help"].startswith("Reproduction only. "), row["key"]
-    for preset in PRESETS["presets"].values():
-        assert set(preset["values"]) <= keys, set(preset["values"]) - keys
-    return rows
+class GeneratorError(ValueError):
+    """The interface description and the overlay cannot make one form."""
 
 
-def dump(fields):
+def _load_adapter():
+    """adapter.py, loaded by path: the text syntaxes of the form live there,
+    in one place and in both directions (``to_form`` is used here)."""
+    spec = importlib.util.spec_from_file_location("geohazard_adapter_for_generator", ENGINE_DIR / "adapter.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_json(path, what):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        raise GeneratorError("{0}: no such file: {1}".format(what, path)) from None
+    except (OSError, ValueError) as exc:
+        raise GeneratorError("{0}: cannot read {1} ({2})".format(what, path, exc)) from None
+
+
+def load_interface(path):
+    """The interface description, refused unless it is engine-interface-1."""
+    interface = read_json(path, "engine interface")
+    schema = interface.get("schema") if isinstance(interface, dict) else None
+    if schema != INTERFACE_SCHEMA:
+        raise GeneratorError(
+            "this generator speaks {0}; found schema {1!r} in {2}".format(INTERFACE_SCHEMA, schema, path))
+    return interface
+
+
+def interface_keys(interface):
+    """Every config key of the interface description, in its own order."""
+    keys = [key for block in interface["config"]["blocks"] for key in block["keys"]]
+    keys.extend(interface["config"]["top_level"])
+    return keys
+
+
+def derive_label(key):
+    """A label from the key's own name: 'chain_max_angle_deg' -> 'Chain max angle (deg)'."""
+    words = key["key"].split("_")
+    suffix = ""
+    unit = key.get("unit")
+    if len(words) > 1 and unit in UNIT_LABELS and words[-1] == UNIT_LABELS[unit][0]:
+        words.pop()
+        suffix = " " + UNIT_LABELS[unit][1]
+    elif len(words) > 1 and unit == "x spacing" and words[-1] in ("mult", "spacings"):
+        words.pop()
+        suffix = " (x s)"
+    text = " ".join(words)
+    return text[:1].upper() + text[1:] + suffix
+
+
+def inclusive_bounds(key, default):
+    """(min, max) for the shell from the interface range of a number key.
+
+    A closed bound is kept; an open one is shifted by the G1 epsilon (0.01 for
+    degrees, 0.001 otherwise), a whole-number one by 1. When *default* lies
+    nearer to an open bound than the epsilon, the epsilon shrinks tenfold
+    until the default fits."""
+    rng = key.get("range")
+    if not rng or rng.get("applies_to") != "value":
+        return None, None
+    low, high = rng.get("lo"), rng.get("hi")
+    low_open = low is not None and rng.get("lo_closed") is False
+    high_open = high is not None and rng.get("hi_closed") is False
+    if rng.get("integer"):
+        low = None if low is None else int(low) + (1 if low_open else 0)
+        high = None if high is None else int(high) - (1 if high_open else 0)
+        return low, high
+    exponent = 2 if key.get("unit") == "deg" else 3
+    while exponent < 12:
+        epsilon = float("1e-{0}".format(exponent))
+        too_low = low_open and default is not None and default < low + epsilon
+        too_high = high_open and default is not None and default > high - epsilon
+        if not (too_low or too_high):
+            break
+        exponent += 1
+    epsilon = float("1e-{0}".format(exponent))
+    if low_open:
+        low = round(low + epsilon, 12)
+    if high_open:
+        high = round(high - epsilon, 12)
+    return low, high
+
+
+def _number_fits(value, integer, rng):
+    """A finite number (a whole one when *integer*) inside the interface range
+    *rng* (None = no range)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if (integer and not isinstance(value, int)) or not math.isfinite(value):
+        return False
+    if rng:
+        low, high = rng.get("lo"), rng.get("hi")
+        if low is not None and (value < low or (value == low and rng.get("lo_closed") is False)):
+            return False
+        if high is not None and (value > high or (value == high and rng.get("hi_closed") is False)):
+            return False
+    return True
+
+
+def _same_value(first, second):
+    """JSON equality that keeps true apart from 1 (and false from 0)."""
+    if isinstance(first, bool) or isinstance(second, bool):
+        return first is second
+    if isinstance(first, dict) and isinstance(second, dict):
+        return first.keys() == second.keys() and all(_same_value(first[k], second[k]) for k in first)
+    if isinstance(first, (list, tuple)) and isinstance(second, (list, tuple)):
+        return len(first) == len(second) and all(_same_value(a, b) for a, b in zip(first, second))
+    return first == second
+
+
+def value_fits(key, value):
+    """Whether the interface description accepts *value* for *key* - used for
+    what a control or a reference mode writes: null only for a nullable key,
+    then type, choices, list shape and range (a range that applies to the
+    elements is checked on each element); a value the interface lists among
+    its invalid examples never fits. The three structured checks
+    (orientation_reference, rotation_spec, joint_set_adopt) are the engine
+    loader's own and are not repeated here."""
+    check = key["check"]
+    if value is None:
+        return bool(key.get("nullable"))
+    for example in (key.get("examples") or {}).get("invalid") or ():
+        if "with" not in example and _same_value(example["value"], value):
+            return False
+    rng = key.get("range") or {}
+    value_range = rng if rng.get("applies_to") == "value" else None
+    element_range = rng if rng.get("applies_to") == "elements" else None
+    if check == "bool":
+        return isinstance(value, bool)
+    if check in ("mode", "str"):
+        return isinstance(value, str) and (not key.get("choices") or value in key["choices"])
+    if check in ("int", "float", "opt_int", "opt_float"):
+        return _number_fits(value, check in ("int", "opt_int"), value_range)
+    if check == "int_or_mode":
+        if isinstance(value, str):
+            return value in (key.get("choices") or ())
+        return _number_fits(value, True, value_range)
+    if check == "mode_list":
+        return isinstance(value, (list, tuple)) and bool(value) and all(
+            isinstance(item, str) and item in (key.get("choices") or ()) for item in value) and \
+            len(set(value)) == len(value)
+    if check == "opt_pair":
+        return isinstance(value, (list, tuple)) and len(value) == 2 and all(
+            _number_fits(item, False, None) for item in value)
+    if check == "tuple":
+        if not isinstance(value, (list, tuple)):
+            return False
+        elements = str(key.get("elements") or "")
+        if elements.startswith("a pair of numbers"):
+            return len(value) == 2 and all(_number_fits(item, False, element_range) for item in value)
+        if elements.startswith("a list of finite numbers"):
+            return all(_number_fits(item, False, element_range) for item in value)
+        if elements.startswith("a list of strings"):
+            return all(isinstance(item, str) for item in value)
+        return True                     # record entries, the CRS list: the loader's own structure
+    return True
+
+
+def _table_bounds(key, applies_to):
+    """The interface range of *key* as the adapter checks it,
+    [lo, lo_closed, hi, hi_closed], when it applies to *applies_to* ('value'
+    or 'elements'); else None."""
+    rng = key.get("range")
+    if not rng or rng.get("applies_to") != applies_to:
+        return None
+    return [rng.get("lo"), rng.get("lo_closed") is not False, rng.get("hi"), rng.get("hi_closed") is not False]
+
+
+def _sentence(text):
+    text = str(text).strip()
+    return text if not text or text[-1] in ".!?)" else text + "."
+
+
+class Builder:
+    """One pass from (interface description, overlay, example configs) to the
+    four generated files."""
+
+    def __init__(self, interface, overlay, configs, adapter=None):
+        self.ei = interface
+        self.overlay = overlay
+        self.configs = configs
+        self.adapter = adapter if adapter is not None else _load_adapter()
+        self.fields = []          # internal field records, creation order
+        self.entries = {}         # EI path -> table entry
+        self.controls = []        # table controls
+        self.not_fields = {}      # EI path -> (place, reason)
+        self.report = {"defaults": [], "bounds": [], "derived_labels": [], "widgets": []}
+        self._check_inputs()
+        self.keys = interface_keys(interface)
+        self.by_path = {key["path"]: key for key in self.keys}
+        self.stages = list(interface["cli"]["stages"])
+        self.cli = {arg["name"]: arg for arg in interface["cli"]["arguments"]}
+        self.blocks = [block["name"] for block in interface["config"]["blocks"]] + ["top_level"]
+        self.preset_specs = overlay["presets"]["list"]
+        self.preset_names = {"default": [], "legacy": []}
+        for name, spec in self.preset_specs.items():
+            if spec.get("mode") not in self.preset_names:
+                raise GeneratorError("preset {0}: 'mode' must be default or legacy".format(name))
+            self.preset_names[spec["mode"]].append(name)
+        if overlay["presets"].get("default") not in self.preset_specs:
+            raise GeneratorError("presets.default must name one of the presets")
+        self._check_overlay_paths()
+
+    # -- inputs ----------------------------------------------------------------- #
+
+    def _check_inputs(self):
+        schema = self.ei.get("schema") if isinstance(self.ei, dict) else None
+        if schema != INTERFACE_SCHEMA:
+            raise GeneratorError(
+                "this generator speaks {0}; found schema {1!r}".format(INTERFACE_SCHEMA, schema))
+        overlay = self.overlay
+        if not isinstance(overlay, dict) or overlay.get("schema") != OVERLAY_SCHEMA:
+            raise GeneratorError("form_overlay.json: 'schema' must be {0!r}".format(OVERLAY_SCHEMA))
+        if overlay.get("interface_schema") != INTERFACE_SCHEMA:
+            raise GeneratorError(
+                "form_overlay.json was written for interface {0!r}, not {1}".format(
+                    overlay.get("interface_schema"), INTERFACE_SCHEMA))
+        unknown = set(overlay) - OVERLAY_SECTIONS
+        missing = OVERLAY_SECTIONS - {"about"} - set(overlay)
+        if unknown or missing:
+            raise GeneratorError(
+                "form_overlay.json: unknown section(s) {0}; missing section(s) {1}".format(
+                    sorted(unknown), sorted(missing)))
+        for path, entry in overlay["keys"].items():
+            if not isinstance(entry, dict) or set(entry) - KEY_ATTRS:
+                raise GeneratorError(
+                    "form_overlay.json: keys.{0} has unknown attribute(s) {1}".format(
+                        path, sorted(set(entry) - KEY_ATTRS) if isinstance(entry, dict) else entry))
+
+    def _know(self, path, where):
+        if path not in self.by_path:
+            raise GeneratorError(
+                "form_overlay.json ({0}) names {1!r}, which the engine interface does not know".format(
+                    where, path))
+        return self.by_path[path]
+
+    def _check_overlay_paths(self):
+        """Every path the overlay names, anywhere, exists in the interface description."""
+        overlay = self.overlay
+        for path, entry in overlay["keys"].items():
+            self._know(path, "keys")
+            self._check_rule_paths(entry.get("visible_when"), "keys.{0}.visible_when".format(path))
+            for mode in entry.get("modes", {}).values():
+                for also in mode.get("also_writes", {}):
+                    self._know(also, "keys.{0}.modes.also_writes".format(path))
+            if "auto" in entry:
+                self._know(entry["auto"]["of"], "keys.{0}.auto.of".format(path))
+            if "ask" in entry:
+                self._check_rule_paths(entry["ask"].get("visible_when"), "keys.{0}.ask".format(path))
+        for name, control in overlay["controls"].items():
+            where = "controls.{0}".format(name)
+            self._check_rule_paths(control.get("visible_when"), where)
+            for values in control.get("writes", {}).values():
+                for path in values:
+                    self._know(path, where + ".writes")
+            for paths in control.get("hides", {}).values():
+                for path in paths:
+                    self._know(path, where + ".hides")
+        for index, rule in enumerate(overlay["stage_rules"]):
+            where = "stage_rules[{0}]".format(index)
+            self._check_rule_paths(rule.get("when"), where)
+            for path in rule["paths"]:
+                self._know(path, where)
+        for name, spec in self.preset_specs.items():
+            for path in spec.get("set", {}):
+                self._know(path, "presets.{0}.set".format(name))
+        for block in overlay["stage_of_block"]:
+            if block not in self.blocks:
+                raise GeneratorError(
+                    "form_overlay.json (stage_of_block) names block {0!r}, which the engine interface "
+                    "does not know".format(block))
+
+    def _check_rule_paths(self, rule, where):
+        if isinstance(rule, dict) and "path" in rule:
+            self._know(rule["path"], where)
+
+    # -- small helpers ------------------------------------------------------------ #
+
+    def _stage(self, value, where):
+        if value not in self.stages and value not in STAGE_MARKS:
+            raise GeneratorError(
+                "{0}: earliest_stage {1!r} is not a stage, 'S-1' or 'none'".format(where, value))
+        return value
+
+    def _label(self, label, where):
+        if not isinstance(label, str) or not label.strip():
+            raise GeneratorError("{0}: a label must be a non-empty text".format(where))
+        if len(label) > MAX_LABEL:
+            raise GeneratorError(
+                "{0}: label {1!r} has {2} characters; the limit is {3}".format(
+                    where, label, len(label), MAX_LABEL))
+        if ": " in label:
+            raise GeneratorError("{0}: label {1!r} carries a 'Section:' prefix".format(where, label))
+        return label
+
+    def _help(self, *parts):
+        return " ".join(_sentence(part) for part in parts if part and str(part).strip())
+
+    def _add_field(self, key, label, ftype, default, help_text, *, where, place, block, order, index,
+                   rule=None, sub=0, choices=None, choice_labels=None, low=None, high=None, path=None):
+        record = {
+            "key": key, "label": self._label(label, where), "type": ftype, "default": default,
+            "choices": choices, "choice_labels": choice_labels, "min": low, "max": high,
+            "help": help_text, "place": place, "block": block, "order": order, "index": index,
+            "sub": sub, "rule": rule, "path": path, "where": where,
+        }
+        self.fields.append(record)
+        return record
+
+    def _choice_labels(self, choices, labels, where):
+        if labels is None:
+            return None
+        unknown = set(labels) - set(choices)
+        if unknown:
+            raise GeneratorError(
+                "{0}: choice_labels names {1}, not among the choices {2}".format(
+                    where, sorted(map(str, unknown)), list(choices)))
+        return [labels.get(choice, str(choice)) for choice in choices]
+
+    def tick_specs(self, path):
+        """[(field, choice, label, help prefix)] for a list key, in the
+        interface's own order; refused when the overlay's ticks are not that list."""
+        key = self.by_path[path]
+        given = self.overlay["keys"].get(path, {}).get("ticks", {})
+        unknown = set(given) - set(key["choices"])
+        if unknown:
+            raise GeneratorError(
+                "form_overlay.json: keys.{0}.ticks names {1}, which the engine interface does not "
+                "list ({2})".format(path, sorted(unknown), key["choices"]))
+        base = self.overlay["keys"].get(path, {}).get("field", path.replace(".", "_"))
+        specs = []
+        for choice in key["choices"]:
+            spec = given.get(choice, {})
+            slug = "".join(ch if ch.isalnum() else "_" for ch in str(choice))
+            label = spec.get("label") or str(choice).replace("_", " ").capitalize()
+            specs.append((spec.get("field", "{0}_{1}".format(base, slug)), choice, label, spec.get("help")))
+        return specs
+
+    # -- the config keys ------------------------------------------------------------ #
+
+    def place_keys(self):
+        defaults = self.overlay["defaults"]
+        groups = self.overlay["groups"]
+        for index, key in enumerate(self.keys):
+            path = key["path"]
+            where = "keys.{0}".format(path)
+            given = self.overlay["keys"].get(path, {})
+            place = given.get("place", defaults.get("place"))
+            if place not in PLACES:
+                raise GeneratorError(
+                    "engine interface key {0} has no placement: give it a 'place' in form_overlay.json "
+                    "(one of {1}) or restore defaults.place".format(path, ", ".join(PLACES)))
+            if place in ("adapter", "hidden"):
+                if not str(given.get("reason", "")).strip():
+                    raise GeneratorError("{0}: place {1!r} needs its 'reason'".format(where, place))
+                self.not_fields[path] = (place, given["reason"])
+                continue
+            check = key["check"]
+            widget = given.get("widget") or DEFAULT_WIDGET.get(check)
+            if widget is None:
+                raise GeneratorError(
+                    "engine interface key {0} has check {1!r}, which no widget of this generator "
+                    "carries: name a widget in form_overlay.json".format(path, check))
+            if widget not in WIDGET_CHECKS or check not in WIDGET_CHECKS[widget]:
+                raise GeneratorError(
+                    "{0}: widget {1!r} cannot carry a key whose check is {2!r}".format(where, widget, check))
+            block = key["block"] or "top_level"
+            if block not in self.overlay["stage_of_block"]:
+                raise GeneratorError(
+                    "engine interface block {0!r} (key {1}) has no stage in form_overlay.json "
+                    "stage_of_block".format(block, path))
+            stage = self._stage(given.get("earliest_stage", self.overlay["stage_of_block"][block]), where)
+            rule = given.get("visible_when")
+            if rule is None and place == "legacy":
+                rule = {"preset": "legacy"}
+            if "label" in given or widget in ("ticks", "reference"):
+                label = given.get("label")
+            else:
+                label = derive_label(key)
+                self.report["derived_labels"].append((path, label))
+            common = {
+                "where": where, "place": place, "block": block, "order": given.get("order"),
+                "index": index, "rule": rule, "path": path,
+            }
+            prefix = given.get("help")
+            legacy_help = groups.get("legacy_help") if place == "legacy" else None
+            meaning = "{0}: {1}".format(path, key["meaning"])
+            field_key = given.get("field", path.replace(".", "_"))
+            entry = {"path": path, "widget": widget, "stage": stage}
+            if widget not in ("scalar", "number"):
+                self.report["widgets"].append((path, widget))
+            getattr(self, "_w_" + widget)(key, given, entry, common, label, field_key,
+                                          lambda *more: self._help(legacy_help, prefix, meaning, *more))
+            self.entries[path] = entry
+
+    def _number_bounds(self, key, given, where, default, integer):
+        low, high = inclusive_bounds(key, default)
+        note = None
+        override = given.get("bounds")
+        if override is not None:
+            reason = str(override.get("reason", "")).strip()
+            if not reason or set(override) - {"min", "max", "reason"}:
+                raise GeneratorError("{0}: a bounds override is {{min, max, reason}} and needs its reason".format(where))
+            before = (low, high)
+            low = override.get("min", low)
+            high = override.get("max", high)
+            note = "Form limit: " + reason
+            self.report["bounds"].append((key["path"], before, (low, high), reason))
+        if integer:
+            low = None if low is None else int(low)
+            high = None if high is None else int(high)
+        return low, high, note
+
+    def _w_scalar(self, key, given, entry, common, label, field_key, helper):
+        check = key["check"]
+        choices = key.get("choices")
+        if check == "bool":
+            ftype = "bool"
+        elif check in ("mode", "str") and choices:
+            ftype = "choice"
+        elif check == "str":
+            ftype = "str"
+        else:
+            ftype = "int" if check == "int" else "float"
+        default = key["default"]
+        low = high = note = None
+        if ftype in ("int", "float"):
+            low, high, note = self._number_bounds(key, given, common["where"], default, ftype == "int")
+            if ftype == "float" and isinstance(default, int) and not isinstance(default, bool):
+                default = float(default)
+        labels = self._choice_labels(choices, given.get("choice_labels"), common["where"]) if ftype == "choice" else None
+        self._add_field(field_key, label, ftype, default, helper(note), low=low, high=high,
+                        choices=list(choices) if ftype == "choice" else None, choice_labels=labels, **common)
+        entry["widget"] = "scalar"
+        entry["field"] = field_key
+
+    def _w_number(self, key, given, entry, common, label, field_key, helper):
+        """A nullable number shown as a number: its default comes from the
+        default preset's example config, else from the value the interface
+        pairs with a choice (choice_with), never from here."""
+        integer = key["check"] == "opt_int"
+        default = None
+        for other in self.keys:
+            for needs in (other.get("choice_with") or {}).values():
+                if needs.get(key["path"]) is not None:
+                    default = needs[key["path"]]
+        low, high, note = self._number_bounds(key, given, common["where"], default, integer)
+        self._add_field(field_key, label, "int" if integer else "float", default, helper(note),
+                        low=low, high=high, **common)
+        entry["widget"] = "scalar"
+        entry["field"] = field_key
+        entry["nullable_number"] = True
+        entry["integer"] = integer
+        bounds = _table_bounds(key, "value")
+        if bounds is not None:
+            entry["bounds"] = bounds
+
+    def _w_optional_number(self, key, given, entry, common, label, field_key, helper):
+        default = "" if key["default"] is None else self.adapter.number_text(key["default"])
+        self._add_field(field_key, label, "str", default, helper(HINT_OPTIONAL), **common)
+        entry["field"] = field_key
+        entry["integer"] = key["check"] == "opt_int"
+        bounds = _table_bounds(key, "value")
+        if bounds is not None:
+            entry["bounds"] = bounds
+
+    def _w_numbers(self, key, given, entry, common, label, field_key, helper, count=None):
+        default = "" if not key["default"] else self.adapter.numbers_text(key["default"])
+        self._add_field(field_key, label, "str", default, helper(HINT_PAIR if count == 2 else HINT_NUMBERS),
+                        **common)
+        entry["widget"] = "numbers"
+        entry["field"] = field_key
+        if count is not None:
+            entry["count"] = count
+        entry["blank"] = key["default"]          # what a blank field leaves to the engine
+        bounds = _table_bounds(key, "elements")
+        if bounds is not None:
+            entry["element_bounds"] = bounds
+
+    def _w_pair(self, key, given, entry, common, label, field_key, helper):
+        self._w_numbers(key, given, entry, common, label, field_key, helper, count=2)
+
+    def _w_json(self, key, given, entry, common, label, field_key, helper):
+        default = "" if key["default"] is None else json.dumps(key["default"])
+        self._add_field(field_key, label, "str", default,
+                        helper(HINT_JSON.format(key.get("elements") or "a JSON value")), **common)
+        entry["field"] = field_key
+
+    def _w_int_or_choice(self, key, given, entry, common, label, field_key, helper):
+        choices = list(key["choices"])
+        self._add_field(field_key, label, "str", str(key["default"]),
+                        helper(HINT_INT_OR_CHOICE.format(" / ".join("'{0}'".format(c) for c in choices))),
+                        **common)
+        entry["field"] = field_key
+        entry["choices"] = choices
+        rng = key.get("range") or {}
+        if rng.get("lo") is not None:
+            entry["minimum"] = int(rng["lo"])
+
+    def _w_adopt(self, key, given, entry, common, label, field_key, helper):
+        valid = [example["value"] for example in (key.get("examples") or {}).get("valid", [])]
+        self._add_field(field_key, label, "str", "", helper(), **common)
+        entry["field"] = field_key
+        entry["tokens"] = [value for value in valid if isinstance(value, str)]
+
+    def _w_rotation_angle(self, key, given, entry, common, label, field_key, helper):
+        pivot = given.get("pivot")
+        valid = [example["value"] for example in (key.get("examples") or {}).get("valid", [])]
+        if not any(isinstance(value, dict) and value.get("pivot") == pivot for value in valid):
+            raise GeneratorError(
+                "{0}: pivot {1!r} is not a pivot of the engine interface's valid examples".format(
+                    common["where"], pivot))
+        self._add_field(field_key, label, "str", "", helper(HINT_ROTATION.format(pivot)), **common)
+        entry["field"] = field_key
+        entry["pivot"] = pivot
+
+    def _w_ticks(self, key, given, entry, common, label, field_key, helper):
+        where = common["where"]
+        ticks = []
+        for sub, (field, choice, tick_label, tick_help) in enumerate(self.tick_specs(key["path"])):
+            help_text = self._help(
+                self.overlay["groups"].get("legacy_help") if common["place"] == "legacy" else None,
+                given.get("help"), tick_help,
+                "{0} [{1}]: {2}".format(key["path"], choice, key["meaning"]), HINT_TICKS)
+            self._add_field(field, tick_label, "bool", choice in key["default"], help_text, sub=sub,
+                            **{**common, "where": "{0}.ticks.{1}".format(where, choice)})
+            ticks.append([field, choice])
+        entry["ticks"] = ticks
+
+    def _w_auto_choice(self, key, given, entry, common, label, field_key, helper):
+        auto = given.get("auto") or {}
+        where = common["where"]
+        source = auto.get("of")
+        if not source or self.by_path[source]["check"] != "mode_list":
+            raise GeneratorError("{0}: auto.of must name a tick-box list".format(where))
+        if list(self.by_path[source]["choices"]) != list(key["choices"]):
+            raise GeneratorError(
+                "{0}: the choices of {1} are not those of {2}".format(where, key["path"], source))
+        value = auto.get("value")
+        if not value or value in key["choices"]:
+            raise GeneratorError("{0}: auto.value must be a word the engine does not use".format(where))
+        tick_labels = [tick_label for _f, _c, tick_label, _h in self.tick_specs(source)]
+        self._add_field(field_key, label, "choice", value, helper(),
+                        choices=[value] + list(key["choices"]),
+                        choice_labels=[auto.get("label", value)] + tick_labels, **common)
+        entry["field"] = field_key
+        entry["auto"] = value
+        entry["of"] = source
+        self.report["defaults"].append(
+            (key["path"], field_key, value, key["default"],
+             "the form's own choice: the adapter resolves it and never sends it"))
+
+    def _w_records(self, key, given, entry, common, label, field_key, helper):
+        where = common["where"]
+        valid = [example["value"] for example in (key.get("examples") or {}).get("valid", [])]
+        acceptable = valid + [key["default"]]
+        hints = [HINT_RECORDS]
+        entry["field"] = field_key
+        if given.get("axial"):
+            entry["axial"] = True
+            hints.append(HINT_AXIAL)
+        if "empty" in given:
+            if given["empty"] not in acceptable:
+                raise GeneratorError(
+                    "{0}: 'empty' {1!r} is neither the default nor a valid example of the engine "
+                    "interface".format(where, given["empty"]))
+            entry["empty"] = given["empty"]
+        hints.append(HINT_EMPTY_WRITES.format(json.dumps(given.get("empty", []))))
+        if "if_hidden" in given:
+            if given["if_hidden"] != "empty" or "empty" not in given:
+                raise GeneratorError("{0}: if_hidden can only be 'empty', with 'empty' given".format(where))
+            entry["if_hidden"] = "empty"
+        self._add_field(field_key, label, "str", "", helper(*hints), **common)
+        ask = given.get("ask")
+        if ask is not None:
+            if ask.get("writes") not in acceptable:
+                raise GeneratorError(
+                    "{0}: ask.writes {1!r} is neither the default nor a valid example of the engine "
+                    "interface".format(where, ask.get("writes")))
+            entry["ask"] = {"field": ask["field"], "writes": ask["writes"]}
+            if ask.get("not_in_batch"):
+                entry["ask"]["not_in_batch"] = True
+            self._add_field(
+                ask["field"], ask["label"], "bool", False, self._help(ask.get("help")), sub=1,
+                **{**common, "where": where + ".ask", "place": ask.get("place", common["place"]),
+                   "order": ask.get("order"), "rule": ask.get("visible_when", common["rule"])})
+
+    def _w_reference(self, key, given, entry, common, label, field_key, helper):
+        where = common["where"]
+        kinds = {}
+        for example in (key.get("examples") or {}).get("valid", []):
+            value = example["value"]
+            if isinstance(value, dict):
+                kinds.update({name: "vector" for name in value})
+            elif isinstance(value, str):
+                kinds[value] = "token"
+        modes = given.get("modes") or {}
+        fields = given.get("fields") or {}
+        if not modes or set(fields) != {"mode", "xyz"}:
+            raise GeneratorError("{0}: the reference widget needs 'modes' and fields {{mode, xyz}}".format(where))
+        table_modes = {}
+        for name, spec in modes.items():
+            if name not in kinds:
+                raise GeneratorError(
+                    "{0}: mode {1!r} is not a form of the engine interface's valid examples ({2})".format(
+                        where, name, sorted(kinds)))
+            table_modes[name] = {"kind": kinds[name]}
+            if spec.get("presets") is not None:
+                if spec["presets"] not in self.preset_names:
+                    raise GeneratorError("{0}: mode {1}: presets must be default or legacy".format(where, name))
+                table_modes[name]["presets"] = spec["presets"]
+            for path, value in spec.get("also_writes", {}).items():
+                if not value_fits(self.by_path[path], value):
+                    raise GeneratorError(
+                        "{0}: mode {1} writes {2} = {3!r}, which the engine interface refuses".format(
+                            where, name, path, value))
+            with_choice = (key.get("choice_with") or {}).get(name, {})
+            missing = {p: v for p, v in with_choice.items() if spec.get("also_writes", {}).get(p) != v}
+            if missing:
+                raise GeneratorError(
+                    "{0}: the engine interface pairs {1!r} with {2}; the mode must write it".format(
+                        where, name, missing))
+            if spec.get("also_writes"):
+                table_modes[name]["also_writes"] = dict(spec["also_writes"])
+        names = list(modes)
+        vectors = [name for name in names if kinds[name] == "vector"]
+        mode_field, xyz_field = fields["mode"]["field"], fields["xyz"]["field"]
+        self._add_field(
+            mode_field, fields["mode"]["label"], "choice", names[0],
+            self._help(fields["mode"].get("help"), "{0}: {1}".format(key["path"], key["meaning"])),
+            choices=names, choice_labels=[modes[name].get("label", name) for name in names],
+            **{**common, "where": where + ".fields.mode"})
+        self._add_field(
+            xyz_field, fields["xyz"]["label"], "str", "", self._help(fields["xyz"].get("help")), sub=1,
+            **{**common, "where": where + ".fields.xyz", "rule": {"field": mode_field, "in": vectors}})
+        entry["fields"] = {"mode": mode_field, "xyz": xyz_field}
+        entry["modes"] = table_modes
+
+    # -- run options and controls --------------------------------------------------- #
+
+    def place_run_options(self):
+        self.run_options = {}
+        self.redo_field = None
+        for name, option in self.overlay["run_options"].items():
+            where = "run_options.{0}".format(name)
+            argument = self.cli.get(option.get("cli"))
+            if argument is None:
+                raise GeneratorError(
+                    "form_overlay.json ({0}) names CLI argument {1!r}, which the engine interface "
+                    "does not know".format(where, option.get("cli")))
+            flag = argument["flags"][0]
+            help_text = self._help(option.get("help"), "{0}: {1}".format(flag, argument["help"]))
+            choices = argument.get("choices")
+            if choices:
+                ftype, default = "choice", option.get("default", argument.get("default"))
+                if default not in choices:
+                    raise GeneratorError(
+                        "{0}: default {1!r} is not one of the engine interface's choices {2}".format(
+                            where, default, choices))
+            elif argument.get("type") == "flag":
+                ftype, default = "bool", bool(argument.get("default"))
+            else:
+                ftype, default = "str", ""
+            self.run_options[option["cli"]] = {"field": name, "flag": flag}
+            if option.get("action"):                     # a field of that action's form only
+                self.redo_field = {
+                    "key": name, "label": self._label(option["label"], where), "type": ftype,
+                    "default": default, "choices": list(choices) if choices else None,
+                    "help": help_text, "action": option["action"],
+                }
+                continue
+            place = option.get("place")
+            if place not in ("frequent", "advanced"):
+                raise GeneratorError("{0}: place must be frequent or advanced".format(where))
+            self._add_field(name, option["label"], ftype, default, help_text, where=where, place=place,
+                            block="top_level", order=option.get("order"), index=len(self.keys),
+                            choices=list(choices) if choices else None)
+        if self.redo_field is None:
+            raise GeneratorError("run_options: one option must carry \"action\": \"redo_stage\"")
+
+    def place_controls(self):
+        for name, control in self.overlay["controls"].items():
+            where = "controls.{0}".format(name)
+            choices = list(control.get("choices") or [])
+            default = control.get("default")
+            if not choices or default not in choices:
+                raise GeneratorError("{0}: needs 'choices' and a 'default' among them".format(where))
+            writes = control.get("writes", {})
+            hides = control.get("hides", {})
+            if set(writes) - set(choices) or set(hides) - set(choices):
+                raise GeneratorError("{0}: writes / hides name a choice that is not offered".format(where))
+            for choice, values in writes.items():
+                for path, value in values.items():
+                    if not value_fits(self.by_path[path], value):
+                        raise GeneratorError(
+                            "{0}: {1} writes {2} = {3!r}, which the engine interface refuses".format(
+                                where, choice, path, value))
+                    if path not in hides.get(choice, []):
+                        raise GeneratorError(
+                            "{0}: {1} writes {2} but does not hide its field: two things would write "
+                            "one key".format(where, choice, path))
+            place = control.get("place")
+            if place not in ("frequent", "advanced"):
+                raise GeneratorError("{0}: place must be frequent or advanced".format(where))
+            self._add_field(
+                name, control["label"], "choice", default, self._help(control.get("help")), where=where,
+                place=place, block="top_level", order=control.get("order"), index=len(self.keys),
+                rule=control.get("visible_when"), choices=choices,
+                choice_labels=self._choice_labels(choices, control.get("choice_labels"), where))
+            hidden_paths = sorted({path for paths in hides.values() for path in paths})
+            for path in hidden_paths:
+                if path not in self.entries:
+                    raise GeneratorError("{0}: hides {1}, which is not a field of the form".format(where, path))
+                live = [choice for choice in choices if path not in hides.get(choice, [])]
+                for record in self.fields:
+                    if record["path"] != path:
+                        continue
+                    if record["rule"] is not None:
+                        raise GeneratorError(
+                            "{0}: {1} already has a visible_when; a field has ONE controller".format(
+                                where, record["key"]))
+                    record["rule"] = {"field": name, "in": live}
+            self.controls.append({
+                "field": name, "default": default, "stage": self._stage(control["earliest_stage"], where),
+                "writes": {choice: dict(values) for choice, values in writes.items()},
+                "hides": {choice: list(paths) for choice, paths in hides.items()},
+            })
+
+    # -- visibility -------------------------------------------------------------------- #
+
+    def resolve_rules(self):
+        by_key = {}
+        for record in self.fields:
+            if record["key"] in by_key:
+                raise GeneratorError("two fields share the key {0!r}".format(record["key"]))
+            if record["key"] == PRESET_FIELD:
+                raise GeneratorError("a field cannot be called 'preset' (the shell's virtual field)")
+            by_key[record["key"]] = record
+        if self.redo_field is not None and self.redo_field["key"] in by_key:
+            raise GeneratorError("two fields share the key {0!r} (the {1} action's own field)".format(
+                self.redo_field["key"], self.redo_field["action"]))
+        if self.redo_field is not None and self.redo_field["key"] == PRESET_FIELD:
+            raise GeneratorError("a field cannot be called 'preset' (the shell's virtual field; here the {0} "
+                                 "action's own field)".format(self.redo_field["action"]))
+        self.by_key = by_key
+        for record in self.fields:
+            rule = record["rule"]
+            if rule is None:
+                record["visible_when"] = None
+                continue
+            where = record["where"] + ".visible_when"
+            shapes = ({"preset"}, {"field"}, {"control"}, {"path"}, {"path", "tick"})
+            if not isinstance(rule, dict) or set(rule) - {"in"} not in shapes:
+                raise GeneratorError(
+                    "{0}: {1} names no controller: a visible_when is {{path, in}}, {{path, tick, in}}, "
+                    "{{control, in}} or {{preset}}".format(where, json.dumps(rule)))
+            if "preset" in rule:
+                names = self.preset_names.get(rule["preset"])
+                if not names or set(rule) != {"preset"}:
+                    raise GeneratorError("{0}: 'preset' must be default or legacy".format(where))
+                record["visible_when"] = {"field": PRESET_FIELD, "in": list(names)}
+                continue
+            if "field" in rule:
+                controller = rule["field"]
+            elif "control" in rule:
+                controller = rule["control"]
+                if controller not in self.overlay["controls"]:
+                    controller = None
+            else:
+                controller = self._controller_of(rule)
+            target = by_key.get(controller) if controller else None
+            if target is None or target["type"] not in ("choice", "bool"):
+                raise GeneratorError(
+                    "{0}: the controller {1} is not a field of the form (a visible_when needs a "
+                    "choice or a tick box)".format(where, rule.get("path") or rule.get("control") or controller))
+            values = list(rule.get("in") or [])
+            allowed = target["choices"] if target["type"] == "choice" else [True, False]
+            if not values or any(value not in allowed or isinstance(value, bool) != (target["type"] == "bool")
+                                 for value in values):
+                raise GeneratorError(
+                    "{0}: {1!r} is not a list of values of {2} ({3})".format(where, values, controller, allowed))
+            if controller == record["key"]:
+                raise GeneratorError("{0}: a field cannot control itself".format(where))
+            record["visible_when"] = {"field": controller, "in": values}
+        for record in self.fields:
+            self.preset_scope(record["key"])        # a cycle is refused here, before anything follows it
+
+    def _controller_of(self, rule):
+        entry = self.entries.get(rule.get("path"))
+        if entry is None:
+            return None
+        if "tick" in rule:
+            for field, choice in entry.get("ticks", []):
+                if choice == rule["tick"]:
+                    return field
+            return None
+        if entry["widget"] == "reference":
+            return entry["fields"]["mode"]
+        return entry.get("field") if entry["widget"] in ("scalar", "auto_choice") else None
+
+    def preset_scope(self, key, seen=()):
+        """The preset names under which *key* can be visible, following the
+        controller chain; None = every preset."""
+        rule = self.by_key[key]["visible_when"]
+        if rule is None:
+            return None
+        if rule["field"] == PRESET_FIELD:
+            return set(rule["in"])
+        if rule["field"] in seen:
+            raise GeneratorError("visible_when forms a cycle at {0}".format(key))
+        return self.preset_scope(rule["field"], seen + (key,))
+
+    # -- presets and defaults ------------------------------------------------------------ #
+
+    def _config_paths(self, config, name):
+        block_names = set(self.blocks) - {"top_level"}
+        for section, body in config.items():
+            if section in block_names:
+                if not isinstance(body, dict):
+                    raise GeneratorError("preset {0}: section {1} of its example config is not an object".format(name, section))
+                for key, value in body.items():
+                    yield "{0}.{1}".format(section, key), value
+            else:
+                yield section, body
+
+    def build_presets(self):
+        order = {record["key"]: position for position, record in enumerate(self.fields)}
+        presets = {}
+        self.preset_sets = []          # (preset, path, value, the fields that express it)
+        for name, spec in self.preset_specs.items():
+            where = "presets.{0}".format(name)
+            config = self.configs.get(spec.get("config"))
+            if config is None:
+                raise GeneratorError("{0}: example config {1!r} was not read".format(where, spec.get("config")))
+            values = {}
+            wanted = list(self._config_paths(config, name))
+            for path, value in spec.get("set", {}).items():
+                if value == "all" and self.by_path[path]["check"] == "mode_list":
+                    value = list(self.by_path[path]["choices"])
+                wanted.append((path, value))
+            for path, value in wanted:
+                entry = self.entries.get(path)
+                if entry is None:
+                    raise GeneratorError(
+                        "{0}: its example config sets {1}, which the form does not write".format(where, path))
+                try:
+                    expressed = self.adapter.to_form(entry, value)
+                    values.update(expressed)
+                    self.preset_sets.append((name, path, value, [
+                        key for key in expressed if key != (entry.get("ask") or {}).get("field")]))
+                except ValueError as exc:
+                    raise GeneratorError("{0}: {1} = {2!r} cannot be set in the form ({3})".format(
+                        where, path, value, exc)) from None
+            unknown = set(values) - set(order)
+            if unknown:
+                raise GeneratorError("{0}: values for unknown field(s) {1}".format(where, sorted(unknown)))
+            body = {"label": spec["label"]}
+            if spec.get("warning"):
+                body["warning"] = spec["warning"]
+            body["values"] = {key: values[key] for key in sorted(values, key=order.get)}
+            presets[name] = body
+        self.presets = {"schema": 1, "default": self.overlay["presets"]["default"], "presets": presets}
+
+    def apply_default_preset(self):
+        """The default preset IS the form's defaults: choosing it changes
+        nothing in a fresh form (the shell resets every other field to its
+        params default when a preset is applied)."""
+        default_name = self.presets["default"]
+        source = self.preset_specs[default_name]["config"]
+        for key, value in self.presets["presets"][default_name]["values"].items():
+            record = self.by_key[key]
+            if record["default"] != value or type(record["default"]) is not type(value):
+                if record["path"] is not None and record["default"] is not None and record["default"] != value:
+                    self.report["defaults"].append(
+                        (record["path"], key, value, self.by_path[record["path"]]["default"],
+                         "the {0} preset's example config ({1})".format(default_name, source)))
+                elif record["path"] is not None and record["default"] is None:
+                    self.report["defaults"].append(
+                        (record["path"], key, value, self.by_path[record["path"]]["default"],
+                         "a nullable key shown as a number: the {0} preset's example config ({1})".format(
+                             default_name, source)))
+                record["default"] = value
+        for record in self.fields:
+            if record["default"] is None:
+                raise GeneratorError(
+                    "{0}: the field needs a number, and neither the default preset's example config "
+                    "nor the engine interface (choice_with) gives one".format(record["where"]))
+            if record["type"] in ("int", "float") and record["path"] in self.entries and \
+                    self.entries[record["path"]].get("nullable_number") and \
+                    not any(item[1] == record["key"] for item in self.report["defaults"]):
+                self.report["defaults"].append(
+                    (record["path"], record["key"], record["default"],
+                     self.by_path[record["path"]]["default"],
+                     "a nullable key shown as a number: the value the engine interface pairs with its "
+                     "controlling choice (choice_with)"))
+        for name, body in self.presets["presets"].items():
+            for key, value in body["values"].items():
+                self._check_field_value(self.by_key[key], value, "presets.{0}.values.{1}".format(name, key))
+        for record in self.fields:
+            self._check_field_value(record, record["default"], record["where"] + " (default)")
+
+    def _visible(self, key, values, preset):
+        """Whether the field *key* is shown for these form values under *preset*
+        (the shell's transitive rule)."""
+        rule = self.by_key[key]["visible_when"]
+        if rule is None:
+            return True
+        if rule["field"] == PRESET_FIELD:
+            return preset in rule["in"]
+        return values.get(rule["field"]) in rule["in"] and self._visible(rule["field"], values, preset)
+
+    @staticmethod
+    def _entry_fields(entry):
+        """The fields that show *entry* (its reference mode, its tick boxes,
+        or its one field)."""
+        if entry["widget"] == "reference":
+            return [entry["fields"]["mode"]]
+        if entry["widget"] == "ticks":
+            return [field for field, _choice in entry["ticks"]]
+        return [entry["field"]]
+
+    def check_presets_send_their_configs(self):
+        """Every key a preset's example config (or its 'set') gives must be sent
+        by that preset, unchanged. A shown field must give the value back
+        (adapter.from_form over the preset's whole form: the value typed, or
+        the field's default when the form cannot type it - a null shown as a
+        number, say); a field hidden under the preset is never written, so it
+        may carry only the value its absence means anyway (the engine default,
+        or what the widget writes when hidden)."""
+        defaults = {record["key"]: record["default"] for record in self.fields}
+        last = {(name, path): (name, path, value, fields) for name, path, value, fields in self.preset_sets}
+        for name, path, value, fields in last.values():        # a 'set' overrides the example config
+            values = {**defaults, **self.presets["presets"][name]["values"]}
+            entry = self.entries[path]
+            hidden = [key for key in fields or self._entry_fields(entry) if not self._visible(key, values, name)]
+            if not hidden:
+                self._check_round_trip(name, path, value, entry, values)
+                continue
+            if value == self.by_path[path]["default"]:
+                continue                                   # omitted = the engine default: the same run
+            if entry.get("if_hidden") == "empty" and value == entry.get("empty"):
+                continue                                   # the widget writes exactly this when hidden
+            raise GeneratorError(
+                "presets.{0}: its example config sets {1} = {2!r}, but the field {3} is hidden under "
+                "that preset, and a hidden field is never written: the preset could not send it".format(
+                    name, path, value, ", ".join(hidden)))
+
+    def _check_round_trip(self, name, path, value, entry, values):
+        typed = {key: values.get(key) for key in self._entry_fields(entry)}
+        try:
+            back = self.adapter.from_form(entry, values)
+        except ValueError as exc:
+            raise GeneratorError(
+                "presets.{0}: {1} = {2!r} is typed as {3} and the adapter refuses it ({4})".format(
+                    name, path, value, json.dumps(typed), exc)) from None
+        if back is self.adapter.OMIT:
+            back = self.by_path[path]["default"]           # omitted = the engine default
+        if not _same_value(back, value):
+            raise GeneratorError(
+                "presets.{0}: {1} = {2!r} does not come back from the form ({3} writes {4!r}): the "
+                "preset could not send it".format(name, path, value, json.dumps(typed), back))
+
+    def _check_field_value(self, record, value, where):
+        ftype = record["type"]
+        good = {
+            "bool": isinstance(value, bool),
+            "str": isinstance(value, str),
+            "choice": record["choices"] is not None and value in record["choices"],
+            "int": isinstance(value, int) and not isinstance(value, bool),
+            "float": isinstance(value, (int, float)) and not isinstance(value, bool),
+        }[ftype]
+        if good and ftype in ("int", "float"):
+            good = (record["min"] is None or value >= record["min"]) and \
+                   (record["max"] is None or value <= record["max"])
+        if not good:
+            raise GeneratorError(
+                "{0}: {1!r} is not a value the field {2} accepts (type {3}, min {4}, max {5})".format(
+                    where, value, record["key"], ftype, record["min"], record["max"]))
+
+    # -- layout and output ------------------------------------------------------------------ #
+
+    def layout(self):
+        groups = self.overlay["groups"]
+        ordered = []
+
+        def take(records, title):
+            for position, record in enumerate(records):
+                record["group"] = title
+                record["collapsed"] = bool(title) and position == 0
+                ordered.append(record)
+
+        frequent = [r for r in self.fields if r["place"] == "frequent"]
+        for record in frequent:
+            if record["order"] is None:
+                raise GeneratorError("{0}: a frequently used field needs its 'order'".format(record["where"]))
+        take(sorted(frequent, key=lambda r: (r["order"], r["index"], r["sub"])), None)
+        for block in self.blocks:
+            members = [r for r in self.fields if r["place"] == "advanced" and r["block"] == block]
+            members.sort(key=lambda r: (r["index"] if r["order"] is None else r["order"], r["index"], r["sub"]))
+            name = groups["top_level"] if block == "top_level" else block.replace("_", " ")
+            take(members, groups["advanced"].format(block=name))
+        legacy = [r for r in self.fields if r["place"] == "legacy"]
+        legacy.sort(key=lambda r: (10 ** 6 + r["index"] if r["order"] is None else r["order"], r["index"], r["sub"]))
+        take(legacy, groups["legacy"])
+        if len(ordered) != len(self.fields):
+            raise GeneratorError("a field has no group")       # cannot happen: every place is laid out
+        self.ordered = ordered
+
+    @staticmethod
+    def _public(record):
+        """The field as the shell's params schema v2 reads it."""
+        row = {"key": record["key"], "label": record["label"], "type": record["type"],
+               "default": record["default"]}
+        if record["type"] == "choice":
+            row["choices"] = list(record["choices"])
+            if record.get("choice_labels"):
+                row["choice_labels"] = list(record["choice_labels"])
+        for name in ("min", "max"):
+            if record.get(name) is not None:
+                row[name] = record[name]
+        if record.get("visible_when") is not None:
+            row["visible_when"] = record["visible_when"]
+        row["help"] = record["help"]
+        if record.get("group"):
+            row["group"] = record["group"]
+        if record.get("collapsed"):
+            row["collapsed"] = True
+        return row
+
+    def build_table(self):
+        gates = {}
+        for record in self.ordered:
+            rule = record["visible_when"]
+            if rule is None:
+                continue
+            controller = rule["field"]
+            default = self.presets["default"] if controller == PRESET_FIELD else self.by_key[controller]["default"]
+            gates[record["key"]] = [controller, default, list(rule["in"])]
+        legacy_names = set(self.preset_names["legacy"])
+        legacy_paths = []
+        for path, entry in self.entries.items():
+            scopes = [self.preset_scope(record["key"]) for record in self.fields if record["path"] == path
+                      and record["key"] != (entry.get("ask") or {}).get("field")]
+            if scopes and all(scope is not None and scope <= legacy_names for scope in scopes):
+                legacy_paths.append(path)
+        presence = {}
+        for key in self.keys:
+            if not key.get("presence_sensitive"):
+                continue
+            path = key["path"]
+            treatment = self.overlay["keys"].get(path, {}).get("presence")
+            if path in self.not_fields:
+                presence[path] = "never"
+                continue
+            gated = any(record["visible_when"] is not None for record in self.fields if record["path"] == path)
+            if treatment == "always" and not gated:
+                presence[path] = "always"
+            elif treatment == "when_shown" and gated:
+                presence[path] = "when_shown"
+            else:
+                raise GeneratorError(
+                    "keys.{0}: the engine interface calls this key presence-sensitive; give it "
+                    "\"presence\": \"always\" (written under every preset: the field can have no "
+                    "visible_when) or \"when_shown\" (written only while its field is shown: it needs "
+                    "a visible_when)".format(path))
+        stage_rules = []
+        for index, rule in enumerate(self.overlay["stage_rules"]):
+            where = "stage_rules[{0}]".format(index)
+            controller = self._controller_of(rule["when"])
+            if controller is None:
+                raise GeneratorError("{0}: 'when' does not name a field of the form".format(where))
+            stage_rules.append({"field": controller, "in": list(rule["when"]["in"]),
+                                "stage": self._stage(rule["stage"], where), "paths": list(rule["paths"])})
+        never = [retired["path"] for retired in self.ei["config"].get("retired_keys", [])]
+        never.extend(path for path in self.not_fields if path not in never)
+        self.table = {
+            "about": "GENERATED by tools/gen_params.py from the engine interface description and "
+                     "form_overlay.json - never edit by hand. What each form field writes.",
+            "interface_schema": INTERFACE_SCHEMA,
+            "stages": self.stages,
+            "run_options": self.run_options,
+            "presets": {"default": self.presets["default"],
+                        "modes": {name: spec["mode"] for name, spec in self.preset_specs.items()}},
+            "never_written": never,
+            "legacy_paths": legacy_paths,
+            "presence_sensitive": presence,
+            "stage_rules": stage_rules,
+            "controls": self.controls,
+            "gates": gates,
+            "entries": [self.entries[key["path"]] for key in self.keys if key["path"] in self.entries],
+        }
+
+    def check_presets_with_the_writers(self):
+        """The last word on the presets: each one built by the adapter's own
+        writers over its whole form (adapter.with_table: a copy of the adapter
+        that reads the table just built), with a placeholder reference point
+        where the preset leaves that operator's field empty. That run (the
+        run action, every other field at its default, no batch mode) may not
+        be refused before launch, and every key the preset's example config or
+        'set' gives is sent with that value - or left out where leaving it out
+        is the engine default (never for a presence-sensitive key, whose
+        absence is not its default, unless the value is a null that counts as
+        absent). orientation.reference is not compared while the placeholder
+        stands in: what it writes then is the operator's point, not the
+        preset's. Batch mode and the reference stay the operator's choices,
+        with their own refusals. This also covers what the earlier checks
+        cannot see: a hidden field that is written all the same, a control's
+        or a reference mode's writes, the gates of the 'ask' box and of a
+        reproduction-only mode."""
+        writer = self.adapter.with_table(self.table)
+        defaults = {record["key"]: record["default"] for record in self.fields}
+        given = {}
+        for name, path, value, _fields in self.preset_sets:
+            given.setdefault(name, {})[path] = value       # a 'set' overrides the example config
+        reference = next((entry for entry in self.entries.values() if entry["widget"] == "reference"), None)
+        for name, body in self.presets["presets"].items():
+            params = {**defaults, **body["values"], PRESET_FIELD: name}
+            operators = set()
+            if reference is not None:
+                mode, xyz = reference["fields"]["mode"], reference["fields"]["xyz"]
+                if reference["modes"].get(params.get(mode), {}).get("kind") == "vector" and \
+                        not str(params.get(xyz, "")).strip():
+                    params[xyz] = "0 0 1"                  # the operator's own field: any valid point
+                    operators.add(reference["path"])       # ... so what it writes is not the preset's
+            try:
+                config = writer.build_config_overrides(params, stage03_reused=False)
+            except (ValueError, AssertionError) as exc:
+                raise GeneratorError(
+                    "presets.{0}: the adapter refuses every run of this preset before launch ({1})".format(
+                        name, exc)) from None
+            for path, value in given.get(name, {}).items():
+                if path in operators:
+                    continue
+                section, _dot, key = path.rpartition(".")
+                node = config.get(section, {}) if section else config
+                if key in node:
+                    if _same_value(node[key], value):
+                        continue
+                    sent = "sends {0!r}".format(node[key])
+                else:
+                    info = self.by_path[path]
+                    if _same_value(value, info["default"]) and (value is None or not info.get("presence_sensitive")):
+                        continue                           # omitted = the engine default: the same run
+                    sent = "leaves the key out"
+                raise GeneratorError("presets.{0}: its example config sets {1} = {2!r}, but the preset {3}".format(
+                    name, path, value, sent))
+
+    def run(self):
+        self.place_keys()
+        self.place_run_options()
+        self.place_controls()
+        self.resolve_rules()
+        self.build_presets()
+        self.apply_default_preset()
+        self.check_presets_send_their_configs()
+        self.layout()
+        self.build_table()
+        self.check_presets_with_the_writers()
+        return self
+
+    # -- the files ---------------------------------------------------------------------------- #
+
+    def files(self):
+        run = [self._public(record) for record in self.ordered]
+        redo = {key: value for key, value in self.redo_field.items() if key != "action" and value is not None}
+        redo = {name: redo[name] for name in ("key", "label", "type", "default", "choices", "help") if name in redo}
+        return {
+            "params_run.json": dump_fields(run).encode("utf-8"),
+            "params_redo.json": dump_fields([redo] + run).replace("\n", "\r\n").encode("utf-8"),
+            "presets_run.json": (json.dumps(self.presets, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+            "form_table.json": dump_table(self.table).encode("utf-8"),
+        }
+
+    def report_text(self):
+        lines = ["# geohazard form, generated from the engine interface + form_overlay.json", ""]
+        current = object()
+        for record in self.ordered:
+            if record["group"] != current:
+                current = record["group"]
+                lines += ["", "## " + (current or "Frequently used"), "",
+                          "| field | EI path | label | type | default | min | max | visible when |",
+                          "|---|---|---|---|---|---|---|---|"]
+            rule = record["visible_when"]
+            lines.append("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} |".format(
+                record["key"], record["path"] or "-", record["label"], record["type"],
+                json.dumps(record["default"]), "" if record["min"] is None else record["min"],
+                "" if record["max"] is None else record["max"],
+                "" if rule is None else "{0} in {1}".format(rule["field"], json.dumps(rule["in"]))))
+        lines += ["", "## Not fields (never written)", ""]
+        lines += ["- {0} ({1}): {2}".format(path, place, reason) for path, (place, reason) in self.not_fields.items()]
+        lines += ["", "## Form default differs from the engine interface default", ""]
+        lines += ["- {0} ({1}): form {2}, engine {3} - {4}".format(path, key, json.dumps(form), json.dumps(engine), why)
+                  for path, key, form, engine, why in self.report["defaults"]]
+        lines += ["", "## Bound overrides", ""]
+        lines += ["- {0}: interface {1} -> form {2}: {3}".format(path, before, after, reason)
+                  for path, before, after, reason in self.report["bounds"]]
+        lines += ["", "## Widgets (keys that are not one plain field)", ""]
+        lines += ["- {0}: {1}".format(path, widget) for path, widget in self.report["widgets"]]
+        lines += ["", "## Labels derived from the key name ({0})".format(len(self.report["derived_labels"])), ""]
+        lines += ["- {0}: {1}".format(path, label) for path, label in self.report["derived_labels"]]
+        return "\n".join(lines) + "\n"
+
+
+def dump_fields(fields):
     return json.dumps({"version": 2, "fields": fields}, indent=2, ensure_ascii=False) + "\n"
 
 
-#: engines/geohazard/tools/gen_params.py -> engines/geohazard (next to engine.yaml)
-ENGINE_DIR = Path(__file__).resolve().parents[1]
+def dump_table(table):
+    """form_table.json: one entry, control or gate per line (a readable diff)."""
+    def line(value):
+        return json.dumps(value, ensure_ascii=False)
 
-USAGE = "usage: python engines/geohazard/tools/gen_params.py [OUT_DIR [LABEL_TABLE.tsv]]"
+    names = list(table)
+    out = ["{"]
+    for name in names:
+        value = table[name]
+        comma = "" if name == names[-1] else ","
+        if name in ("entries", "controls", "stage_rules") and value:
+            out.append(" {0}: [".format(line(name)))
+            out.extend("  {0}{1}".format(line(item), "" if item is value[-1] else ",") for item in value)
+            out.append(" ]" + comma)
+        elif name == "gates" and value:
+            out.append(" {0}: {{".format(line(name)))
+            keys = list(value)
+            out.extend("  {0}: {1}{2}".format(line(key), line(value[key]), "" if key == keys[-1] else ",")
+                       for key in keys)
+            out.append(" }" + comma)
+        else:
+            out.append(" {0}: {1}{2}".format(line(name), line(value), comma))
+    out.append("}")
+    return "\n".join(out) + "\n"
 
 
-def main(engine_dir=None, label_table=None):
-    """Write the three files into engine_dir (default: engines/geohazard)."""
-    engine_dir = Path(engine_dir) if engine_dir else ENGINE_DIR
-    table = []
-    shorten(FREQUENT + ADVANCED + [REDO], table)
-    unknown = set(LABELS) - {r["key"] for r in FREQUENT + ADVANCED}
-    assert not unknown, unknown
-    if label_table:
-        Path(label_table).write_text(
-            "\n".join("{0}\t{1}\t{2}".format(*t) for t in table) + "\n", encoding="utf-8")
-    run = gate_presets(FREQUENT + ADVANCED)
-    keys = [r["key"] for r in run]
-    assert len(keys) == len(set(keys)), "duplicate key"
-    (engine_dir / "params_run.json").write_bytes(dump(run).encode("utf-8"))
-    redo_text = dump([REDO] + run).replace("\r\n", "\n").replace("\n", "\r\n")
-    (engine_dir / "params_redo.json").write_bytes(redo_text.encode("utf-8"))
-    (engine_dir / "presets_run.json").write_bytes(
-        (json.dumps(PRESETS, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
-    print("fields:", len(run), "| frequently used:", len(FREQUENT), "| advanced:", len(ADVANCED),
-          "| audited-only:", len(AUDITED_ONLY), "| legacy-only:", len(LEGACY_ONLY))
+def read_inputs(pipeline_dir=None, overlay_path=None):
+    """(interface description, overlay, {config name: its JSON}) from disk."""
+    pipeline_dir = Path(pipeline_dir) if pipeline_dir else PIPELINE_DIR
+    interface = load_interface(pipeline_dir / INTERFACE_RELATIVE)
+    overlay = read_json(overlay_path or OVERLAY_FILE, "form overlay")
+    configs = {}
+    for spec in overlay.get("presets", {}).get("list", {}).values():
+        name = spec.get("config")
+        if name and name not in configs:
+            configs[name] = read_json(pipeline_dir / name, "preset example config")
+    return interface, overlay, configs
+
+
+def build(interface, overlay, configs, adapter=None):
+    """The Builder after a full pass; raises GeneratorError on any refusal."""
+    return Builder(interface, overlay, configs, adapter).run()
+
+
+def generate(pipeline_dir=None, overlay_path=None):
+    """{file name: bytes} of the four generated files, nothing written."""
+    return build(*read_inputs(pipeline_dir, overlay_path)).files()
+
+
+def main(out_dir=None, pipeline_dir=None, overlay_path=None, report=None):
+    """Write the four files into out_dir (default: engines/geohazard)."""
+    out_dir = Path(out_dir) if out_dir else ENGINE_DIR
+    builder = build(*read_inputs(pipeline_dir, overlay_path))
+    for name, data in builder.files().items():
+        (out_dir / name).write_bytes(data)
+    if report:
+        Path(report).write_text(builder.report_text(), encoding="utf-8")
+    counts = {}
+    for record in builder.ordered:
+        counts[record["place"]] = counts.get(record["place"], 0) + 1
+    print("interface keys:", len(builder.keys), "| fields:", len(builder.ordered),
+          "| frequently used:", counts.get("frequent", 0), "| advanced:", counts.get("advanced", 0),
+          "| legacy:", counts.get("legacy", 0), "| not fields:", len(builder.not_fields),
+          "| presets:", ", ".join(builder.presets["presets"]))
+    return builder
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 3:
-        sys.exit(USAGE)
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--pipeline", help="the pipeline checkout (default: ../geohazard-pipeline)")
+    parser.add_argument("--overlay", help="the overlay file (default: engines/geohazard/form_overlay.json)")
+    parser.add_argument("--out", help="write the generated files into this folder")
+    parser.add_argument("--report", help="also write the form report (markdown) to this file")
+    arguments = parser.parse_args()
+    try:
+        main(arguments.out, arguments.pipeline, arguments.overlay, arguments.report)
+    except GeneratorError as exc:
+        sys.exit("gen_params: REFUSED - {0}".format(exc))
