@@ -45,7 +45,7 @@
           "direction"
         ]
       },
-      "help": "Three numbers E N Z (or dx dy dz), separated by spaces or commas. A redo from 04_edges on that reuses stage 03 never reads it. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
+      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A redo from 04_edges on that reuses stage 03 never reads it. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
     },
     {
       "key": "facets_use_input_normals",
@@ -577,7 +577,7 @@
       "label": "Allow unverified outward",
       "type": "bool",
       "default": false,
-      "help": "WARNING: lets stage 05 run on normals whose outward sign was not verified (flipped normals, supplied normals kept without a reference, a waived sign conflict). 05 then classifies nothing as convex or concave - every convexity is NA. Recorded in the run card. With Orientation reference Legacy up (Legacy preset) the adapter writes it as true. orientation.allow_unverified_outward: Waiver that lets 05_stereonet run when 03 recorded the outward orientation of the normals as unverified (default-mode convexity stays NA).",
+      "help": "WARNING: lets stage 05 run on normals whose outward sign was not verified (flipped normals, supplied normals kept without a reference, a waived sign conflict). 05 then classifies nothing as convex or concave - every convexity is NA, so the run has no forward-hazard (convex) and no back-analysis (concave) reading; the NA edges are reported separately, in neither reading. Recorded in the run card. With Orientation reference Legacy up (Legacy preset) the adapter writes it as true. orientation.allow_unverified_outward: Waiver that lets 05_stereonet run when 03 recorded the outward orientation of the normals as unverified (default-mode convexity stays NA).",
       "group": "Advanced: orientation"
     },
     {
@@ -949,7 +949,7 @@
           "auto"
         ]
       },
-      "help": "joint_sets.k_min: Smallest K of the search.",
+      "help": "Not written under the Legacy preset, whose EM mode legacy_single_start accepts only 1 (rule X13): the engine's default 1 then applies. joint_sets.k_min: Smallest K of the search.",
       "group": "Advanced: joint sets"
     },
     {
@@ -1289,7 +1289,7 @@
       "type": "int",
       "default": 3,
       "min": 1,
-      "help": "convexity.min_annulus_points: Fewest annulus points for a side score to be defined; fewer gives convexity NA (legacy 04: 3).",
+      "help": "An NA edge has no class: it is reported separately, in neither reading. convexity.min_annulus_points: Fewest annulus points for a side score to be defined; fewer gives convexity NA (legacy 04: 3).",
       "group": "Advanced: convexity"
     },
     {
@@ -1384,20 +1384,6 @@
         ]
       },
       "help": "sectors.local_face_radius_m: Radius around a tested item within which its local face is computed.",
-      "group": "Advanced: sectors"
-    },
-    {
-      "key": "sectors_use_local_face_for_tests",
-      "label": "Use local face for tests",
-      "type": "bool",
-      "default": true,
-      "visible_when": {
-        "field": "preset",
-        "in": [
-          "legacy_aug2026"
-        ]
-      },
-      "help": "The engine's own legacy switch: false is accepted only with Legacy kinematics (rule X26). Under the Audited preset use 'Slope face used in the tests' instead. sectors.use_local_face_for_tests: Use the local face (true) or the global face (false) in the 05 tests; false only with kinematics.legacy_mode.",
       "group": "Advanced: sectors"
     },
     {
@@ -1606,7 +1592,7 @@
       "default": 1.0,
       "min": 0.0,
       "max": 89.99,
-      "help": "No effect when the overhang tolerance is above 0. kinematics.face_side_margin_deg: A face whose directed dip is within this of 90 deg is face_side_ambiguous, one steeper than 90 + this an overhang (face_overhang_undefined); its tests are undefined. No effect when kinematics.overhang_tolerance_deg > 0 (statuses ok / overhang_as_vertical / face_overhang_undefined).",
+      "help": "Undefined = not tested: never 'not feasible', never safe; the undefined items are counted beside the feasible ones. No effect when the overhang tolerance is above 0. kinematics.face_side_margin_deg: A face whose directed dip is within this of 90 deg is face_side_ambiguous, one steeper than 90 + this an overhang (face_overhang_undefined); its tests are undefined. No effect when kinematics.overhang_tolerance_deg > 0 (statuses ok / overhang_as_vertical / face_overhang_undefined).",
       "group": "Advanced: kinematics",
       "collapsed": true
     },
@@ -1683,7 +1669,7 @@
           "local"
         ]
       },
-      "help": "kinematics.local_face_fallback: Item with too little local-face support: none (undefined, local_face_unavailable) or global (the global face).",
+      "help": "none leaves such an item undefined: not tested, never safe (counted beside the feasible items). kinematics.local_face_fallback: Item with too little local-face support: none (undefined, local_face_unavailable) or global (the global face).",
       "group": "Advanced: kinematics"
     },
     {
@@ -1693,7 +1679,7 @@
       "default": 1.0,
       "min": 0.0,
       "max": 89.99,
-      "help": "kinematics.vertical_ambiguity_margin_deg: A dip-direction-dependent facet or set verdict is undefined when 90 - dip <= max(this, sigma).",
+      "help": "Undefined = not tested, never safe; the undefined items are counted beside the feasible ones. kinematics.vertical_ambiguity_margin_deg: A dip-direction-dependent facet or set verdict is undefined when 90 - dip <= max(this, sigma).",
       "group": "Advanced: kinematics"
     },
     {
@@ -1893,7 +1879,7 @@
       "label": "Point density fields",
       "type": "bool",
       "default": true,
-      "help": "point_density.enabled: Compute the 06 per-point moving-neighbourhood fields.",
+      "help": "The 06 layers per point (moving neighbourhood), one field per layer, read side by side - no combined hazard index; off = no radius question. point_density.enabled: Compute the 06 per-point moving-neighbourhood fields.",
       "group": "Advanced: point density",
       "collapsed": true
     },
@@ -2022,7 +2008,15 @@
       "label": "Run tag",
       "type": "str",
       "default": "",
-      "help": "The launch time _HHMMSS is appended. Empty = the preset's name (e.g. audited_HHMMSS). --tag: suffix for the run folder name.",
+      "help": "Each job has its own run folder, so a tag may repeat. It may not start with '-' (the engine's command line would read it as an option) nor hold \\ / : * ? \" < > | (it becomes part of the run folder's name). Empty = the preset's name (e.g. audited). --tag: suffix for the run folder name.",
+      "group": "Advanced: top level"
+    },
+    {
+      "key": "register_labeled_cloud",
+      "label": "Register the labeled cloud",
+      "type": "bool",
+      "default": false,
+      "help": "Also register 06_hazard/labeled_cloud.las (the cloud with the per-point columns of every stage up to 06) as an artifact. Off: the file stays in the run folder, unregistered. Never by a redo whose earlier run has a completed 06_hazard: there the cloud can carry that run's older 06 columns.",
       "group": "Advanced: top level"
     },
     {
@@ -2176,6 +2170,20 @@
       "group": "Legacy (Legacy preset only)"
     },
     {
+      "key": "sectors_use_local_face_for_tests",
+      "label": "Use local face for tests",
+      "type": "bool",
+      "default": true,
+      "visible_when": {
+        "field": "preset",
+        "in": [
+          "legacy_aug2026"
+        ]
+      },
+      "help": "Reproduction only. The engine's own legacy switch: false is accepted only with Legacy kinematics (rule X26). Under the Audited preset use 'Slope face used in the tests' instead. sectors.use_local_face_for_tests: Use the local face (true) or the global face (false) in the 05 tests; false only with kinematics.legacy_mode.",
+      "group": "Legacy (Legacy preset only)"
+    },
+    {
       "key": "kinematics_legacy_mode",
       "label": "Legacy kinematics",
       "type": "bool",
@@ -2186,7 +2194,7 @@
           "legacy_aug2026"
         ]
       },
-      "help": "Reproduction only. kinematics.legacy_mode: Run the published 05 (folded faces, global face for planar and toppling, old set exclusion); needs kinematics.allow_legacy_kinematics.",
+      "help": "Reproduction only. Reproduces the published reading, in which an undefined test counts as 'not feasible' (undefined is not safe); the convex / concave panels keep the published titles 'forward hazard candidates' / 'failure scars' instead of the forward-hazard / back-analysis readings; no set probability or direct toppling. kinematics.legacy_mode: Run the published 05 (folded faces, global face for planar and toppling, old set exclusion); needs kinematics.allow_legacy_kinematics.",
       "group": "Legacy (Legacy preset only)"
     },
     {
@@ -2214,7 +2222,7 @@
           "legacy_aug2026"
         ]
       },
-      "help": "Reproduction only. hazard.legacy_mode: Run the published 06 (its own per-cell wedge and toppling tests); needs hazard.allow_legacy_hazard and a legacy 05.",
+      "help": "Reproduction only. An undefined test is read as infeasible there, so a zero is not 'safe'. hazard.legacy_mode: Run the published 06 (its own per-cell wedge and toppling tests); needs hazard.allow_legacy_hazard and a legacy 05.",
       "group": "Legacy (Legacy preset only)"
     },
     {

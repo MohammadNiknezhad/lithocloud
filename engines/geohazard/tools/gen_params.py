@@ -3,17 +3,21 @@
 Two inputs, and nothing typed here:
     <pipeline>/docs/engine_interface.json   EI, schema "engine-interface-1": every key's
                                             type, default, choices, range, unit and meaning
-    engines/geohazard/form_overlay.json     the ONLY hand-written field knowledge: labels,
+    engines/geohazard/form_overlay.json     the ONLY hand-written plug knowledge: labels,
                                             placement, order, visibility, widgets, controls,
-                                            run options, preset metadata, earliest stages
+                                            run options, preset metadata, earliest stages,
+                                            the launch and the outputs
 plus the example configs the overlay's presets name (<pipeline>/configs/*.json).
 
 Writes, next to engine.yaml (engines/geohazard/):
-    params_run.json    the 'run' form                                 (LF)
-    params_redo.json   the same fields with 'Redo from stage' first   (CRLF)
-    presets_run.json   the presets, both actions                      (LF)
-    form_table.json    what each field writes - read by adapter.py    (LF)
-All four are UTF-8 without BOM. The two params files can only differ by the
+    params_run.json         the 'run' form                                 (LF)
+    params_redo.json        the same fields with 'Redo from stage' first   (CRLF)
+    params_stereonets.json  the 'stereonets' form: no field                (LF)
+    presets_run.json        the presets, run and redo actions              (LF)
+    form_table.json         what each field writes, how the engine is
+                            started and which files each output registers
+                            - read by adapter.py                           (LF)
+All five are UTF-8 without BOM. The two params files can only differ by the
 leading 'redo' field.
 
 How to run (from the repo root, in the activated rockslope environment; stdlib only):
@@ -22,11 +26,11 @@ It reads the interface description and the example configs from the sibling
 checkout ../geohazard-pipeline AT GENERATION TIME. Options:
     --pipeline DIR   another checkout of the pipeline
     --overlay FILE   another overlay
-    --out DIR        write the four files there instead of engines/geohazard
+    --out DIR        write the five files there instead of engines/geohazard
     --report FILE    also write the form by group and every place the overlay
                      overrides the interface description
 
-RULE: edit form_overlay.json, never the four generated files. Then run the
+RULE: edit form_overlay.json, never the five generated files. Then run the
 generator, run the geohazard tests, and commit the overlay together with the
 regenerated files - a test checks that the committed files are exactly what
 this script writes.
@@ -37,13 +41,20 @@ The generator REFUSES (GeneratorError, nothing written):
   * an interface key with no placement (frequent / advanced / legacy / adapter / hidden);
   * a label over 28 characters;
   * a visible_when whose controller is not a field of the form (a choice or a tick box);
+  * an overlay entry without an attribute it needs, and an empty tick label;
 and anything else that would make the form disagree with the interface
 description (a tick list that is not the pipeline's, a control that writes a
 value the interface refuses, a preset whose example config the form cannot
 send, that its own preset hides or that does not come back from the form as
 given, a preset the adapter's own writers refuse or send differently, a
 visible_when cycle, a field named like the redo field or 'preset', a
-presence-sensitive key with no declared treatment).
+presence-sensitive key with no declared treatment), or the launch and the
+results (a launch value the interface's cli, environment, prompts or progress
+do not give; an operator stop whose answer is not a SystemExit; an output path
+the interface does not list, registered twice, never registered by nature
+(.pdf, arrays, progress.json) or both registered and not; an interface output
+neither registered nor listed as not registered; a point cloud under another
+type; a placeholder the interface's output rules do not expand).
 
 Shell min/max are inclusive: an open bound of the interface description is
 shifted by 0.01 (degrees) or 0.001 (everything else) - the G1 convention; a
@@ -54,6 +65,8 @@ import argparse
 import importlib.util
 import json
 import math
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -71,7 +84,15 @@ PLACES = ("frequent", "advanced", "legacy", "adapter", "hidden")
 #: earliest_stage values besides the pipeline's stages
 STAGE_MARKS = ("S-1", "none")
 PRESET_FIELD = "preset"                     # the shell's virtual visible_when controller (A4)
-GENERATED = ("params_run.json", "params_redo.json", "presets_run.json", "form_table.json")
+GENERATED = ("params_run.json", "params_redo.json", "params_stereonets.json", "presets_run.json",
+             "form_table.json")
+#: the shell's closed list of artifact types an output may use (V2 item 5)
+OUTPUT_TYPES = ("pointcloud", "table", "figure", "map", "report")
+#: what an output key may carry besides its type and files
+OUTPUT_ATTRS = {"type", "files", "only_when", "skip_on_redo_when_resumed_has", "skip_when_present", "reason"}
+#: never an artifact, whatever the overlay says (spec 1.10)
+NEVER_REGISTERED_SUFFIXES = (".pdf", ".npz", ".npy")
+NEVER_REGISTERED_PATHS = ("progress.json",)
 
 #: interface 'check' -> the widget a key gets when the overlay names none
 DEFAULT_WIDGET = {
@@ -101,11 +122,31 @@ WIDGET_CHECKS = {
 KEY_ATTRS = {
     "label", "place", "order", "field", "widget", "visible_when", "choice_labels", "help", "bounds",
     "earliest_stage", "reason", "presence", "ticks", "auto", "fields", "modes", "pivot", "axial",
-    "empty", "if_hidden", "ask",
+    "empty", "if_hidden", "ask", "written_under",
 }
 OVERLAY_SECTIONS = {
     "schema", "interface_schema", "about", "defaults", "groups", "stage_of_block", "stage_rules",
-    "presets", "run_options", "controls", "keys",
+    "presets", "run_options", "controls", "keys", "launch", "outputs",
+}
+#: the attributes an overlay entry cannot do without (a missing one is a named refusal)
+REQUIRED = {
+    "groups": ("advanced", "top_level", "legacy"),
+    "presets": ("default", "list"),
+    "presets.list.*": ("label", "mode", "config"),
+    "run_options.*": ("label",),
+    "controls.*": ("label", "choices", "default", "place", "earliest_stage"),
+    "stage_rules[*]": ("when", "stage", "paths"),
+    "stage_rules[*].when": ("path", "in"),
+    "keys.*.fields.*": ("field", "label"),
+    "keys.*.ask": ("field", "label", "writes"),
+    "keys.*.auto": ("value", "of"),
+    "launch": ("python_flags", "environment", "exit", "operator_stops", "progress_console", "tools"),
+    "launch.exit": ("success", "engine_stop", "usage"),
+    "launch.operator_stops[*]": ("prompt", "answer"),
+    "launch.progress_console": ("path", "value"),
+    "launch.tools.*": ("module", "folder", "needs"),
+    "outputs": ("keys", "not_registered"),
+    "outputs.keys.*": ("type", "files"),
 }
 #: label derivation: unit -> (the trailing word of the key name, the label suffix)
 UNIT_LABELS = {"deg": ("deg", "(deg)"), "m": ("m", "(m)"), "MB": ("mb", "(MB)"), "s": ("s", "(s)")}
@@ -303,7 +344,7 @@ def _sentence(text):
 
 class Builder:
     """One pass from (interface description, overlay, example configs) to the
-    four generated files."""
+    five generated files."""
 
     def __init__(self, interface, overlay, configs, adapter=None):
         self.ei = interface
@@ -356,8 +397,73 @@ class Builder:
                 raise GeneratorError(
                     "form_overlay.json: keys.{0} has unknown attribute(s) {1}".format(
                         path, sorted(set(entry) - KEY_ATTRS) if isinstance(entry, dict) else entry))
+        self._check_required()
+
+    def _check_required(self):
+        """Every attribute an overlay entry cannot do without is there (REQUIRED):
+        a missing one is refused by name, never met later as a KeyError."""
+        overlay = self.overlay
+
+        def need(node, where, pattern):
+            if not isinstance(node, dict):
+                raise GeneratorError("form_overlay.json: {0} must be an object".format(where))
+            for attr in REQUIRED[pattern]:
+                if attr not in node:
+                    raise GeneratorError("form_overlay.json: {0} needs {1!r}".format(where, attr))
+
+        def each(node, where):
+            if not isinstance(node, dict):
+                raise GeneratorError("form_overlay.json: {0} must be an object".format(where))
+            return node.items()
+
+        need(overlay["groups"], "groups", "groups")
+        need(overlay["presets"], "presets", "presets")
+        for name, spec in each(overlay["presets"]["list"], "presets.list"):
+            need(spec, "presets.list.{0}".format(name), "presets.list.*")
+        for name, option in each(overlay["run_options"], "run_options"):
+            need(option, "run_options.{0}".format(name), "run_options.*")
+        for name, control in each(overlay["controls"], "controls"):
+            need(control, "controls.{0}".format(name), "controls.*")
+        if not isinstance(overlay["stage_rules"], list):
+            raise GeneratorError("form_overlay.json: stage_rules must be a list")
+        for index, rule in enumerate(overlay["stage_rules"]):
+            need(rule, "stage_rules[{0}]".format(index), "stage_rules[*]")
+            need(rule["when"], "stage_rules[{0}].when".format(index), "stage_rules[*].when")
+        for path, entry in overlay["keys"].items():
+            for name, field in each(entry.get("fields", {}), "keys.{0}.fields".format(path)):
+                need(field, "keys.{0}.fields.{1}".format(path, name), "keys.*.fields.*")
+            if "ask" in entry:
+                need(entry["ask"], "keys.{0}.ask".format(path), "keys.*.ask")
+            if "auto" in entry:
+                need(entry["auto"], "keys.{0}.auto".format(path), "keys.*.auto")
+            if "bounds" in entry and not isinstance(entry["bounds"], dict):
+                raise GeneratorError("form_overlay.json: keys.{0}.bounds must be an object".format(path))
+            for choice, tick in each(entry.get("ticks", {}), "keys.{0}.ticks".format(path)):
+                where = "keys.{0}.ticks.{1}".format(path, choice)
+                if not isinstance(tick, dict):
+                    raise GeneratorError("form_overlay.json: {0} must be an object".format(where))
+                if "label" in tick and (not isinstance(tick["label"], str) or not tick["label"].strip()):
+                    raise GeneratorError(
+                        "form_overlay.json: {0}: an empty tick label is refused (leave 'label' out to "
+                        "derive it from the choice)".format(where))
+        launch = overlay["launch"]
+        need(launch, "launch", "launch")
+        need(launch["exit"], "launch.exit", "launch.exit")
+        need(launch["progress_console"], "launch.progress_console", "launch.progress_console")
+        if not isinstance(launch["operator_stops"], list):
+            raise GeneratorError("form_overlay.json: launch.operator_stops must be a list")
+        for index, stop in enumerate(launch["operator_stops"]):
+            need(stop, "launch.operator_stops[{0}]".format(index), "launch.operator_stops[*]")
+        for name, tool in each(launch["tools"], "launch.tools"):
+            need(tool, "launch.tools.{0}".format(name), "launch.tools.*")
+        need(overlay["outputs"], "outputs", "outputs")
+        for key, output in each(overlay["outputs"]["keys"], "outputs.keys"):
+            need(output, "outputs.keys.{0}".format(key), "outputs.keys.*")
+        each(overlay["outputs"]["not_registered"], "outputs.not_registered")
 
     def _know(self, path, where):
+        if not isinstance(path, str):
+            raise GeneratorError("form_overlay.json ({0}): {1!r} is not a path (text)".format(where, path))
         if path not in self.by_path:
             raise GeneratorError(
                 "form_overlay.json ({0}) names {1!r}, which the engine interface does not know".format(
@@ -394,6 +500,7 @@ class Builder:
         for name, spec in self.preset_specs.items():
             for path in spec.get("set", {}):
                 self._know(path, "presets.{0}.set".format(name))
+        self._know(overlay["launch"]["progress_console"]["path"], "launch.progress_console")
         for block in overlay["stage_of_block"]:
             if block not in self.blocks:
                 raise GeneratorError(
@@ -517,6 +624,10 @@ class Builder:
             meaning = "{0}: {1}".format(path, key["meaning"])
             field_key = given.get("field", path.replace(".", "_"))
             entry = {"path": path, "widget": widget, "stage": stage}
+            if "written_under" in given:
+                if not isinstance(given["written_under"], str) or given["written_under"] not in self.preset_names:
+                    raise GeneratorError("{0}: written_under must be a preset mode (default or legacy)".format(where))
+                entry["written_under"] = given["written_under"]
             if widget not in ("scalar", "number"):
                 self.report["widgets"].append((path, widget))
             getattr(self, "_w_" + widget)(key, given, entry, common, label, field_key,
@@ -770,9 +881,23 @@ class Builder:
 
     def place_run_options(self):
         self.run_options = {}
+        self.plug_options = []
         self.redo_field = None
         for name, option in self.overlay["run_options"].items():
             where = "run_options.{0}".format(name)
+            if "cli" not in option:                      # a tick box of the plug itself
+                if option.get("type") != "bool" or option.get("action"):
+                    raise GeneratorError(
+                        "{0}: a run option without 'cli' is a tick box of the plug: \"type\": \"bool\", "
+                        "no action".format(where))
+                place = option.get("place")
+                if place not in ("frequent", "advanced"):
+                    raise GeneratorError("{0}: place must be frequent or advanced".format(where))
+                self._add_field(name, option["label"], "bool", False, self._help(option.get("help")),
+                                where=where, place=place, block="top_level", order=option.get("order"),
+                                index=len(self.keys))
+                self.plug_options.append(name)
+                continue
             argument = self.cli.get(option.get("cli"))
             if argument is None:
                 raise GeneratorError(
@@ -855,6 +980,204 @@ class Builder:
                 "writes": {choice: dict(values) for choice, values in writes.items()},
                 "hides": {choice: list(paths) for choice, paths in hides.items()},
             })
+
+    # -- the launch and the results (V2) ------------------------------------------------- #
+
+    def place_launch(self):
+        """form_table.json 'launch': how the adapter starts the engine and
+        reads its end. Every value comes from, or is checked against, the
+        interface description (cli, environment, prompts, progress, outputs)."""
+        spec = self.overlay["launch"]
+        ei = self.ei
+        command = str(ei["cli"].get("command", "")).split()
+        if len(command) != 3 or command[:2] != ["python", "-m"]:
+            raise GeneratorError(
+                "the engine interface's cli.command {0!r} is not 'python -m <module>'".format(ei["cli"].get("command")))
+        notes = " ".join(str(note) for note in ei.get("environment", {}).get("notes", []))
+        flags = spec["python_flags"]
+        if not isinstance(flags, list):
+            raise GeneratorError("launch.python_flags must be a list")
+        for flag in flags:
+            if "python {0}".format(flag) not in notes:
+                raise GeneratorError(
+                    "launch.python_flags: the engine interface's environment.notes never ask for "
+                    "'python {0}'".format(flag))
+        environment = spec["environment"]
+        for name, value in (environment.items() if isinstance(environment, dict) else [(environment, None)]):
+            if not isinstance(value, str) or not value or str(name) not in notes:
+                raise GeneratorError(
+                    "launch.environment: {0} is not a variable the engine interface's environment.notes "
+                    "name, with a text value".format(name))
+        exits = [str(text) for text in ei["cli"]["exit"]]
+        for meaning, code in spec["exit"].items():
+            if isinstance(code, bool) or not isinstance(code, int) or not any(
+                    text.startswith("{0}:".format(code)) for text in exits):
+                raise GeneratorError(
+                    "launch.exit.{0}: {1!r} is not an exit code of the engine interface's cli.exit".format(meaning, code))
+        refusals = ei["cli"]["refusals"]
+        crash = re.search(r"a crash contains '([^']+)'", " ".join(exits))
+        if crash is None or crash.group(1) not in [refusal.get("message") for refusal in refusals]:
+            raise GeneratorError(
+                "the engine interface's cli.exit names no crash marker ('a crash contains ...') that "
+                "cli.refusals lists")
+        formats = [str(text) for text in ei["progress"]["line_formats"]]
+        prefix = os.path.commonprefix(formats).split("<")[0] if formats else ""
+        if not prefix.strip():
+            raise GeneratorError("the engine interface's progress.line_formats share no prefix")
+        prompts = {prompt.get("id"): prompt for prompt in ei["prompts"]}
+        anchors = []
+        for prompt in ei["prompts"]:
+            anchor = prompt.get("anchor")
+            if not isinstance(anchor, str) or not anchor.strip():
+                raise GeneratorError("the engine interface's prompt {0!r} has no anchor".format(prompt.get("id")))
+            if anchor not in anchors:
+                anchors.append(anchor)
+        stops = []
+        for index, stop in enumerate(spec["operator_stops"]):
+            where = "launch.operator_stops[{0}]".format(index)
+            if not isinstance(stop["prompt"], str) or not isinstance(stop["answer"], str):
+                raise GeneratorError("{0}: prompt and answer must be texts (a prompt id, an answer)".format(where))
+            prompt = prompts.get(stop["prompt"])
+            if prompt is None:
+                raise GeneratorError("{0}: {1!r} is not a prompt of the engine interface".format(where, stop["prompt"]))
+            answer = next((item for item in prompt.get("answers", []) if item.get("answer") == stop["answer"]), None)
+            if answer is None:
+                raise GeneratorError("{0}: {1!r} is not an answer of {2}".format(where, stop["answer"], stop["prompt"]))
+            found = re.search(r"SystemExit '(.+?)'(?=\s|;|,|$)", str(answer.get("effect", "")))
+            if found is None:
+                raise GeneratorError(
+                    "{0}: the answer {1!r} of {2} does not stop with a SystemExit message ({3!r})".format(
+                        where, stop["answer"], stop["prompt"], answer.get("effect")))
+            message = found.group(1)
+            family = next((refusal["family"] for refusal in refusals
+                           if refusal.get("message") and refusal["message"] in message), None)
+            stops.append({"prompt": stop["prompt"], "answer": stop["answer"], "message": message,
+                          "refusal": family})
+        console = spec["progress_console"]
+        if console["path"] not in ei["progress"].get("config_keys", []) \
+                or not value_fits(self.by_path[console["path"]], console["value"]):
+            raise GeneratorError(
+                "launch.progress_console: {0} = {1!r} is not a progress key and value of the engine "
+                "interface".format(console["path"], console["value"]))
+        rules = " ".join(str(rule) for rule in ei["outputs"]["rules"])
+        folders = [folder["folder"] for folder in ei["outputs"]["folders"]]
+        tools = {}
+        for name, tool in spec["tools"].items():
+            rule = next((str(item) for item in ei["outputs"]["rules"]
+                         if "python -m {0} ".format(tool["module"]) in str(item)), None)
+            if rule is None:
+                raise GeneratorError(
+                    "launch.tools.{0}: the engine interface's outputs.rules never name 'python -m {1}'".format(
+                        name, tool["module"]))
+            if tool["folder"] not in folders or tool["folder"] not in rule:
+                raise GeneratorError(
+                    "launch.tools.{0}: {1!r} is not the outputs folder the engine interface says "
+                    "'python -m {2}' writes".format(name, tool["folder"], tool["module"]))
+            needs = list(tool["needs"])
+            if not needs or any(stage not in self.stages for stage in needs):
+                raise GeneratorError("launch.tools.{0}: needs must list stages of the engine".format(name))
+            tools[name] = {"module": tool["module"], "folder": tool["folder"], "needs": needs}
+        method = re.search(r"<method> expands over (\S+) ([\w.]+):", rules)
+        if method is None:
+            raise GeneratorError("the engine interface's outputs.rules do not say what <method> expands over")
+        self.launch = {
+            "module": command[2],
+            "python_flags": list(flags),
+            "environment": dict(environment),
+            "flags": {name: self.cli[name]["flags"][0] for name in ("config", "runs_dir", "resume")},
+            "exit": dict(spec["exit"]),
+            "crash_marker": crash.group(1),
+            "progress_prefix": prefix,
+            "progress_console": {"path": console["path"], "value": console["value"]},
+            "operator_stops": stops,
+            "prompt_anchors": anchors,
+            "tools": tools,
+            "method_source": {"file": method.group(1), "path": method.group(2).split(".")},
+        }
+
+    def build_outputs(self):
+        """form_table.json 'outputs': which files each output key registers,
+        all of them paths of the interface's outputs.folders; every interface
+        output is registered by one key or listed as never registered."""
+        spec = self.overlay["outputs"]
+        kinds = {}
+        for folder in self.ei["outputs"]["folders"]:
+            for item in folder["files"]:
+                kinds.setdefault(item["path"], set()).add(item["kind"])
+        rules = " ".join(str(rule) for rule in self.ei["outputs"]["rules"])
+        claimed = {}
+        outputs = []
+        for key, output in spec["keys"].items():
+            where = "outputs.keys.{0}".format(key)
+            if set(output) - OUTPUT_ATTRS:
+                raise GeneratorError("{0} has unknown attribute(s) {1}".format(where, sorted(set(output) - OUTPUT_ATTRS)))
+            if output["type"] not in OUTPUT_TYPES:
+                raise GeneratorError("{0}: type {1!r} is not one of the shell's {2}".format(where, output["type"], OUTPUT_TYPES))
+            files = output["files"]
+            if not isinstance(files, list) or not files:
+                raise GeneratorError("{0}: files must be a non-empty list".format(where))
+            for path in files:
+                if not isinstance(path, str):
+                    raise GeneratorError("{0}: {1!r} is not an output path (text)".format(where, path))
+                if path not in kinds:
+                    raise GeneratorError(
+                        "{0} names {1!r}, which the engine interface does not know (not a path of its "
+                        "outputs.folders)".format(where, path))
+                if path in claimed:
+                    raise GeneratorError("{0} and outputs.keys.{1} both register {2}".format(where, claimed[path], path))
+                if path.endswith(NEVER_REGISTERED_SUFFIXES) or path in NEVER_REGISTERED_PATHS:
+                    raise GeneratorError("{0}: {1} is never registered (spec 1.10)".format(where, path))
+                if ("point_cloud" in kinds[path]) != (output["type"] == "pointcloud"):
+                    raise GeneratorError(
+                        "{0}: {1} is a {2} of the engine interface, which a {3} output cannot carry".format(
+                            where, path, "/".join(sorted(kinds[path])), output["type"]))
+                for placeholder in re.findall(r"<[^>]+>", path):
+                    if placeholder not in rules:
+                        raise GeneratorError(
+                            "{0}: {1} has the placeholder {2}, which the engine interface's outputs.rules do "
+                            "not expand".format(where, path, placeholder))
+                claimed[path] = key
+            entry = {"key": key, "type": output["type"], "files": list(files)}
+            if "only_when" in output:
+                if output["only_when"] not in self.plug_options:
+                    raise GeneratorError(
+                        "{0}: only_when must name a run option of the plug itself (a tick box without "
+                        "'cli')".format(where))
+                entry["only_when"] = output["only_when"]
+            if "skip_on_redo_when_resumed_has" in output:
+                stage = output["skip_on_redo_when_resumed_has"]
+                if stage not in self.stages or not str(output.get("reason", "")).strip():
+                    raise GeneratorError(
+                        "{0}: skip_on_redo_when_resumed_has must be a stage, with its reason".format(where))
+                entry["skip_on_redo_when_resumed_has"] = stage
+            if "skip_when_present" in output:
+                marker = output["skip_when_present"]
+                if not isinstance(marker, str) or marker not in kinds or marker not in spec["not_registered"] \
+                        or not str(output.get("reason", "")).strip():
+                    raise GeneratorError(
+                        "{0}: skip_when_present must name an output the engine interface lists and the overlay "
+                        "never registers, with its reason".format(where))
+                entry["skip_when_present"] = marker
+            outputs.append(entry)
+        for path, reason in spec["not_registered"].items():
+            where = "outputs.not_registered"
+            if path not in kinds:
+                raise GeneratorError(
+                    "{0} names {1!r}, which the engine interface does not know (not a path of its "
+                    "outputs.folders)".format(where, path))
+            if path in claimed:
+                raise GeneratorError("{0} names {1}, which outputs.keys.{2} registers".format(where, path, claimed[path]))
+            if not str(reason).strip():
+                raise GeneratorError("{0}: {1} needs its reason".format(where, path))
+        missing = [path for path in kinds if path not in claimed and path not in spec["not_registered"]]
+        if missing:
+            raise GeneratorError(
+                "the engine interface output(s) {0} are neither registered by an output key nor listed "
+                "under outputs.not_registered".format(", ".join(missing)))
+        unused = [name for name in self.plug_options if not any(entry.get("only_when") == name for entry in outputs)]
+        if unused:
+            raise GeneratorError("run option(s) {0} without 'cli' are named by no output's only_when".format(unused))
+        self.outputs = outputs
 
     # -- visibility -------------------------------------------------------------------- #
 
@@ -1202,7 +1525,8 @@ class Builder:
             stage_rules.append({"field": controller, "in": list(rule["when"]["in"]),
                                 "stage": self._stage(rule["stage"], where), "paths": list(rule["paths"])})
         never = [retired["path"] for retired in self.ei["config"].get("retired_keys", [])]
-        never.extend(path for path in self.not_fields if path not in never)
+        written_by_the_launch = self.launch["progress_console"]["path"]
+        never.extend(path for path in self.not_fields if path not in never and path != written_by_the_launch)
         self.table = {
             "about": "GENERATED by tools/gen_params.py from the engine interface description and "
                      "form_overlay.json - never edit by hand. What each form field writes.",
@@ -1218,6 +1542,8 @@ class Builder:
             "controls": self.controls,
             "gates": gates,
             "entries": [self.entries[key["path"]] for key in self.keys if key["path"] in self.entries],
+            "launch": self.launch,
+            "outputs": self.outputs,
         }
 
     def check_presets_with_the_writers(self):
@@ -1279,11 +1605,13 @@ class Builder:
         self.place_keys()
         self.place_run_options()
         self.place_controls()
+        self.place_launch()
         self.resolve_rules()
         self.build_presets()
         self.apply_default_preset()
         self.check_presets_send_their_configs()
         self.layout()
+        self.build_outputs()
         self.build_table()
         self.check_presets_with_the_writers()
         return self
@@ -1297,6 +1625,7 @@ class Builder:
         return {
             "params_run.json": dump_fields(run).encode("utf-8"),
             "params_redo.json": dump_fields([redo] + run).replace("\n", "\r\n").encode("utf-8"),
+            "params_stereonets.json": dump_fields([]).encode("utf-8"),
             "presets_run.json": (json.dumps(self.presets, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
             "form_table.json": dump_table(self.table).encode("utf-8"),
         }
@@ -1345,7 +1674,7 @@ def dump_table(table):
     for name in names:
         value = table[name]
         comma = "" if name == names[-1] else ","
-        if name in ("entries", "controls", "stage_rules") and value:
+        if name in ("entries", "controls", "stage_rules", "outputs") and value:
             out.append(" {0}: [".format(line(name)))
             out.extend("  {0}{1}".format(line(item), "" if item is value[-1] else ",") for item in value)
             out.append(" ]" + comma)
@@ -1380,12 +1709,12 @@ def build(interface, overlay, configs, adapter=None):
 
 
 def generate(pipeline_dir=None, overlay_path=None):
-    """{file name: bytes} of the four generated files, nothing written."""
+    """{file name: bytes} of the five generated files, nothing written."""
     return build(*read_inputs(pipeline_dir, overlay_path)).files()
 
 
 def main(out_dir=None, pipeline_dir=None, overlay_path=None, report=None):
-    """Write the four files into out_dir (default: engines/geohazard)."""
+    """Write the five files into out_dir (default: engines/geohazard)."""
     out_dir = Path(out_dir) if out_dir else ENGINE_DIR
     builder = build(*read_inputs(pipeline_dir, overlay_path))
     for name, data in builder.files().items():

@@ -1,58 +1,94 @@
-# GENERATED: params_run.json, params_redo.json, presets_run.json and
-# form_table.json are written by tools/gen_params.py from the engine's own
-# interface description (../../../geohazard-pipeline/docs/engine_interface.json,
-# schema engine-interface-1) and form_overlay.json - run it from the repo root,
-# in the activated rockslope environment:
+# GENERATED: params_run.json, params_redo.json, params_stereonets.json,
+# presets_run.json and form_table.json are written by tools/gen_params.py from
+# the engine's own interface description
+# (../../../geohazard-pipeline/docs/engine_interface.json, schema
+# engine-interface-1) and form_overlay.json - run it from the repo root, in the
+# activated rockslope environment:
 #     python engines/geohazard/tools/gen_params.py
 # RULE: edit the overlay (form_overlay.json), never the generated JSON; a test
 # checks that the committed files are exactly what the script writes. No key
-# name, default, range, choice or unit is typed by hand in this folder.
+# name, default, range, choice, unit, launch value or output path is typed by
+# hand in this folder. The output keys and types below must match the
+# overlay's outputs.keys (a test checks it).
 #
 # geohazard adapter (session 4). The pipeline code lives read-only in
 # ../../../geohazard-pipeline (its own repo); this folder holds ONLY this
 # manifest, form_overlay.json (the one hand-written field file), the generated
-# params / presets / table files, adapter.py, progress.py (console progress
-# lines, G3d) and tools/ (the generator). Zero changes inside the sibling.
+# params / presets / table files, adapter.py and tools/ (the generator). Zero
+# changes inside the sibling.
 #
 # Wiring decided 2026-08-27: the adapter passes --runs-dir = THE STUDIO RUN
-# FOLDER, so geohazard's native <stamp>/ run folder (with its own
+# FOLDER, so geohazard's native <stamp>_<tag>/ run folder (with its own
 # manifest.json, stage subfolders and _DONE.json checkpoints) is created
 # NESTED inside the studio's run folder. One job = one entry in the job
 # history; artifacts register from the nested stage folders.
 id: geohazard
-name: Geohazard (structure & hazard)
-version: 1.4.0   # V1 (2026-11-22): the form, the presets and the adapter's key table are generated from the engine interface description + form_overlay.json (every default-mode key; the slope-face control; the overhang tolerance; fit_on, all sets are joints, set probability, direct toppling, the edge-free stereonets); runtime gate on engine-interface-1; S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g); G3d (2026-11-10): console progress lines (heartbeat + K counter), results unchanged; pipeline ../geohazard-pipeline at 53e43ff
+name: Geohazard (structure & hazard layers)
+version: 1.5.0   # V2 (2026-11-23): the engine runs as its own process (python -u -m geohazard_pipeline.main, cwd the pipeline root); refusals, crashes, usage errors and the three operator stops are told apart (adapter_error.txt / adapter_cancelled.txt); progress.py removed (the engine's own [progress] lines); new action 'stereonets'; new results (edge-free evidence, set probability, direct toppling, edge clouds, Dips export, the optional 06 labeled cloud); the reading paragraph (W1-W8) in the descriptions. V1 (2026-11-22): the form, the presets and the adapter's key table are generated from the engine interface description + form_overlay.json; runtime gate on engine-interface-1. S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g). Pipeline ../geohazard-pipeline at 53e43ff
 # source: the interface description and configs/*.json of ../geohazard-pipeline at 53e43ff
 # (default_example.json = 'audited', legacy_reproduction.json = 'legacy_aug2026',
 # 'working_set' = audited + the three methods + all sets are joints); presets_run.json
-# serves both actions
+# serves the run and redo actions
 icon: icon.svg   # card icon (A3), relative to this folder
 description: >
   Staged rock-slope pipeline: ingest, orientation, facets and joint sets,
-  edges, stereonet and kinematics, hazard layers. Interactive by design: the
-  pipeline asks its questions in the console window (mapping, spacing, radius,
-  normals, joint-set review, set roles, friction) - runs attached to its own
+  edges, stereonet and kinematic screens (kinematic susceptibility, not
+  stability), hazard layers (read side by side; no combined hazard index).
+  The run and redo actions are interactive by design: the pipeline asks its
+  questions in the console window (mapping, spacing, radius, normals,
+  joint-set review, set roles, friction) - they run attached to their own
   console window.
+  Reading the results: every kinematic result is kinematic susceptibility, not
+  stability. Convex edges = blocks in place (forward-hazard reading); concave
+  edges = blocks gone (back-analysis reading); uncertain / no-class edges are
+  reported separately, in neither reading. Set probabilities are the
+  probability of kinematic instability (orientation only), not a probability
+  of failure. Undefined means not tested, never safe: read the undefined counts
+  beside the feasible counts. The 06 maps are separate layers, read side by
+  side; there is no combined hazard index. With an overhang tolerance above 0,
+  a face leaning out by up to the tolerance is tested as a vertical face
+  (status overhang_as_vertical, shown with the measured face dip): planar
+  sliding as on the true face (while the planar window is below 90 deg), wedge
+  and flexural toppling a lower bound - cases can be missed, none is added;
+  direct toppling unchanged; free fall and forward rotation are not assessed.
 
 actions:
   - id: run
     label: Run pipeline (up to a chosen stage)
     description: >
       Fresh run on a point cloud (pick an artifact, or Browse to a file). Fill
-      the orientation reference (E N Z of the scanner or UAV position on the
-      free side of the face, or a direction away from the rock) - without it
-      the pipeline cannot orient computed normals. Frequently used: the stage
-      to stop at, the reference, the normals, the joint-set fit (population,
-      methods, K, criteria), the minimum chain length, the wedge categories,
-      the excluded sets, the friction angle, the slope face and the overhang
-      tolerance, set probability, direct toppling, the edge-free stereonets
-      and the grid cell. Advanced (one collapsed group per pipeline block)
-      holds every other key, the waivers, batch mode and the run tag; Legacy
-      holds the reproduction switches (Legacy preset only). The pipeline asks
-      its questions in the console window
+      the orientation reference (E N Z of a point in the open air in front of
+      the face, or a direction away from the rock) - without it the pipeline
+      cannot orient computed normals. Frequently used: the stage to stop at,
+      the reference, the normals, the joint-set fit (population, methods, K,
+      criteria), the minimum chain length, the wedge categories, the excluded
+      sets, the friction angle, the slope face and the overhang tolerance, set
+      probability, direct toppling, the edge-free stereonets and the grid cell.
+      Advanced (one collapsed group per pipeline block) holds every other key,
+      the waivers, batch mode, the run tag and 'Register the labeled cloud';
+      Legacy holds the reproduction switches (Legacy preset only). The pipeline
+      runs as its own process and asks its questions in the console window
       (mapping, spacing, radius, normals, joint-set review, set roles,
       friction); 'batch mode' passes --yes, which answers them automatically
-      and STOPS where a human decision is required.
+      and STOPS where a human decision is required. A refusal is kept unchanged
+      in adapter_error.txt; quitting at the column mapping or the joint-set
+      adoption, or 'stop' at the stage-02 frame menu, cancels the run. When the
+      edge-free stereonet diagnostic failed (FAILED.json), its partial files
+      are not registered: rebuild them with 'Rebuild edge-free stereonets'.
+      Reading the results: every kinematic result is kinematic susceptibility,
+      not stability. Convex edges = blocks in place (forward-hazard reading);
+      concave edges = blocks gone (back-analysis reading); uncertain / no-class
+      edges are reported separately, in neither reading. Set probabilities are
+      the probability of kinematic instability (orientation only), not a
+      probability of failure. Undefined means not tested, never safe: read the
+      undefined counts beside the feasible counts. The 06 maps are separate
+      layers, read side by side; there is no combined hazard index. With an
+      overhang tolerance above 0, a face leaning out by up to the tolerance is
+      tested as a vertical face (status overhang_as_vertical, shown with the
+      measured face dip): planar sliding as on the true face (while the planar
+      window is below 90 deg), wedge and flexural toppling a lower bound -
+      cases can be missed, none is added; direct toppling unchanged; free fall
+      and forward rotation are not assessed.
     interactive: true
     inputs:
       - {key: cloud, type: pointcloud}
@@ -67,13 +103,20 @@ actions:
       - {key: joint_sets, type: table}
       - {key: joint_set_search, type: table}
       - {key: joint_set_figures, type: figure}
+      - {key: joint_set_edge_free, type: figure}
       - {key: edges, type: table}
       - {key: kinematics, type: report}
       - {key: kinematic_tables, type: table}
       - {key: stereonet_figures, type: figure}
+      - {key: set_probability, type: table}
+      - {key: direct_toppling, type: table}
+      - {key: edge_clouds, type: pointcloud}
       - {key: hazard_tables, type: table}
       - {key: hazard_maps, type: map}
       - {key: layer_guide, type: report}
+      - {key: edge_free_stereonets, type: figure}
+      - {key: dips_export, type: table}
+      - {key: labeled_cloud, type: pointcloud}
     params: params_run.json
     presets: presets_run.json
 
@@ -84,7 +127,25 @@ actions:
       run. The adapter resumes from that run's native folder (checkpoints
       reused, nothing overwritten) and recomputes the chosen stage and
       everything after it. The original cloud path is re-read from that run's
-      manifest. The form is the run form plus the stage to redo from.
+      manifest. The form is the run form plus the stage to redo from. The 05
+      edge clouds and the 06 labeled cloud are not registered when the
+      resumed run has a completed 06_hazard: a redone stage writes them with
+      that run's older 06 columns. When the edge-free stereonet diagnostic
+      failed (FAILED.json), its partial files are not registered either.
+      Reading the results: every kinematic result is kinematic susceptibility,
+      not stability. Convex edges = blocks in place (forward-hazard reading);
+      concave edges = blocks gone (back-analysis reading); uncertain / no-class
+      edges are reported separately, in neither reading. Set probabilities are
+      the probability of kinematic instability (orientation only), not a
+      probability of failure. Undefined means not tested, never safe: read the
+      undefined counts beside the feasible counts. The 06 maps are separate
+      layers, read side by side; there is no combined hazard index. With an
+      overhang tolerance above 0, a face leaning out by up to the tolerance is
+      tested as a vertical face (status overhang_as_vertical, shown with the
+      measured face dip): planar sliding as on the true face (while the planar
+      window is below 90 deg), wedge and flexural toppling a lower bound -
+      cases can be missed, none is added; direct toppling unchanged; free fall
+      and forward rotation are not assessed.
     interactive: true
     inputs:
       - {key: previous_run, type: report}
@@ -99,15 +160,42 @@ actions:
       - {key: joint_sets, type: table}
       - {key: joint_set_search, type: table}
       - {key: joint_set_figures, type: figure}
+      - {key: joint_set_edge_free, type: figure}
       - {key: edges, type: table}
       - {key: kinematics, type: report}
       - {key: kinematic_tables, type: table}
       - {key: stereonet_figures, type: figure}
+      - {key: set_probability, type: table}
+      - {key: direct_toppling, type: table}
+      - {key: edge_clouds, type: pointcloud}
       - {key: hazard_tables, type: table}
       - {key: hazard_maps, type: map}
       - {key: layer_guide, type: report}
+      - {key: edge_free_stereonets, type: figure}
+      - {key: dips_export, type: table}
+      - {key: labeled_cloud, type: pointcloud}
     params: params_redo.json
     presets: presets_run.json
+
+  - id: stereonets
+    label: Rebuild edge-free stereonets
+    description: >
+      Pick the RUN CARD artifact (resolved_run.json) of an earlier geohazard
+      run whose 03_facets and 04_edges are completed. Rebuilds its edge-free
+      point stereonets (Fisher K per joint set, the Dips export) with the
+      pipeline's own tool, from that run's config_used.json, into the EARLIER
+      run's analysis/stereonets/ folder, which the tool clears first. Use it
+      after a run whose 04_edges was reused, whose diagnostic failed, or that
+      predates the edge-free stereonets. LithoCloud registers only files inside
+      a job's own run folder, so this job registers a small report naming the
+      rebuilt files. No questions; the tool's output streams into the log, and
+      its refusal is kept in adapter_error.txt.
+    interactive: false
+    inputs:
+      - {key: previous_run, type: report}
+    outputs:
+      - {key: stereonets_report, type: report}
+    params: params_stereonets.json
 
 run:
   command: >-
