@@ -184,10 +184,10 @@ def test_the_generator_reproduces_the_committed_files_byte_for_byte(tmp_path: Pa
     assert (tmp_path / "report.md").read_text(encoding="utf-8").startswith("# geohazard form")
 
 
-def test_the_four_generated_files_are_the_ones_the_shell_and_the_adapter_read(engine) -> None:
-    read = {engine.params_path("run").name, engine.params_path("redo_stage").name, PRESETS_FILE.name,
-            adapter.TABLE_NAME}
-    assert len(generator.GENERATED) == 4 and set(generator.GENERATED) == read
+def test_the_five_generated_files_are_the_ones_the_shell_and_the_adapter_read(engine) -> None:
+    read = {engine.params_path("run").name, engine.params_path("redo_stage").name,
+            engine.params_path("stereonets").name, PRESETS_FILE.name, adapter.TABLE_NAME}
+    assert len(generator.GENERATED) == 5 and set(generator.GENERATED) == read
     assert OVERLAY_FILE.name not in generator.GENERATED          # the overlay is an input, never an output
     assert generator.OVERLAY_FILE == OVERLAY_FILE
     assert generator.PIPELINE_DIR == PIPELINE_DIR                # the sibling checkout, beside this repo
@@ -200,7 +200,7 @@ def test_engine_yaml_states_the_generator_rule(engine) -> None:
     assert "edit the overlay (form_overlay.json), never the generated JSON" in head
     assert all(name in head for name in generator.GENERATED)
     assert "engine_interface.json" in head and generator.INTERFACE_SCHEMA in head
-    assert engine.version == "1.4.0"
+    assert engine.version == "1.5.0"
     source = [line for line in text.splitlines() if line.startswith("# source:")]
     assert len(source) == 1 and "../geohazard-pipeline at 53e43ff" in source[0]
     assert "dd806ff" not in text                                              # the pin of plug 1.3.2 is gone
@@ -214,7 +214,7 @@ def test_the_docstring_says_how_the_generator_is_invoked() -> None:
     assert "docs/engine_interface.json" in doc and generator.INTERFACE_SCHEMA in doc
     assert all(option in doc for option in ("--pipeline", "--overlay", "--out", "--report"))
     assert all(name in doc for name in generator.GENERATED)
-    assert "edit form_overlay.json, never the four generated files" in doc
+    assert "edit form_overlay.json, never the five generated files" in doc
     for refusal in ('whose schema is not "engine-interface-1"',                # the five refusals of the brief
                     "an overlay path the interface description does not know",
                     "an interface key with no placement",
@@ -324,7 +324,16 @@ def test_the_run_options_follow_the_command_line_of_the_interface() -> None:
     builder = Inputs().build()
     arguments = {argument["name"]: argument for argument in interface()["cli"]["arguments"]}
     redo = json.loads(builder.files()["params_redo.json"])["fields"][0]
+    plug_options = [name for name, option in OVERLAY["run_options"].items() if "cli" not in option]
+    assert plug_options == ["register_labeled_cloud"]               # V2 item 5: the plug's own tick box
+    for name in plug_options:
+        field = field_named(builder, name)
+        assert (field["type"], field["default"]) == ("bool", False), name
+        assert name not in {entry["field"] for entry in builder.table["run_options"].values()}
+        assert [spec["key"] for spec in builder.table["outputs"] if spec.get("only_when") == name] == ["labeled_cloud"]
     for name, option in OVERLAY["run_options"].items():
+        if name in plug_options:
+            continue
         argument = arguments[option["cli"]]
         field = redo if option.get("action") else field_named(builder, name)
         assert field["label"] == option["label"], name
@@ -379,7 +388,10 @@ def test_the_reference_help_says_when_it_is_not_required(action: str) -> None:
     # at 04_edges; needed for stage 05." contradicted it for 'pipeline' and Legacy
     assert ("with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and "
             "past 04_edges only with 'Allow unverified outward' ticked.") in field.help
-    assert "E N Z (or dx dy dz)" in field.help
+    # V2 item 0b: the V1 rewrite keeps its place behind the decided lead sentence
+    assert field.help.startswith("Three numbers: E N Z of a point in the open air in front of the face (or dx "
+                                 "dy dz for a direction), in the cloud's own coordinates. Separate them with "
+                                 "spaces or commas. A redo from 04_edges on that reuses stage 03 never reads it.")
     assert (field.label, field.help) == (xyz["label"], xyz["help"])
 
 
@@ -516,12 +528,17 @@ def test_an_overlay_path_the_interface_does_not_know_is_refused(place: str, inpu
     inputs.refused(where, "names {0!r}".format(UNKNOWN), "which the engine interface does not know")
 
 
+#: overlay sections that hold no config path: 'outputs' names output files of
+#: the run folder (some of the shape name.ext), checked by their own tests
+NO_CONFIG_PATHS = ("about", "outputs")
+
+
 def _named_spots(overlay: dict) -> list:
     """Every occurrence of a config path in the overlay: ('name' | 'leaf', trail)."""
     spots = [("name", trail) for trail, name in names(overlay)
-             if trail[0] != "about" and (PATH_LIKE.fullmatch(name) or (trail[0] == "keys" and len(trail) == 2))]
+             if trail[0] not in NO_CONFIG_PATHS and (PATH_LIKE.fullmatch(name) or (trail[0] == "keys" and len(trail) == 2))]
     spots += [("leaf", trail) for trail, value in leaves(overlay)
-              if trail[0] != "about" and isinstance(value, str) and PATH_LIKE.fullmatch(value)]
+              if trail[0] not in NO_CONFIG_PATHS and isinstance(value, str) and PATH_LIKE.fullmatch(value)]
     return spots
 
 
@@ -890,7 +907,7 @@ def test_an_overlay_entry_that_is_not_an_object_is_refused(inputs: Inputs) -> No
 def test_an_unknown_or_missing_overlay_section_is_refused(inputs: Inputs) -> None:
     required = generator.OVERLAY_SECTIONS - {"schema", "interface_schema", "about"}
     assert required == {"defaults", "groups", "stage_of_block", "stage_rules", "presets", "run_options", "controls",
-                        "keys"}
+                        "keys", "launch", "outputs"}
     assert set(OVERLAY) == generator.OVERLAY_SECTIONS
     inputs.overlay["extras"] = {}
     inputs.refused("unknown section(s) ['extras']")
@@ -923,7 +940,10 @@ def test_adapter_and_hidden_keys_are_never_fields_and_never_written() -> None:
         assert path not in builder.entries and all(record["path"] != path for record in builder.ordered)
     retired = [item["path"] for item in interface()["config"]["retired_keys"]]
     assert retired
-    assert builder.table["never_written"] == retired + [path for path in builder.not_fields if path not in retired]
+    console = builder.launch["progress_console"]["path"]            # V2: written by the launch in a console window
+    assert console in builder.not_fields and console not in builder.table["never_written"]
+    assert builder.table["never_written"] == retired + [path for path in builder.not_fields
+                                                       if path not in retired and path != console]
     assert not set(builder.table["never_written"]) & set(builder.entries)
 
 
@@ -1418,8 +1438,9 @@ def test_no_overlay_attribute_has_the_name_of_an_interface_attribute() -> None:
 
 
 def test_the_only_numbers_typed_in_the_overlay() -> None:
-    """Orders, the bound overrides (each with its reason), and what the
-    slope-face control and the exclusion widget write."""
+    """Orders, the bound overrides (each with its reason), what the
+    slope-face control and the exclusion widget write, and the three exit
+    codes of the launch (each one checked against EI cli.exit)."""
     stray = []
     for trail, value in leaves(OVERLAY):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -1432,6 +1453,8 @@ def test_the_only_numbers_typed_in_the_overlay() -> None:
         if trail[:3] == ("controls", "slope_face", "writes"):
             continue
         if trail[:2] == ("keys", "stereonet.exclude_sets") and (trail[2] == "empty" or trail[2:4] == ("ask", "writes")):
+            continue
+        if trail[:2] == ("launch", "exit"):              # V2: checked against EI cli.exit by the generator
             continue
         stray.append((trail, value))
     assert stray == []
@@ -1623,6 +1646,7 @@ def _named_paths(overlay: dict) -> list:
         found += [("stage_rules[{0}].paths".format(index), path) for path in rule["paths"]]
     for name, spec in overlay["presets"]["list"].items():
         found += [("presets.{0}.set".format(name), path) for path in spec.get("set", {})]
+    found.append(("launch.progress_console.path", overlay["launch"]["progress_console"]["path"]))
     return found
 
 
@@ -1633,7 +1657,7 @@ def test_every_path_the_overlay_names_exists_in_the_interface() -> None:
     assert len(named) > len(OVERLAY["keys"]) + 40
     assert [(where, path) for where, path in named if path not in known] == []
     # the net: any text of the shape section.key, as a name or as a value, wherever it sits
-    body = {section: value for section, value in OVERLAY.items() if section != "about"}
+    body = {section: value for section, value in OVERLAY.items() if section not in NO_CONFIG_PATHS}
     dotted = {name for _trail, name in names(body) if PATH_LIKE.fullmatch(name)}
     dotted |= {value for _trail, value in leaves(body) if isinstance(value, str) and PATH_LIKE.fullmatch(value)}
     assert sorted(dotted - known) == []
@@ -1660,6 +1684,8 @@ def test_everything_else_the_overlay_names_exists_in_the_interface() -> None:
     assert set(named_stages) <= set(stages) | set(generator.STAGE_MARKS)
 
     for name, option in OVERLAY["run_options"].items():
+        if "cli" not in option:                          # V2: the plug's own tick box
+            continue
         assert option["cli"] in arguments, name
         assert "default" not in option or option["default"] in arguments[option["cli"]]["choices"], name
 
@@ -1759,7 +1785,7 @@ def test_the_slope_face_values_are_typed_nowhere_else() -> None:
     assert elsewhere == []
     assert OVERLAY_FILE.read_text(encoding="utf-8").count("1000000000") == 1
     sources = sorted(path for path in ENGINE_DIR.rglob("*.py") if "__pycache__" not in path.parts)
-    assert {path.name for path in sources} >= {"adapter.py", "gen_params.py", "progress.py"}
+    assert {path.name for path in sources} == {"adapter.py", "gen_params.py"}     # V2: progress.py is gone
     for source in sources:
         text = source.read_text(encoding="utf-8")
         assert not re.search(r"1_?000_?000_?000|\b1e\+?0?9\b|10\s*\*\*\s*9", text, flags=re.I), source.name
@@ -1921,3 +1947,303 @@ def test_the_bounds_of_kmeans_tol() -> None:
 ], ids=repr)
 def test_value_fits(key: dict, value, fits: bool) -> None:
     assert generator.value_fits(key, value) is fits
+
+
+# --------------------------------------------------------------------------- #
+# V2 (2026-11-23): item 0d, written_under, the launch and the outputs
+# --------------------------------------------------------------------------- #
+
+#: one committed overlay entry per REQUIRED pattern, to delete an attribute from
+REQUIRED_EXAMPLES = {
+    "groups": lambda o: o["groups"],
+    "presets": lambda o: o["presets"],
+    "presets.list.*": lambda o: o["presets"]["list"]["audited"],
+    "run_options.*": lambda o: o["run_options"]["tag"],
+    "controls.*": lambda o: o["controls"]["slope_face"],
+    "stage_rules[*]": lambda o: o["stage_rules"][0],
+    "stage_rules[*].when": lambda o: o["stage_rules"][0]["when"],
+    "keys.*.fields.*": lambda o: o["keys"]["orientation.reference"]["fields"]["xyz"],
+    "keys.*.ask": lambda o: o["keys"]["stereonet.exclude_sets"]["ask"],
+    "keys.*.auto": lambda o: o["keys"]["joint_sets.downstream_source"]["auto"],
+    "launch": lambda o: o["launch"],
+    "launch.exit": lambda o: o["launch"]["exit"],
+    "launch.operator_stops[*]": lambda o: o["launch"]["operator_stops"][0],
+    "launch.progress_console": lambda o: o["launch"]["progress_console"],
+    "launch.tools.*": lambda o: o["launch"]["tools"]["stereonets"],
+    "outputs": lambda o: o["outputs"],
+    "outputs.keys.*": lambda o: o["outputs"]["keys"]["facets"],
+}
+REQUIRED_CASES = [(pattern, attribute) for pattern, attributes in generator.REQUIRED.items()
+                  for attribute in attributes]
+
+
+def test_every_required_pattern_has_an_example_entry() -> None:
+    assert set(REQUIRED_EXAMPLES) == set(generator.REQUIRED)
+    for pattern, reach in REQUIRED_EXAMPLES.items():
+        assert set(generator.REQUIRED[pattern]) <= set(reach(OVERLAY)), pattern
+
+
+@sibling
+@pytest.mark.parametrize("pattern,attribute", REQUIRED_CASES, ids=["{0}:{1}".format(*case) for case in REQUIRED_CASES])
+def test_a_missing_required_overlay_attribute_is_a_named_refusal(pattern: str, attribute: str, inputs: Inputs) -> None:
+    """V2 item 0d: never a KeyError - the refusal names the entry and the attribute."""
+    del REQUIRED_EXAMPLES[pattern](inputs.overlay)[attribute]
+    message = inputs.refused("needs {0!r}".format(attribute))
+    assert message.startswith("form_overlay.json: "), message
+
+
+@sibling
+@pytest.mark.parametrize("entry", ["presets.list.audited", "run_options.tag", "controls.slope_face",
+                                   "outputs.keys.facets", "launch.exit"])
+def test_an_overlay_entry_that_must_be_an_object_and_is_not_is_refused(entry: str, inputs: Inputs) -> None:
+    section, *rest = entry.split(".")
+    parent = inputs.overlay[section]
+    for step in rest[:-1]:
+        parent = parent[step]
+    parent[rest[-1]] = "text"
+    inputs.refused("form_overlay.json: {0} must be an object".format(entry))
+
+
+@sibling
+@pytest.mark.parametrize("label", ["", "   ", None, 3], ids=repr)
+def test_an_empty_tick_label_is_refused(label, inputs: Inputs) -> None:
+    """V2 item 0d: it was silently replaced by a label derived from the choice."""
+    inputs.keys["joint_sets.methods"]["ticks"]["watson"]["label"] = label
+    inputs.refused("keys.joint_sets.methods.ticks.watson", "an empty tick label is refused")
+
+
+@sibling
+def test_a_tick_without_a_label_still_gets_one_from_its_choice(inputs: Inputs) -> None:
+    del inputs.keys["joint_sets.methods"]["ticks"]["gmm"]["label"]
+    assert field_named(inputs.build(), tick_field("joint_sets.methods", "gmm"))["label"] == "Gmm"
+
+
+def test_min_k_is_the_one_key_written_under_one_preset_mode() -> None:
+    """V2 item 0a: never written under the Legacy preset (rule X13), its field
+    keeps its K-mode rule (the shell gives a field one controller)."""
+    assert [(entry["path"], entry["written_under"]) for entry in adapter.ENTRIES if "written_under" in entry] == [
+        ("joint_sets.k_min", "default")]
+    assert OVERLAY["keys"]["joint_sets.k_min"]["visible_when"] == {"path": "joint_sets.k_mode", "in": ["auto"]}
+
+
+@sibling
+@pytest.mark.parametrize("value", ["legacy_aug2026", "Legacy", "", None, True, ["default"], {"mode": "default"}],
+                         ids=repr)
+def test_written_under_must_be_a_preset_mode(value, inputs: Inputs) -> None:
+    inputs.keys["joint_sets.k_min"]["written_under"] = value
+    inputs.refused("keys.joint_sets.k_min", "written_under must be a preset mode")
+
+
+@sibling
+def test_the_launch_comes_from_the_interface() -> None:
+    """V2 items 1-3: the module, the flags, -u and PYTHONIOENCODING, the exit
+    codes, the crash marker, the progress prefix, the three operator stops,
+    the console key, the stereonets tool and what <method> expands over."""
+    launch, ei = adapter.LAUNCH, interface()
+    arguments = {argument["name"]: argument for argument in ei["cli"]["arguments"]}
+    notes = " ".join(ei["environment"]["notes"])
+    assert "python -m " + launch["module"] == ei["cli"]["command"]
+    assert launch["flags"] == {name: arguments[name]["flags"][0] for name in ("config", "runs_dir", "resume")}
+    assert launch["python_flags"] == ["-u"] and "'python -u'" in notes
+    assert launch["environment"] == {"PYTHONIOENCODING": "utf-8"} and "PYTHONIOENCODING" in notes
+    assert launch["exit"] == {"success": 0, "engine_stop": 1, "usage": 2}
+    for code in launch["exit"].values():
+        assert any(text.startswith("{0}:".format(code)) for text in ei["cli"]["exit"]), code
+    assert "a crash contains '{0}'".format(launch["crash_marker"]) in " ".join(ei["cli"]["exit"])
+    assert launch["crash_marker"] in [refusal["message"] for refusal in ei["cli"]["refusals"]]
+    assert launch["progress_prefix"] == "[progress] "
+    assert all(line.startswith(launch["progress_prefix"]) for line in ei["progress"]["line_formats"])
+    prompts = {prompt["id"]: prompt for prompt in ei["prompts"]}
+    for stop in launch["operator_stops"]:
+        effect = next(answer["effect"] for answer in prompts[stop["prompt"]]["answers"]
+                      if answer["answer"] == stop["answer"])
+        assert "SystemExit '{0}'".format(stop["message"]) in effect, stop
+        families = [refusal["family"] for refusal in ei["cli"]["refusals"] if refusal["message"] in stop["message"]]
+        assert stop["refusal"] == (families[0] if families else None), stop
+    anchors = []
+    for prompt in ei["prompts"]:                               # what the relay recognises a question by
+        if prompt["anchor"] not in anchors:
+            anchors.append(prompt["anchor"])
+    assert launch["prompt_anchors"] == anchors and len(anchors) >= 20
+    assert [(stop["prompt"], stop["answer"], stop["refusal"]) for stop in launch["operator_stops"]] == [
+        ("01.mapping_accept", "q", None), ("02.local_frame_choice", "3", "02_blocked"),
+        ("03.adoption_confirmation", "q", "03_joint_sets")]
+    console = launch["progress_console"]
+    assert console["path"] in ei["progress"]["config_keys"] and console["value"] in ei_key(console["path"])["choices"]
+    tool = launch["tools"]["stereonets"]
+    rule = next(rule for rule in ei["outputs"]["rules"] if "python -m {0} ".format(tool["module"]) in rule)
+    assert tool["folder"] in rule and tool["folder"] in [folder["folder"] for folder in ei["outputs"]["folders"]]
+    assert tool["needs"] == ["03_facets", "04_edges"]
+    source = launch["method_source"]
+    assert "<method> expands over {0} {1}:".format(source["file"], ".".join(source["path"])) in " ".join(
+        ei["outputs"]["rules"])
+
+
+LAUNCH_DOCTORS = {
+    "a python flag the notes never ask for": (lambda o: o["launch"]["python_flags"].append("-O"), "launch.python_flags"),
+    "a variable the notes never name": (lambda o: o["launch"]["environment"].update(PYTHONUTF8="1"), "launch.environment"),
+    "an exit code cli.exit does not have": (lambda o: o["launch"]["exit"].update(usage=3), "launch.exit.usage"),
+    "a bool for an exit code": (lambda o: o["launch"]["exit"].update(success=False), "launch.exit.success"),
+    "an unknown prompt": (lambda o: o["launch"]["operator_stops"][0].update(prompt="01.no_such"), "launch.operator_stops[0]"),
+    "an unknown answer": (lambda o: o["launch"]["operator_stops"][0].update(answer="z"), "launch.operator_stops[0]"),
+    "an answer that stops nothing": (lambda o: o["launch"]["operator_stops"][0].update(answer="y"),
+                                     "does not stop with a SystemExit"),
+    "a console value the key refuses": (lambda o: o["launch"]["progress_console"].update(value="loud"),
+                                        "launch.progress_console"),
+    "a config key that is not a progress key": (lambda o: o["launch"]["progress_console"].update(path=SUBJECT),
+                                                "launch.progress_console"),
+    "a tool the rules never name": (lambda o: o["launch"]["tools"]["stereonets"].update(
+        module="geohazard_pipeline.tools.nets"), "launch.tools.stereonets"),
+    "a folder the tool does not write": (lambda o: o["launch"]["tools"]["stereonets"].update(folder="06_hazard"),
+                                         "launch.tools.stereonets"),
+    "a need that is no stage": (lambda o: o["launch"]["tools"]["stereonets"].update(needs=["S-1"]),
+                                "launch.tools.stereonets"),
+    "a list for a stop's prompt": (lambda o: o["launch"]["operator_stops"][0].update(prompt=["01.mapping_accept"]),
+                                   "prompt and answer must be texts"),
+    "a list for the console path": (lambda o: o["launch"]["progress_console"].update(path=["progress.console"]),
+                                    "is not a path (text)"),
+}
+
+
+@sibling
+@pytest.mark.parametrize("case", LAUNCH_DOCTORS)
+def test_a_launch_value_the_interface_does_not_give_is_refused(case: str, inputs: Inputs) -> None:
+    doctor, fragment = LAUNCH_DOCTORS[case]
+    doctor(inputs.overlay)
+    inputs.refused(fragment)
+
+
+EI_LAUNCH_DOCTORS = {
+    "cli.command is not python -m": (lambda ei: ei["cli"].update(command="geohazard-run"), "cli.command"),
+    "cli.exit names no crash marker": (lambda ei: ei["cli"].update(
+        exit=[text.replace("a crash contains", "a crash holds") for text in ei["cli"]["exit"]]), "crash marker"),
+    "the progress lines share no prefix": (lambda ei: ei["progress"].update(line_formats=["<a> b", "<c> d"]),
+                                           "share no prefix"),
+    "a prompt without its anchor": (lambda ei: ei["prompts"][3].update(anchor=""), "has no anchor"),
+    "the rules do not expand <method>": (lambda ei: ei["outputs"].update(
+        rules=[rule.replace("<method> expands over", "<method> is read from") for rule in ei["outputs"]["rules"]]),
+        "<method>"),
+}
+
+
+@sibling
+@pytest.mark.parametrize("case", EI_LAUNCH_DOCTORS)
+def test_an_interface_without_what_the_launch_needs_is_refused(case: str, inputs: Inputs) -> None:
+    doctor, fragment = EI_LAUNCH_DOCTORS[case]
+    doctor(inputs.interface)
+    inputs.refused(fragment)
+
+
+def _ei_output_paths() -> "dict[str, set]":
+    kinds: dict = {}
+    for folder in interface()["outputs"]["folders"]:
+        for item in folder["files"]:
+            kinds.setdefault(item["path"], set()).add(item["kind"])
+    return kinds
+
+
+@sibling
+def test_every_interface_output_is_registered_once_or_listed_as_not_registered() -> None:
+    kinds = _ei_output_paths()
+    registered = [path for spec in adapter.OUTPUTS for path in spec["files"]]
+    not_registered = OVERLAY["outputs"]["not_registered"]
+    assert len(registered) == len(set(registered))
+    assert not set(registered) & set(not_registered)
+    assert set(registered) | set(not_registered) == set(kinds)
+    assert all(str(reason).strip() for reason in not_registered.values())
+    for path in registered:                                   # spec 1.10: never a pdf, an array or progress.json
+        assert not path.endswith((".pdf", ".npz", ".npy")) and path != "progress.json", path
+    for spec in adapter.OUTPUTS:                              # a point cloud key holds point clouds only
+        for path in spec["files"]:
+            assert ("point_cloud" in kinds[path]) == (spec["type"] == "pointcloud"), path
+
+
+def test_the_tables_outputs_are_the_overlays() -> None:
+    keys = OVERLAY["outputs"]["keys"]
+    assert [spec["key"] for spec in adapter.OUTPUTS] == list(keys)
+    for spec in adapter.OUTPUTS:
+        given = keys[spec["key"]]
+        assert (spec["type"], spec["files"]) == (given["type"], given["files"]), spec["key"]
+        assert spec.get("only_when") == given.get("only_when"), spec["key"]
+        assert spec.get("skip_on_redo_when_resumed_has") == given.get("skip_on_redo_when_resumed_has"), spec["key"]
+        assert spec.get("skip_when_present") == given.get("skip_when_present"), spec["key"]
+    assert {spec["type"] for spec in adapter.OUTPUTS} <= set(generator.OUTPUT_TYPES)
+    assert generator.OUTPUT_TYPES == ("pointcloud", "table", "figure", "map", "report")   # V2 item 5: as it is
+
+
+S5 = "05_stereonet/"
+OUTPUT_DOCTORS = {
+    "an unknown output path": (lambda o: o["outputs"]["keys"]["facets"]["files"].append("03_facets/no_such.csv"),
+                               ["outputs.keys.facets", "which the engine interface does not know"]),
+    "a path registered twice": (lambda o: o["outputs"]["keys"]["facets"]["files"].append("03_facets/joint_sets.csv"),
+                                ["both register 03_facets/joint_sets.csv"]),
+    "a .pdf twin": (lambda o: (o["outputs"]["not_registered"].pop(S5 + "stereonet_panels.pdf"),
+                               o["outputs"]["keys"]["stereonet_figures"]["files"].append(S5 + "stereonet_panels.pdf")),
+                    ["is never registered"]),
+    "an internal array": (lambda o: (o["outputs"]["not_registered"].pop("01_ingest/extras.npz"),
+                                     o["outputs"]["keys"]["ingest"]["files"].append("01_ingest/extras.npz")),
+                          ["is never registered"]),
+    "progress.json": (lambda o: (o["outputs"]["not_registered"].pop("progress.json"),
+                                 o["outputs"]["keys"]["run_card"]["files"].append("progress.json")),
+                      ["is never registered"]),
+    "registered and not registered": (lambda o: o["outputs"]["not_registered"].update({"03_facets/facets.csv": "x"}),
+                                      ["outputs.not_registered names 03_facets/facets.csv, which outputs.keys.facets"]),
+    "an output with no place": (lambda o: o["outputs"]["not_registered"].pop("01_ingest/points_xyz.npy"),
+                                ["01_ingest/points_xyz.npy", "neither registered"]),
+    "a not-registered entry without its reason": (lambda o: o["outputs"]["not_registered"].update(
+        {"progress.json": "  "}), ["progress.json needs its reason"]),
+    "an unknown not-registered path": (lambda o: o["outputs"]["not_registered"].update({"03_facets/x.pdf": "y"}),
+                                       ["outputs.not_registered", "which the engine interface does not know"]),
+    "a cloud under a table": (lambda o: (o["outputs"]["keys"]["edge_clouds"]["files"].remove(S5 + "edges_wedge_feasible.txt"),
+                                         o["outputs"]["keys"]["kinematic_tables"]["files"].append(S5 + "edges_wedge_feasible.txt")),
+                              ["outputs.keys.kinematic_tables", "point_cloud"]),
+    "a table under a cloud": (lambda o: (o["outputs"]["keys"]["hazard_tables"]["files"].remove("06_hazard/nodes.csv"),
+                                         o["outputs"]["keys"]["labeled_cloud"]["files"].append("06_hazard/nodes.csv")),
+                              ["outputs.keys.labeled_cloud", "a table of the engine interface"]),
+    "a type the shell does not have": (lambda o: o["outputs"]["keys"]["facets"].update(type="csv"),
+                                       ["outputs.keys.facets", "type 'csv'"]),
+    "an unknown output attribute": (lambda o: o["outputs"]["keys"]["facets"].update(caption="W5"),
+                                    ["outputs.keys.facets", "unknown attribute(s) ['caption']"]),
+    "an empty file list": (lambda o: o["outputs"]["keys"]["facets"].update(files=[]),
+                           ["outputs.keys.facets", "files must be a non-empty list"]),
+    "only_when on a CLI option": (lambda o: o["outputs"]["keys"]["labeled_cloud"].update(only_when="batch_yes"),
+                                  ["outputs.keys.labeled_cloud", "only_when"]),
+    "a skip stage that is no stage": (lambda o: o["outputs"]["keys"]["edge_clouds"].update(
+        skip_on_redo_when_resumed_has="07_report"), ["outputs.keys.edge_clouds", "skip_on_redo_when_resumed_has"]),
+    "a skip without its reason": (lambda o: o["outputs"]["keys"]["edge_clouds"].pop("reason"),
+                                  ["outputs.keys.edge_clouds", "with its reason"]),
+    "a skip marker the interface does not list": (lambda o: o["outputs"]["keys"]["dips_export"].update(
+        skip_when_present="analysis/stereonets/GONE.json"), ["outputs.keys.dips_export", "skip_when_present"]),
+    "a skip marker that is a registered file": (lambda o: o["outputs"]["keys"]["dips_export"].update(
+        skip_when_present="03_facets/facets.csv"), ["outputs.keys.dips_export", "skip_when_present"]),
+    "a skip marker without its reason": (lambda o: o["outputs"]["keys"]["dips_export"].pop("reason"),
+                                         ["outputs.keys.dips_export", "skip_when_present"]),
+    "a list among the files": (lambda o: o["outputs"]["keys"]["facets"]["files"].append(["03_facets/facets.csv"]),
+                               ["outputs.keys.facets", "is not an output path (text)"]),
+    "a list for the skip marker": (lambda o: o["outputs"]["keys"]["dips_export"].update(
+        skip_when_present=["analysis/stereonets/FAILED.json"]), ["outputs.keys.dips_export", "skip_when_present"]),
+    "a plug option no output names": (lambda o: o["outputs"]["keys"]["labeled_cloud"].pop("only_when"),
+                                      ["register_labeled_cloud", "named by no output's only_when"]),
+    "a plug option that is no tick box": (lambda o: o["run_options"]["register_labeled_cloud"].update(type="str"),
+                                          ["run_options.register_labeled_cloud", "tick box of the plug"]),
+}
+
+
+@sibling
+@pytest.mark.parametrize("case", OUTPUT_DOCTORS)
+def test_an_output_the_interface_or_the_shell_cannot_carry_is_refused(case: str, inputs: Inputs) -> None:
+    doctor, fragments = OUTPUT_DOCTORS[case]
+    doctor(inputs.overlay)
+    inputs.refused(*fragments)
+
+
+@sibling
+def test_an_interface_output_with_a_placeholder_the_rules_do_not_expand_is_refused(inputs: Inputs) -> None:
+    inputs.interface["outputs"]["rules"] = [rule.replace("<mode>", "<grid>")
+                                            for rule in inputs.interface["outputs"]["rules"]]
+    inputs.refused("06_hazard/grid_cells_<mode>.csv", "the placeholder <mode>")
+
+
+def test_the_stereonets_form_has_no_field() -> None:
+    assert json.loads((ENGINE_DIR / "params_stereonets.json").read_text(encoding="utf-8")) == {"version": 2, "fields": []}
+    assert spec_for("stereonets").keys == ()

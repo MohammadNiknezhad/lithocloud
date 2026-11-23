@@ -9,8 +9,14 @@ engine's interface description (EI: <pipeline>/docs/engine_interface.json, schem
 write must be one EI declares (drift guard); EI's "commit" is recorded in
 engine_version.json and never compared; and the lists the adapter works from
 are the generated form_table.json, not a second copy typed into the module.
-The command line, the outputs registration and the pipeline's commit record are
-as they were in plug 1.3.2.
+The pipeline's commit record is as it was in plug 1.3.2.
+
+What V2 changed here (brief items 1 and 5): the command line is the one of spec
+section 1.5 (the cloud, --config, --runs-dir, --to, --tag [, --resume, --redo]
+[, --yes]) with no time suffix on the tag; main() starts the engine through
+adapter.run_engine (faked here by FakeEngine); the registration moved to
+tests/test_geohazard_outputs.py and the launch itself to
+tests/test_geohazard_launch.py.
 
 Facts about the engine are read from EI (``interface()``, in tests marked
 ``sibling``) or from the generated table - they are not retyped here.
@@ -19,7 +25,6 @@ Facts about the engine are read from EI (``interface()``, in tests marked
 from __future__ import annotations
 
 import ast
-import datetime
 import importlib.util
 import json
 import re
@@ -96,28 +101,28 @@ def error_text(run_dir: Path) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def test_fresh_run_to_03_matches_a_hand_written_command(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(adapter, "_tag_suffix", lambda now=None: "101112")
+def test_fresh_run_to_03_matches_a_hand_written_command(tmp_path: Path) -> None:
     params = {**defaults_for("run"), "to_stage": "03_facets", "tag": "test"}
     argv = adapter.build_cli_argv("run", params, {"cloud": CLOUD}, tmp_path)
 
-    hand_written = [
+    hand_written = [                                  # spec section 1.5, in this order
         CLOUD,
         "--config", str(tmp_path / "config_overrides.json"),
-        "--to", "03_facets",
         "--runs-dir", str(tmp_path),
-        "--tag", "test_101112",
+        "--to", "03_facets",
+        "--tag", "test",
     ]
     assert argv == hand_written
     assert CLOUD in argv  # spaces intact
 
 
-def test_the_tag_gets_the_launch_time_suffix(tmp_path: Path) -> None:
+def test_the_tag_goes_out_as_given_without_a_time_suffix(tmp_path: Path) -> None:
+    """V2 item 1: each job has its own --runs-dir, so the tag needs no _HHMMSS."""
     params = {**defaults_for("run"), "tag": "wall"}
     argv = adapter.build_cli_argv("run", params, {"cloud": "a.txt"}, tmp_path)
-    tag = argv[argv.index("--tag") + 1]
-    assert re.fullmatch(r"wall_\d{6}", tag), tag
-    assert adapter._tag_suffix(datetime.datetime(2026, 11, 8, 9, 5, 7)) == "090507"
+    assert argv[argv.index("--tag") + 1] == "wall"
+    assert not hasattr(adapter, "_tag_suffix")
+    assert adapter.build_cli_argv("run", params, {"cloud": "a.txt"}, tmp_path) == argv   # the same twice
 
 
 def test_resume_redo_05_matches_a_hand_written_command(tmp_path: Path) -> None:
@@ -131,13 +136,13 @@ def test_resume_redo_05_matches_a_hand_written_command(tmp_path: Path) -> None:
         "redo_stage", params, {"previous_run": str(run_card)}, new_run
     )
 
-    hand_written = [
+    hand_written = [                                  # spec section 1.5, in this order
         r"D:\clouds\cloud.las",
         "--config", str(new_run / "config_overrides.json"),
+        "--runs-dir", str(new_run),
         "--to", "06_hazard",
         "--resume", str(old_native.resolve()),
         "--redo", "05_stereonet",
-        "--runs-dir", str(new_run),
         "--yes",
     ]
     assert argv == hand_written
@@ -236,7 +241,7 @@ def test_each_run_option_goes_out_under_its_flag_of_the_table(tmp_path: Path) ->
 
     assert value_of("to") == to_stage
     assert value_of("redo") == redo
-    assert re.fullmatch(r"wall_\d{6}", value_of("tag")), value_of("tag")
+    assert value_of("tag") == "wall"
     assert options["yes"]["flag"] in argv
 
 
@@ -252,7 +257,7 @@ def test_the_stage_choices_and_the_to_default_are_the_engines() -> None:
     """EI cli.stages; cli.arguments[to].choices / .default; cli.arguments[redo].choices."""
     to, redo = cli_argument("to"), cli_argument("redo")
     assert adapter.STAGES == tuple(interface()["cli"]["stages"])
-    for action in adapter.ACTIONS:
+    for action in RUN_ACTIONS:
         field = spec_for(action).field(adapter.option_field("to"))
         assert field.choices == tuple(to["choices"]), action
         assert field.default == to["default"], action
@@ -296,177 +301,8 @@ def test_the_command_line_is_one_the_engine_declares(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# outputs.json collection - on the file list of a real dd806ff run
-# (gap analysis section 7: run A multi_facet.txt to 06, plus run B's
-# 03_facets/joint_sets/<method>/ folders and comparison.csv)
+# outputs.json collection: tests/test_geohazard_outputs.py (V2 item 5)
 # --------------------------------------------------------------------------- #
-
-DD806FF_TREE = {
-    1: ["01_ingest/_DONE.json", "01_ingest/columns.json", "01_ingest/extras.npz",
-        "01_ingest/points_xyz.npy", "01_ingest/spacing.json"],
-    2: ["02_orientation/_DONE.json", "02_orientation/orientation.json"],
-    3: ["03_facets/_DONE.json", "03_facets/facets.csv", "03_facets/joint_sets.csv",
-        "03_facets/joint_set_membership.csv", "03_facets/outward_orientation.json",
-        "03_facets/point_attrs.npz", "03_facets/labeled_cloud.las", "03_facets/labeled_cloud.txt",
-        "03_facets/joint_sets/comparison.csv"],
-    4: ["04_edges/_DONE.json", "04_edges/edges.csv", "04_edges/chains.csv",
-        "04_edges/merge_candidates.csv", "04_edges/degenerate_contacts.csv",
-        "04_edges/point_attrs.npz", "04_edges/labeled_cloud.las", "04_edges/labeled_cloud.txt"],
-    5: ["05_stereonet/_DONE.json", "05_stereonet/kinematic_summary.json",
-        "05_stereonet/kinematics_record.json", "05_stereonet/face_orientation.json",
-        "05_stereonet/wedge_chains.csv", "05_stereonet/facet_kinematics.csv",
-        "05_stereonet/lineations.csv", "05_stereonet/edges_wedge_feasible.csv",
-        "05_stereonet/sectors.csv", "05_stereonet/centreline.csv",
-        "05_stereonet/stereonet_panels.png", "05_stereonet/stereonet_panels.pdf",
-        "05_stereonet/stereonet_planes.png", "05_stereonet/stereonet_planes.pdf",
-        "05_stereonet/panel_A_convex.png", "05_stereonet/panel_B_concave.png",
-        "05_stereonet/panel_E_uncertain.png", "05_stereonet/point_attrs.npz",
-        "05_stereonet/edges_wedge_feasible.txt", "05_stereonet/edges_wedge_feasible.las",
-        "05_stereonet/labeled_cloud.las", "05_stereonet/labeled_cloud.txt"],
-    6: ["06_hazard/_DONE.json", "06_hazard/LAYER_GUIDE.txt", "06_hazard/grid_cells_face.csv",
-        "06_hazard/grid_cells_plan.csv", "06_hazard/nodes.csv", "06_hazard/edge_lengths.csv",
-        "06_hazard/set_spacing.csv", "06_hazard/edge_length_distribution.png",
-        "06_hazard/edge_length_distribution.pdf",
-        "06_hazard/map_face_wedge_frac.png", "06_hazard/map_face_wedge_frac.pdf",
-        "06_hazard/map_plan_wedge_frac.png", "06_hazard/map_plan_wedge_frac.pdf",
-        "06_hazard/point_attrs.npz", "06_hazard/labeled_cloud.las", "06_hazard/labeled_cloud.txt"],
-}
-
-#: the eight files of every 03_facets/joint_sets/<method>/ folder (gap section 7, run B)
-METHOD_FOLDER_FILES = ("assignments.csv", "centres.csv", "criteria.csv", "criteria_plot_data.json",
-                       "criteria_{m}.png", "manifest.json", "per_k.csv", "stereonet_{m}.png")
-
-
-def make_native(run_dir: Path, *, to_stage: int = 6,
-                methods=("watson", "spherical_kmeans", "gmm")) -> Path:
-    """Fabricate the native run folder of a dd806ff run up to the given stage."""
-    native = run_dir / "2026-11-06_20-52-25_mf"
-    native.mkdir(parents=True)
-    for name in ("manifest.json", "resolved_run.json", "config_used.json"):
-        (native / name).write_text("{}", encoding="utf-8")
-    names = []
-    for stage, files in DD806FF_TREE.items():
-        if stage <= to_stage:
-            names.extend(files)
-    if to_stage >= 3:
-        for method in methods:
-            names.extend("03_facets/joint_sets/{0}/{1}".format(method, f.format(m=method))
-                         for f in METHOD_FOLDER_FILES)
-    for name in names:
-        path = native / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("x", encoding="utf-8")
-    return native
-
-
-def _no_excluded_files(outputs: dict) -> None:
-    for files in outputs.values():
-        for name in files:
-            assert "labeled_cloud" not in name, name
-            assert not name.endswith((".pdf", ".npz", ".npy")), name
-
-
-def test_collect_outputs_full_run(tmp_path: Path) -> None:
-    native = make_native(tmp_path)
-    outputs = adapter.collect_outputs(tmp_path)
-    s = native.name + "/"
-
-    assert tuple(outputs) == OUTPUT_KEYS                     # every section-2.8 key, in order
-    assert outputs["run_card"] == [s + "resolved_run.json"]
-    assert outputs["run_manifest"] == [s + "manifest.json"]  # no engine_version.json written here
-    assert outputs["config_used"] == [s + "config_used.json"]
-    assert outputs["stage_reports"] == [s + st + "/_DONE.json" for st in adapter.STAGES]
-    assert outputs["ingest"] == [s + "01_ingest/columns.json", s + "01_ingest/spacing.json"]
-    assert outputs["orientation"] == [s + "02_orientation/orientation.json",
-                                      s + "03_facets/outward_orientation.json"]
-    assert outputs["facets"] == [s + "03_facets/facets.csv"]
-    assert outputs["joint_sets"] == [s + "03_facets/joint_sets.csv",
-                                     s + "03_facets/joint_set_membership.csv"]
-    expected_search = []
-    for method in ("gmm", "spherical_kmeans", "watson"):           # folder order (sorted)
-        expected_search += [s + "03_facets/joint_sets/{0}/{1}".format(method, n)
-                            for n in adapter.JOINT_SET_SEARCH_FILES]
-    expected_search.append(s + "03_facets/joint_sets/comparison.csv")
-    assert outputs["joint_set_search"] == expected_search
-    assert outputs["joint_set_figures"] == (
-        [s + "03_facets/joint_sets/{0}/stereonet_{0}.png".format(m) for m in ("gmm", "spherical_kmeans", "watson")]
-        + [s + "03_facets/joint_sets/{0}/criteria_{0}.png".format(m) for m in ("gmm", "spherical_kmeans", "watson")])
-    assert outputs["edges"] == [s + "04_edges/" + n for n in (
-        "edges.csv", "chains.csv", "merge_candidates.csv", "degenerate_contacts.csv")]
-    assert outputs["kinematics"] == [s + "05_stereonet/" + n for n in (
-        "kinematic_summary.json", "kinematics_record.json", "face_orientation.json")]
-    assert outputs["kinematic_tables"] == [s + "05_stereonet/" + n for n in (
-        "wedge_chains.csv", "facet_kinematics.csv", "lineations.csv", "edges_wedge_feasible.csv",
-        "sectors.csv", "centreline.csv")]
-    assert outputs["stereonet_figures"] == sorted(
-        s + "05_stereonet/" + n for n in (
-            "panel_A_convex.png", "panel_B_concave.png", "panel_E_uncertain.png",
-            "stereonet_panels.png", "stereonet_planes.png"))
-    assert outputs["hazard_tables"] == [s + "06_hazard/" + n for n in (
-        "grid_cells_face.csv", "grid_cells_plan.csv", "nodes.csv", "edge_lengths.csv", "set_spacing.csv")]
-    assert outputs["hazard_maps"] == [s + "06_hazard/map_face_wedge_frac.png",
-                                      s + "06_hazard/map_plan_wedge_frac.png",
-                                      s + "06_hazard/edge_length_distribution.png"]
-    assert outputs["layer_guide"] == [s + "06_hazard/LAYER_GUIDE.txt"]
-    _no_excluded_files(outputs)
-
-
-def test_collect_outputs_registers_engine_version_under_run_manifest(tmp_path: Path) -> None:
-    native = make_native(tmp_path, to_stage=1)
-    (tmp_path / "engine_version.json").write_text("{}", encoding="utf-8")
-    outputs = adapter.collect_outputs(tmp_path)
-    assert outputs["run_manifest"] == [native.name + "/manifest.json", "engine_version.json"]
-
-
-def test_collect_outputs_partial_run_omits_later_stages(tmp_path: Path) -> None:
-    make_native(tmp_path, to_stage=3, methods=("watson",))
-    outputs = adapter.collect_outputs(tmp_path)
-
-    assert set(outputs) == {"run_card", "run_manifest", "config_used", "stage_reports", "ingest",
-                            "orientation", "facets", "joint_sets", "joint_set_search",
-                            "joint_set_figures"}
-    assert len(outputs["stage_reports"]) == 3
-    assert len(outputs["joint_set_search"]) == len(adapter.JOINT_SET_SEARCH_FILES) + 1  # + comparison
-    _no_excluded_files(outputs)
-
-
-def test_a_k1_run_has_no_joint_set_search(tmp_path: Path) -> None:
-    """multi_facet.txt (7 facets): no joint_sets/ folder at all - the keys are absent."""
-    native = make_native(tmp_path, to_stage=4, methods=())
-    shutil.rmtree(native / "03_facets" / "joint_sets")
-    outputs = adapter.collect_outputs(tmp_path)
-    assert "joint_set_search" not in outputs
-    assert "joint_set_figures" not in outputs
-    assert "edges" in outputs
-
-
-def test_a_run_without_the_identity_card_still_registers_the_manifest(tmp_path: Path) -> None:
-    native = make_native(tmp_path, to_stage=1)
-    (native / "resolved_run.json").unlink()
-    (native / "config_used.json").unlink()
-    outputs = adapter.collect_outputs(tmp_path)
-    assert outputs["run_manifest"] == [native.name + "/manifest.json"]
-    assert "run_card" not in outputs and "config_used" not in outputs
-
-
-def test_collect_outputs_without_a_native_folder(tmp_path: Path) -> None:
-    assert adapter.collect_outputs(tmp_path) == {}
-
-
-def test_declared_outputs_match_what_collect_can_produce(engine) -> None:
-    """Every key collect_outputs may emit is declared in the manifest, with the
-    section-2.8 types, for both actions."""
-    for action in engine.actions:
-        declared = {slot.key: slot.type for slot in action.outputs}
-        assert tuple(declared) == OUTPUT_KEYS, action.id
-        assert declared == {
-            "run_card": "report", "run_manifest": "report", "config_used": "report",
-            "stage_reports": "report", "ingest": "report", "orientation": "report",
-            "facets": "table", "joint_sets": "table", "joint_set_search": "table",
-            "joint_set_figures": "figure", "edges": "table", "kinematics": "report",
-            "kinematic_tables": "table", "stereonet_figures": "figure", "hazard_tables": "table",
-            "hazard_maps": "map", "layer_guide": "report",
-        }
 
 
 # --------------------------------------------------------------------------- #
@@ -546,50 +382,36 @@ def test_engine_version_is_never_fatal_without_a_folder_to_write_in(tmp_path: Pa
 # --------------------------------------------------------------------------- #
 
 
-class FakePipeline:
-    """Stands in for the in-process run (adapter.run_geohazard): records each
-    launch, leaves a native run folder behind when asked, returns its code."""
-
-    def __init__(self) -> None:
-        self.launches: list = []
-        self.code = 0
-        self.leaves_stages = 0          # 1..6: fabricate the native run folder up to that stage
-
-    def __call__(self, argv, run_dir=None) -> int:
-        self.launches.append(list(argv))
-        if self.leaves_stages:
-            make_native(Path(run_dir), to_stage=self.leaves_stages)
-        return self.code
-
-
 @pytest.fixture()
-def pipeline(monkeypatch) -> FakePipeline:
-    """No main() test launches the real pipeline or asks the sibling's git."""
-    fake = FakePipeline()
-    monkeypatch.setattr(adapter, "run_geohazard", fake)
-    monkeypatch.setattr(adapter, "pipeline_version", lambda: dict(PIPELINE_VERSION))
+def pipeline(monkeypatch) -> FakeEngine:
+    """No main() test launches the real pipeline or asks the sibling's git:
+    adapter.run_engine is a FakeEngine (tests/geohazard_support.py)."""
+    fake = fake_engine(monkeypatch)
+    assert adapter.pipeline_version() == PIPELINE_VERSION
     return fake
 
 
 def test_main_registers_everything_after_a_successful_run(tmp_path: Path, monkeypatch, pipeline) -> None:
     described = json.loads(pin_interface(monkeypatch, tmp_path).read_text(encoding="utf-8"))
     params = params_with_reference(**{field_of(adapter.P_ADOPT): "selected_valid"})
-    pipeline.leaves_stages = 6
+    pipeline.leaves = fake_native
 
     rc, run_dir = run_main(tmp_path, params)
 
     assert rc == 0
-    assert pipeline.launches == [adapter.build_cli_argv("run", params, {"cloud": CLOUD}, run_dir)]
-    assert pipeline.launches[0][0] == CLOUD
+    assert pipeline.launches == [adapter.engine_command(adapter.build_cli_argv("run", params, {"cloud": CLOUD}, run_dir))]
+    assert cli_of(pipeline.launches[0])[0] == CLOUD
+    assert pipeline.merged == [False]                          # stdout stays the console's
     config = json.loads((run_dir / "config_overrides.json").read_text(encoding="utf-8"))
     assert config == json.loads(json.dumps(adapter.build_config_overrides(params)))
     assert config["joint_sets"]["adopt"] == "selected_valid"
     assert json.loads((run_dir / "engine_version.json").read_text(encoding="utf-8")) == {
         **PIPELINE_VERSION, "interface_schema": described["schema"], "interface_commit": described["commit"]}
     outputs = json.loads((run_dir / "outputs.json").read_text(encoding="utf-8"))
-    assert tuple(outputs) == OUTPUT_KEYS
+    assert tuple(outputs) == tuple(key for key in OUTPUT_KEYS if key != "labeled_cloud")   # not ticked
     assert outputs["run_manifest"][1] == "engine_version.json"
     assert not (run_dir / "adapter_error.txt").exists()
+    assert not (run_dir / "adapter_cancelled.txt").exists()
 
 
 def test_main_keeps_the_pipelines_exit_code_and_still_records_the_version(
@@ -601,6 +423,7 @@ def test_main_keeps_the_pipelines_exit_code_and_still_records_the_version(
 
     assert rc == 1
     assert len(pipeline.launches) == 1
+    assert error_text(run_dir) == "the engine stopped with exit code 1 and no message\n"
     version = json.loads((run_dir / "engine_version.json").read_text(encoding="utf-8"))
     assert version["pipeline_commit"] == PIPELINE_VERSION["pipeline_commit"]
     assert version["interface_commit"] == described["commit"]
@@ -827,7 +650,7 @@ def test_a_lost_key_stops_only_the_runs_that_would_write_it(tmp_path: Path, monk
 
 
 @sibling
-@pytest.mark.parametrize("action", adapter.ACTIONS)
+@pytest.mark.parametrize("action", RUN_ACTIONS)
 @pytest.mark.parametrize("preset", sorted(adapter.PRESET_MODES))
 def test_each_preset_passes_the_drift_guard_on_the_real_interface(preset: str, action: str) -> None:
     config = adapter.build_config_overrides(preset_params(preset, action, reference_xyz=REFERENCE))

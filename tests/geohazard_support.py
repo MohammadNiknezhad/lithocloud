@@ -2,7 +2,10 @@
 
 Session V1 (2026-11-22) split tests/test_geohazard_adapter.py into topic files:
 test_geohazard_form / _generator / _config / _presets / _reference / _adapter /
-_progress. What several of them need lives here, once.
+_progress. Session V2 (2026-11-23) removed _progress (progress.py is gone) and
+added _launch (the engine as its own process, the exit mapping, the
+stereonets action) and _outputs (the registration). What several of them need
+lives here, once.
 
 The engine's interface description (EI) is read from the sibling checkout
 ../geohazard-pipeline (docs/engine_interface.json, schema "engine-interface-1").
@@ -22,10 +25,11 @@ import pytest
 from lithocloud.core import load_manifest, load_params, load_presets
 
 __all__ = [
-    "CLOUD", "ENGINE_DIR", "INTERFACE_FILE", "OUTPUT_KEYS", "PIPELINE_DIR", "PRESETS_FILE", "REFERENCE",
-    "REPO_ROOT", "SIBLING_CONFIG", "adapter", "defaults_for", "ei_key", "ei_keys", "field_of", "generator",
-    "interface", "mark_done", "params_with_reference", "pin_interface", "preset_params", "sibling",
-    "spec_for", "tick_field", "write_fake_interface", "_pipeline_config_module", "_previous_run",
+    "CLOUD", "ENGINE_DIR", "FakeEngine", "INTERFACE_FILE", "OUTPUT_KEYS", "PIPELINE_DIR", "PRESETS_FILE",
+    "REFERENCE", "REPO_ROOT", "RUN_ACTIONS", "SIBLING_CONFIG", "adapter", "cli_of", "defaults_for", "ei_key",
+    "ei_keys", "fake_engine", "fake_native", "field_of", "generator", "interface", "mark_done",
+    "params_with_reference", "pin_interface", "preset_params", "sibling", "spec_for", "tick_field",
+    "write_fake_interface", "_pipeline_config_module", "_previous_run",
 ]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -39,12 +43,17 @@ PRESETS_FILE = ENGINE_DIR / "presets_run.json"
 REFERENCE = "607760.0 5047840.0 -10.0"
 CLOUD = r"D:\clouds\francon south face.txt"
 
-#: the registered output keys (the registration itself is reworked in V2)
+#: the registered output keys of the run and redo actions, in engine.yaml's order
+#: (session V2 item 5; labeled_cloud only when 'Register the labeled cloud' is ticked)
 OUTPUT_KEYS = (
     "run_card", "run_manifest", "config_used", "stage_reports", "ingest", "orientation",
-    "facets", "joint_sets", "joint_set_search", "joint_set_figures", "edges", "kinematics",
-    "kinematic_tables", "stereonet_figures", "hazard_tables", "hazard_maps", "layer_guide",
+    "facets", "joint_sets", "joint_set_search", "joint_set_figures", "joint_set_edge_free", "edges",
+    "kinematics", "kinematic_tables", "stereonet_figures", "set_probability", "direct_toppling",
+    "edge_clouds", "hazard_tables", "hazard_maps", "layer_guide", "edge_free_stereonets", "dips_export",
+    "labeled_cloud",
 )
+#: the two actions that start the pipeline (and have the form and the presets)
+RUN_ACTIONS = ("run", "redo_stage")
 
 
 def _load(name: str, path: Path):
@@ -129,11 +138,12 @@ def tick_field(path: str, choice: str) -> str:
 
 def write_fake_interface(folder: Path, *, schema: str = "engine-interface-1", drop=()) -> Path:
     """A minimal interface description that knows every path the adapter can
-    write (minus *drop*): lets main() run where the sibling is absent, and
-    lets a test show the runtime gate refusing another schema or a lost key."""
+    write (minus *drop*) - the form's keys and the console key of the launch -:
+    lets main() run where the sibling is absent, and lets a test show the
+    runtime gate refusing another schema or a lost key."""
     blocks: dict = {}
     top = []
-    for path in adapter.writable_config_keys():
+    for path in (*adapter.writable_config_keys(), adapter.LAUNCH["progress_console"]["path"]):
         if path in drop:
             continue
         section, _dot, key = path.rpartition(".")
@@ -190,3 +200,86 @@ def mark_done(native: Path, stage: str) -> None:
     """Give a fabricated native run a completed *stage* (its _DONE.json)."""
     (native / stage).mkdir(parents=True, exist_ok=True)
     (native / stage / "_DONE.json").write_text("{}", encoding="utf-8")
+
+
+# -- the engine as its own process (V2) ---------------------------------------------- #
+
+
+class FakeEngine:
+    """Stands in for adapter.run_engine - the engine as its own process (V2):
+    records each command and whether its output was merged, leaves a native
+    run folder behind when asked (*leaves*: a function of the studio run
+    folder, called when the command carries --runs-dir) and ends with the
+    exit code, piped lines and Ctrl+C flag it is given."""
+
+    def __init__(self) -> None:
+        self.commands: list = []
+        self.merged: list = []
+        self.code = 0
+        self.lines: list = []
+        self.interrupted = False
+        self.leaves = None
+
+    @property
+    def launches(self) -> list:
+        return self.commands
+
+    def __call__(self, command, *, merge_output: bool = False):
+        self.commands.append(list(command))
+        self.merged.append(merge_output)
+        flag = adapter.LAUNCH["flags"]["runs_dir"]
+        if self.leaves is not None and flag in command:
+            self.leaves(Path(command[command.index(flag) + 1]))
+        return self.code, list(self.lines), self.interrupted
+
+
+def fake_engine(monkeypatch) -> FakeEngine:
+    """No test launches the real pipeline through this (or asks the sibling's git)."""
+    fake = FakeEngine()
+    monkeypatch.setattr(adapter, "run_engine", fake)
+    monkeypatch.setattr(adapter, "pipeline_version",
+                        lambda: {"engine": "geohazard", "pipeline_commit": "abc", "dirty": False})
+    return fake
+
+
+def cli_of(command) -> list:
+    """The pipeline's own arguments in a command handed to adapter.run_engine."""
+    module = adapter.LAUNCH["module"]
+    return list(command[command.index(module) + 1:])
+
+
+#: what fake_native() puts for the placeholders other than <method>
+PLACEHOLDER_VALUES = {"<mode>": "face", "<name>": "wedge_frac", "<n>": "0"}
+
+
+def fake_native(run_dir: Path, *, methods=("watson",), stages=None,
+                name: str = "2026-11-23_10-00-00_audited") -> Path:
+    """A native run folder inside *run_dir* holding every file the table's
+    outputs name (<method> over *methods*, the other placeholders from
+    PLACEHOLDER_VALUES), for the stages given (default: all six; analysis/
+    with 04_edges), and 03_facets/_DONE.json naming the methods that ran."""
+    native = Path(run_dir) / name
+    native.mkdir(parents=True)
+    wanted = set(adapter.STAGES if stages is None else stages)
+    for spec in adapter.OUTPUTS:
+        for pattern in spec["files"]:
+            head = pattern.split("/")[0]
+            if head in adapter.STAGES and head not in wanted:
+                continue
+            if head == "analysis" and "04_edges" not in wanted:
+                continue
+            for method in (methods if "<method>" in pattern else [None]):
+                relative = pattern.replace("<method>", method) if method else pattern
+                for placeholder, value in PLACEHOLDER_VALUES.items():
+                    relative = relative.replace(placeholder, value)
+                path = native / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x", encoding="utf-8")
+    source = adapter.LAUNCH["method_source"]
+    if source["file"].split("/")[0] in wanted:
+        record: object = list(methods)
+        for part in reversed(source["path"]):
+            record = {part: record}
+        (native / source["file"]).parent.mkdir(parents=True, exist_ok=True)
+        (native / source["file"]).write_text(json.dumps(record), encoding="utf-8")
+    return native

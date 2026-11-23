@@ -172,8 +172,12 @@ def test_the_reference_help_says_when_it_is_not_required(action: str) -> None:
         "with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past "
         "04_edges only with '{0}' ticked.".format(spec.field(FIELDS["waiver"]).label),
     ]
+    # V2 item 0b: behind the decided lead sentence
+    clauses.insert(0, "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a "
+                      "direction), in the cloud's own coordinates.")
     positions = [field.help.find(clause) for clause in clauses]
     assert -1 not in positions and positions == sorted(positions), positions
+    assert positions[0] == 0
     assert "verified normals" not in field.help
     assert {"preserve", "pipeline"} == set(spec.field(FIELDS["policy"]).choices)
     assert "04_edges" in STAGES
@@ -305,13 +309,14 @@ def test_the_legacy_up_redo_is_unchanged() -> None:
 
 def _launch(tmp_path: Path, monkeypatch, action: str, params: dict, capsys, *, previous: "Path | None" = None):
     """adapter.main() with the pipeline replaced; returns (exit code, stdout,
-    run_dir, the argv lists the pipeline was started with). A redo is launched
+    run_dir, the commands the engine was started with). A redo is launched
     on *previous* (a native run folder); by default a previous run that
     completed stage 03. main() reads the interface description first: it is
     pinned (the sibling's own, else a stand-in in tmp_path)."""
     pin_interface(monkeypatch, tmp_path)
     launched = []
-    monkeypatch.setattr(adapter, "run_geohazard", lambda argv, run_dir=None: launched.append(argv) or 1)
+    monkeypatch.setattr(adapter, "run_engine",
+                        lambda command, merge_output=False: launched.append(command) or (1, [], False))
     monkeypatch.setattr(adapter, "pipeline_version",
                         lambda: {"engine": "geohazard", "pipeline_commit": "abc", "dirty": False})
     params_file = tmp_path / "params.json"

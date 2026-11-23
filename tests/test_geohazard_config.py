@@ -20,7 +20,6 @@ import json
 import re
 import shutil
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -596,7 +595,7 @@ def test_an_explicit_unticked_source_names_the_fix(method: str) -> None:
 
 def test_main_logs_an_auto_resolution_and_only_then(tmp_path: Path, monkeypatch, capsys) -> None:
     pin_interface(monkeypatch, tmp_path)
-    monkeypatch.setattr(adapter, "run_geohazard", lambda argv, run_dir=None: 1)
+    monkeypatch.setattr(adapter, "run_engine", lambda command, merge_output=False: (1, [], False))
     monkeypatch.setattr(adapter, "pipeline_version",
                         lambda: {"engine": "geohazard", "pipeline_commit": "x", "dirty": False})
     for source, expected in (("auto", "downstream source: watson (auto: first ticked method)"),
@@ -874,8 +873,11 @@ def _expected_keys(params: dict) -> dict:
     text only when filled; a tick list its ticked names; a record list always
     while shown (and its 'empty' when hidden with if_hidden 'empty')."""
     expected: dict = {}
+    mode = adapter.PRESET_MODES.get(adapter.preset_of(params), "default")
     for entry in adapter.ENTRIES:
         path, widget = entry["path"], entry["widget"]
+        if entry.get("written_under", mode) != mode:
+            continue                                # V2 item 0a: Min K under the Legacy preset
         first = entry_fields(entry)[0]
         live = adapter.is_live(first, params)
         if widget == "scalar":
@@ -1205,13 +1207,13 @@ def test_adopt_is_omitted_a_string_or_a_json_object() -> None:
 
 
 def test_an_empty_reference_stops_before_the_pipeline_is_launched(tmp_path: Path, monkeypatch) -> None:
-    """The early error goes to adapter_error.txt with exit 2; run_geohazard is never called
+    """The early error goes to adapter_error.txt with exit 2; the engine is never started
     and no config_overrides.json is written."""
-    def never(_argv, _run_dir=None):
+    def never(_command, merge_output=False):
         raise AssertionError("the pipeline must not be launched")
 
     pin_interface(monkeypatch, tmp_path)
-    monkeypatch.setattr(adapter, "run_geohazard", never)
+    monkeypatch.setattr(adapter, "run_engine", never)
     params_file = tmp_path / "params.json"
     params_file.write_text(json.dumps(defaults_for("run")), encoding="utf-8")
     run_dir = tmp_path / "run"
@@ -1842,35 +1844,8 @@ def test_the_gating_keeps_the_working_sets_values_out_of_a_legacy_config(
     _quiet(capsys)
 
 
-@sibling
-def test_a_pipeline_stop_with_a_message_is_exit_1_and_persisted(tmp_path: Path, monkeypatch, capsys) -> None:
-    """Every pipeline stop is SystemExit('<text>') (gap analysis section 3.4). The
-    adapter must not crash on it (the v1 `int(exc.code)` did, G1 smoke run): the
-    text goes to stderr and adapter_error.txt, and the exit status is 1."""
-    message = ("03_facets / orientation: component 0 (12075 valid points) is ambiguous against "
-               "the orientation reference: mean alignment m = -0.0297604, |m| <= "
-               "orientation.min_reference_margin = 0.1.")
-
-    def fake_main(argv):
-        raise SystemExit(message)
-
-    package = types.ModuleType("geohazard_pipeline")
-    package.__path__ = []
-    main_module = types.ModuleType("geohazard_pipeline.main")
-    main_module.main = fake_main
-    monkeypatch.setitem(sys.modules, "geohazard_pipeline", package)
-    monkeypatch.setitem(sys.modules, "geohazard_pipeline.main", main_module)
-
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    assert adapter.run_geohazard(["x.txt"], run_dir) == 1
-    assert message in capsys.readouterr().err
-    assert (run_dir / "adapter_error.txt").read_text(encoding="utf-8") == "ERROR: " + message + "\n"
-
-    main_module.main = lambda argv: (_ for _ in ()).throw(SystemExit(2))
-    assert adapter.run_geohazard(["x.txt"], run_dir) == 2       # an int code passes through
-    main_module.main = lambda argv: None
-    assert adapter.run_geohazard(["x.txt"], run_dir) == 0
+# The pipeline's stops (a SystemExit with its message) are read from the engine
+# process since V2: tests/test_geohazard_launch.py.
 
 
 @sibling
@@ -1903,3 +1878,33 @@ def test_pipeline_version_reads_the_siblings_head(monkeypatch) -> None:
     assert re.fullmatch(r"[0-9a-f]{40}", info["pipeline_commit"]), info
     assert isinstance(info["dirty"], bool)
     assert "git_error" not in info
+
+
+# -- V2 item 0a: Min K is never written under the Legacy preset (rule X13) ------------ #
+
+K_MIN = "joint_sets.k_min"
+
+
+@pytest.mark.parametrize("value", [1, 2, 4])
+def test_min_k_is_not_written_under_the_legacy_preset_though_its_field_shows(value: int) -> None:
+    """The shell gives a field one controller, so Min K still shows under
+    Legacy while K mode is auto (Mohammad, 2026-11-23); the adapter never
+    writes it there: the engine's default 1 applies, which X13 asks for."""
+    legacy = [name for name, mode in adapter.PRESET_MODES.items() if mode == "legacy"]
+    assert legacy
+    for preset in legacy:
+        params = shipped(preset, **{field_of(K_MIN): value, field_of(adapter.P_K_MODE): "auto"})
+        assert adapter.is_live(field_of(K_MIN), params)
+        assert written(build(params), K_MIN) is NOT_WRITTEN, preset
+
+
+@pytest.mark.parametrize("preset", DEFAULT_MODE_PRESETS)
+def test_min_k_is_written_under_the_default_presets_while_k_mode_is_auto(preset: str) -> None:
+    assert written(build(shipped(preset, **{field_of(K_MIN): 2})), K_MIN) == 2
+    fixed = shipped(preset, **{field_of(K_MIN): 2, field_of(adapter.P_K_MODE): "fixed"})
+    assert written(build(fixed), K_MIN) is NOT_WRITTEN                        # hidden under K mode fixed
+
+
+def test_min_k_without_a_preset_name_is_written_as_under_the_default_preset() -> None:
+    assert written(build(params_with_reference(**{field_of(K_MIN): 3})), K_MIN) == 3
+

@@ -843,7 +843,7 @@ def test_downstream_auto_and_the_batch_check_skip_legacy_hidden_fields(
     assert "methods" not in config["joint_sets"]
 
     pin_interface(monkeypatch, tmp_path)
-    monkeypatch.setattr(adapter, "run_geohazard", lambda argv, run_dir=None: 1)
+    monkeypatch.setattr(adapter, "run_engine", lambda command, merge_output=False: (1, [], False))
     monkeypatch.setattr(adapter, "pipeline_version",
                         lambda: {"engine": "geohazard", "pipeline_commit": "x", "dirty": False})
     params_file = tmp_path / "params.json"
@@ -885,8 +885,8 @@ def test_every_preset_builds_for_both_actions(action: str, name: str) -> None:
 # -- the run tag -------------------------------------------------------------- #
 
 @pytest.mark.parametrize("action", ACTIONS)
-def test_an_empty_tag_takes_the_preset_name(tmp_path: Path, monkeypatch, action: str) -> None:
-    monkeypatch.setattr(adapter, "_tag_suffix", lambda now=None: "101112")
+def test_an_empty_tag_takes_the_preset_name(tmp_path: Path, action: str) -> None:
+    """V2 item 1: as given - no _HHMMSS suffix any more (each job has its own --runs-dir)."""
     inputs = ({"cloud": CLOUD} if action == "run"
               else {"previous_run": str(_previous_run(tmp_path) / "resolved_run.json")})
 
@@ -895,6 +895,7 @@ def test_an_empty_tag_takes_the_preset_name(tmp_path: Path, monkeypatch, action:
         return argv[argv.index("--tag") + 1] if "--tag" in argv else None
 
     for name in PRESET_NAMES:
-        assert tag_of(preset_params(name, action)) == name + "_101112"
-    assert tag_of(preset_params("audited", action, tag="wall")) == "wall_101112"   # the operator's tag wins
+        assert tag_of(preset_params(name, action)) == name
+    assert tag_of(preset_params("audited", action, tag="wall")) == "wall"           # the operator's tag wins
+    assert tag_of(preset_params("audited", action, tag="  wall ")) == "wall"
     assert tag_of(defaults_for(action)) is None                                     # no preset: no --tag

@@ -99,9 +99,12 @@ def companion_fields() -> dict:
 
 
 def other_fields(action: str = "run") -> set:
-    """The fields that are not config keys: the run options and the controls."""
+    """The fields that are not config keys: the run options (the CLI ones and
+    the plug's own tick boxes an output names in only_when) and the controls."""
     options = ("to", "tag", "yes") + (("redo",) if action == "redo_stage" else ())
-    return {adapter.option_field(name) for name in options} | {control["field"] for control in adapter.CONTROLS}
+    plug_options = {spec["only_when"] for spec in adapter.OUTPUTS if "only_when" in spec}
+    return ({adapter.option_field(name) for name in options} | plug_options
+            | {control["field"] for control in adapter.CONTROLS})
 
 
 def advanced_title(block: "str | None") -> str:
@@ -156,13 +159,44 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.4.0"                 # V1: the generated form (S1: 1.3.2)
-    assert engine.action_ids == ("run", "redo_stage")
-    assert all(a.interactive for a in engine.actions)  # prompts need a console
+    assert engine.version == "1.5.0"                 # V2: the engine as its own process (V1: 1.4.0)
+    assert engine.name == "Geohazard (structure & hazard layers)"                       # spec 1.11
+    assert engine.action_ids == ("run", "redo_stage", "stereonets")
+    assert engine.action("run").interactive and engine.action("redo_stage").interactive  # prompts need a console
+    assert not engine.action("stereonets").interactive          # V2 item 4: no question; the log shows it
     assert "joint-set review" in engine.description
     assert "column mapping, north confirmation" not in engine.description
     assert "STOPS where a human decision is required" in engine.action("run").description
     assert "RUN CARD" in engine.action("redo_stage").description
+    assert "RUN CARD" in engine.action("stereonets").description
+
+
+#: GA1 section 9b.2, the reading paragraph (rules W1-W7), and the W8 sentence
+#: of spec section 1.11 for the overhang status (V2 item 6)
+READING_PARAGRAPH = (
+    "Reading the results: every kinematic result is kinematic susceptibility, not stability. Convex "
+    "edges = blocks in place (forward-hazard reading); concave edges = blocks gone (back-analysis "
+    "reading); uncertain / no-class edges are reported separately, in neither reading. Set "
+    "probabilities are the probability of kinematic instability (orientation only), not a probability "
+    "of failure. Undefined means not tested, never safe: read the undefined counts beside the feasible "
+    "counts. The 06 maps are separate layers, read side by side; there is no combined hazard index."
+)
+W8_SENTENCE = (
+    "With an overhang tolerance above 0, a face leaning out by up to the tolerance is tested as a "
+    "vertical face (status overhang_as_vertical, shown with the measured face dip): planar sliding as "
+    "on the true face (while the planar window is below 90 deg), wedge and flexural toppling a lower "
+    "bound - cases can be missed, none is added; direct toppling unchanged; free fall and forward "
+    "rotation are not assessed."
+)
+
+
+def test_the_reading_paragraph_and_w8_are_in_the_engine_and_both_action_descriptions(engine) -> None:
+    for text in (engine.description, engine.action("run").description, engine.action("redo_stage").description):
+        flat = " ".join(text.split())
+        assert READING_PARAGRAPH + " " + W8_SENTENCE in flat, text
+    assert "Reading the results" not in engine.action("stereonets").description   # no kinematic result there
+    assert "(kinematic susceptibility, not stability), hazard layers (read side by side; no combined hazard " \
+           "index)" in " ".join(engine.description.split())                     # GA1 9b.2, the engine card
 
 
 def test_the_cloud_input_is_required_and_the_redo_input_is_the_run_card(engine) -> None:
@@ -260,11 +294,14 @@ def test_every_field_is_a_config_key_a_run_option_or_a_control(action: str) -> N
     spec = form(action)
     config = set(paths_by_field())
     others = other_fields(action)
-    assert others == {"to_stage", "tag", "batch_yes", "slope_face"} | ({"redo"} if action == "redo_stage" else set())
+    assert others == ({"to_stage", "tag", "batch_yes", "register_labeled_cloud", "slope_face"}
+                      | ({"redo"} if action == "redo_stage" else set()))
     assert not config & others
     assert set(spec.keys) == config | others
     assert len(spec.keys) == len(set(spec.keys))
     assert spec.field("batch_yes").group == spec.field("tag").group == "Advanced: top level"
+    labeled = spec.field("register_labeled_cloud")             # V2 item 5: off by default
+    assert (labeled.group, labeled.type, labeled.default) == ("Advanced: top level", "bool", False)
 
 
 def test_adopt_and_the_two_family_lists_stay_in_advanced() -> None:
@@ -299,6 +336,8 @@ NOT_FIELDS = (
     "progress.heartbeat_s", "progress.console", "progress.file", "assume_yes",
     "facets.verify_input_normals", "stereonet.display_friction_deg",
 )
+#: V2 item 0c (Mohammad's reviewer, 2026-11-23): this one sits in the Legacy group too
+LOCAL_FACE_SWITCH = "sectors.use_local_face_for_tests"
 #: decision 13: the five legacy switches sit in the Legacy group
 LEGACY_SWITCHES = (
     "facets.growth_order", "joint_sets.em_mode", "edges.legacy_mode", "kinematics.legacy_mode",
@@ -313,7 +352,9 @@ def test_every_ei_key_is_a_field_or_is_never_written() -> None:
     assert len(entries) == len(set(entries))
     assert set(entries) <= set(keys)
     assert set(keys) - set(entries) == set(NOT_FIELDS)
-    assert set(NOT_FIELDS) <= set(adapter.RETIRED_CONFIG_KEYS)
+    console = adapter.LAUNCH["progress_console"]["path"]        # V2: written by the launch, not a field
+    assert set(NOT_FIELDS) - {console} <= set(adapter.RETIRED_CONFIG_KEYS)
+    assert console not in adapter.RETIRED_CONFIG_KEYS
     assert not set(entries) & set(adapter.RETIRED_CONFIG_KEYS)
     retired = {key["path"] for key in interface()["config"]["retired_keys"]}
     assert retired <= set(adapter.RETIRED_CONFIG_KEYS)           # GA1 2.5: the refused keys and the aliases
@@ -342,8 +383,10 @@ def test_the_legacy_group_holds_the_legacy_only_keys_and_the_five_switches() -> 
     switches = {keys[path]["applies"]["switch"] for path in legacy_only}
     assert switches == set(LEGACY_SWITCHES) | {"orientation.reference"}
     group = spec.fields_in(LEGACY_GROUP)
-    assert {paths[field.key] for field in group} == legacy_only | set(LEGACY_SWITCHES)
-    assert len(group) == 14 + 5                                 # one field per key
+    # V2 item 0c: and the engine's own legacy switch of the 05 tests (false only with legacy kinematics)
+    assert {paths[field.key] for field in group} == legacy_only | set(LEGACY_SWITCHES) | {LOCAL_FACE_SWITCH}
+    assert keys[LOCAL_FACE_SWITCH]["applies"]["mode"] != "legacy"     # EI: not a legacy-only key ...
+    assert len(group) == 14 + 5 + 1                             # one field per key
     # the legacy-only keys EI calls presence-sensitive are the "when_shown" keys of the table
     sensitive = {path for path in legacy_only if keys[path]["presence_sensitive"]}
     shown = {path for path, how in adapter.TABLE["presence_sensitive"].items() if how == "when_shown"}
@@ -361,10 +404,11 @@ def test_every_other_config_field_sits_in_the_advanced_group_of_its_ei_block() -
 
 @pytest.mark.parametrize("action", ACTIONS)
 def test_legacy_fields_say_reproduction_only_and_their_waivers_are_off(action: str) -> None:
-    """Decision 13: the 14 legacy-only keys and the five switches; each waiver
-    is off unless the preset sets it."""
+    """Decision 13: the 14 legacy-only keys and the five switches, and since V2
+    the local-face switch; each waiver is off unless the preset sets it."""
     legacy = form(action).fields_in(LEGACY_GROUP)
-    assert len(legacy) == 14 + 5
+    assert len(legacy) == 14 + 5 + 1
+    assert field_of(LOCAL_FACE_SWITCH) in {field.key for field in legacy}
     for field in legacy:
         assert field.help.startswith("Reproduction only. "), field.key
     waivers = [field for field in legacy if "_allow_legacy_" in field.key]
@@ -981,7 +1025,9 @@ def test_choices_and_help_kept_from_plug_1_3_2() -> None:
     mode = spec.field("reference_mode")
     assert mode.choices == ("reference_point", "direction", "legacy_up")
     assert mode.label_for("legacy_up") == "Legacy up (reproduction)"
-    assert spec.field("reference_xyz").help.startswith("Three numbers E N Z (or dx dy dz)")
+    assert spec.field("reference_xyz").help.startswith(       # V2 item 0b: the decided lead sentence
+        "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a "
+        "direction), in the cloud's own coordinates. ")
     assert spec.field("joint_sets_k_mode").choices == ("auto", "fixed")
     methods = adapter.tick_fields("joint_sets.methods")
     source = spec.field("joint_sets_downstream_source")
@@ -1103,9 +1149,10 @@ def test_no_other_field_depends_on_the_preset() -> None:
     assert all(scope is None for key, scope in scopes.items() if key not in audited | legacy)
     # the two options of the bootstrap criterion hide with their tick box, as in 1.3.2
     assert audited == set(AUDITED_ONLY) | {"joint_sets_stability_bootstraps", "joint_sets_bootstrap_restarts"}
-    # the Legacy group, and the local-face switch of the engine in "Advanced: sectors"
+    # the Legacy group, where the local-face switch of the engine sits since V2 item 0c
     # (false is refused outside legacy kinematics; the Audited form has the slope-face control)
-    assert legacy == {field.key for field in spec.fields_in(LEGACY_GROUP)} | {"sectors_use_local_face_for_tests"}
+    assert legacy == {field.key for field in spec.fields_in(LEGACY_GROUP)}
+    assert "sectors_use_local_face_for_tests" in legacy
     assert {paths[key] for key in legacy} == set(adapter.LEGACY_ONLY_KEYS)
 
 
