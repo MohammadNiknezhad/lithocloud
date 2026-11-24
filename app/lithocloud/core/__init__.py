@@ -13,6 +13,8 @@ runs       create run folders, write ``manifest.json`` / ``_DONE.json``
 artifacts  write + read ``provenance.json``; scan a workspace for lineage
 project    create / load ``project.json``
 form_state the last state of each action's form, per project (A5)
+results    an artifact's output slot, label and caption; runs with their
+           key results first (A9)
 """
 
 from .artifacts import (
@@ -73,6 +75,14 @@ from .presets import (
     parse_presets,
 )
 from .project import Project, ProjectError, create_project, load_project, save_project
+from .results import (
+    ResultEntry,
+    RunGroup,
+    group_by_run,
+    output_key,
+    output_spec,
+    result_entry,
+)
 from .runs import (
     DONE_NAME,
     MANIFEST_NAME,
@@ -158,4 +168,11 @@ __all__ = [
     "restore_preset",
     "restore_values",
     "usable_input_entries",
+    # results (A9)
+    "ResultEntry",
+    "RunGroup",
+    "group_by_run",
+    "output_key",
+    "output_spec",
+    "result_entry",
 ]

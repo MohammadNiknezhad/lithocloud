@@ -1,6 +1,9 @@
 """The single main window: three zones (architecture section 8).
 
-PROJECT (artifact tree) | ENGINE PANEL (form + run) | JOBS (log + history)
+PROJECT (results by run) | ENGINE PANEL (form + run) / RESULTS (tabs) | JOBS (log + history)
+
+Amendment A9 (2026-11-24): the middle zone holds two tabs, *Engine* and
+*Results*; double-clicking a result (or Enter) opens it in *Results*.
 """
 
 from __future__ import annotations
@@ -8,9 +11,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMainWindow, QMessageBox, QSplitter, QWidget
+from PySide6.QtWidgets import QMainWindow, QMessageBox, QSplitter, QTabWidget, QWidget
 
-from lithocloud.core import FormStateStore, Project, discover_engines, scan_project
+from lithocloud.core import (
+    Artifact,
+    FormStateStore,
+    Project,
+    discover_engines,
+    result_entry,
+    scan_project,
+)
 
 from . import settings
 from .about_dialog import AboutDialog
@@ -18,6 +28,7 @@ from .artifact_tree import ArtifactTree
 from .engine_panel import EnginePanel
 from .job_panel import JobPanel
 from .job_runner import JobRequest, JobRunner
+from .results_view import ResultsView
 from .settings_dialog import SettingsDialog
 
 #: The repo root (…/LithoCloud), where engines/ lives.
@@ -40,12 +51,19 @@ class MainWindow(QMainWindow):
 
         self.tree = ArtifactTree(self)
         self.engine_panel = EnginePanel(self)
+        self.results_view = ResultsView(self)
         self.job_panel = JobPanel(self)
         self.runner = JobRunner(project.workspace_path, self)
+        self.engines: list = []
+
+        # A9: the engine panel and the Results view share the middle zone
+        self.center_tabs = QTabWidget(self)
+        self.center_tabs.addTab(self.engine_panel, "Engine")
+        self.center_tabs.addTab(self.results_view, "Results")
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.addWidget(self.tree)
-        splitter.addWidget(self.engine_panel)
+        splitter.addWidget(self.center_tabs)
         splitter.addWidget(self.job_panel)
         splitter.setSizes([280, 480, 520])
         self.setCentralWidget(splitter)
@@ -54,6 +72,7 @@ class MainWindow(QMainWindow):
 
         # wiring
         self.tree.refresh_requested.connect(self.refresh_artifacts)
+        self.tree.artifact_activated.connect(self.open_result)
         self.engine_panel.run_requested.connect(self._on_run_requested)
         # amendment A1: the file dialog reopens where it was last used, per project
         self.engine_panel.set_last_browse_dir(
@@ -78,6 +97,8 @@ class MainWindow(QMainWindow):
         engines, problems = discover_engines(
             engines_root or REPO_ROOT, include_private=dev
         )
+        self.engines = engines
+        self.tree.set_engines(engines)  # A9: labels, captions, key results
         self.engine_panel.set_engines(engines)
         if problems:
             QMessageBox.warning(
@@ -107,10 +128,19 @@ class MainWindow(QMainWindow):
         self.tree.set_artifacts(artifacts)
         self.engine_panel.set_artifacts(artifacts)
 
+    def open_result(self, artifact: Artifact) -> None:
+        """Show one result in the Results tab (A9), with the label and caption
+        of the engine's manifest as it is now - none when it no longer
+        declares that output."""
+        self.results_view.show_entry(result_entry(artifact, self.engines))
+        self.center_tabs.setCurrentWidget(self.results_view)
+
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         """Closing the window closes the project: save the form on screen so
-        unsaved edits are not lost (amendment A5)."""
+        unsaved edits are not lost (amendment A5), and stop a result file
+        still being read."""
         self.engine_panel.save_form_state()
+        self.results_view.clear()
         super().closeEvent(event)
 
     # ------------------------------------------------------------------ #
