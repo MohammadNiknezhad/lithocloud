@@ -139,7 +139,9 @@ class _EmptyMarker(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
         painter = QPainter(self)
-        painter.setPen(QPen(self.color, 1))
+        pen = QPen(self.color, 1)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)   # square corners at any scale
+        painter.setPen(pen)
         # the stroke is centred on the path: half a pixel in keeps all four
         # lines inside the widget at any display scale (review REG-4)
         painter.drawRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))

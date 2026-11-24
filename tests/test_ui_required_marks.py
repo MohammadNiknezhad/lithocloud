@@ -80,13 +80,15 @@ def test_the_empty_border_comes_and_goes_with_the_value(form: ParamForm) -> None
     assert form.is_marked_empty("site") and marker_shown(form, "site")
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0])
-def test_all_four_lines_are_painted_inside_the_editor(form: ParamForm, scale: float) -> None:
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0])
+@pytest.mark.parametrize("size", [(40, 20), (37, 23)])
+def test_all_four_lines_are_painted_inside_the_editor(form: ParamForm, scale: float, size) -> None:
     """Review REG-4 and TESTS-5(c): the border is really painted, and at a
-    fractional display scale the right and bottom lines reach the edge too."""
+    fractional display scale the right and bottom lines reach the edge too -
+    corners included (the default bevel join cut them from 150 %)."""
     marker = form.empty_marker("site")
-    marker.resize(40, 20)
-    width, height = round(40 * scale), round(20 * scale)
+    marker.resize(*size)
+    width, height = round(size[0] * scale), round(size[1] * scale)
     image = QImage(width, height, QImage.Format.Format_ARGB32)
     image.setDevicePixelRatio(scale)
     image.fill(Qt.GlobalColor.transparent)
@@ -95,6 +97,8 @@ def test_all_four_lines_are_painted_inside_the_editor(form: ParamForm, scale: fl
     edges = {
         "left": image.pixel(0, height // 2), "right": image.pixel(width - 1, height // 2),
         "top": image.pixel(width // 2, 0), "bottom": image.pixel(width // 2, height - 1),
+        "top left": image.pixel(0, 0), "top right": image.pixel(width - 1, 0),
+        "bottom left": image.pixel(0, height - 1), "bottom right": image.pixel(width - 1, height - 1),
     }
     assert {name: pixel == red for name, pixel in edges.items()} == dict.fromkeys(edges, True)
     assert image.pixel(width // 2, height // 2) != red                   # the middle stays clear
