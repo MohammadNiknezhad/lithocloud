@@ -7,18 +7,20 @@ Two inputs, and nothing typed here:
                                             placement, order, visibility, widgets, controls,
                                             run options, preset metadata, earliest stages,
                                             the launch and the outputs
-plus the example configs the overlay's presets name (<pipeline>/configs/*.json).
+plus the example configs the overlay's presets name (<pipeline>/configs/*.json) and the
+two pipeline documents its preflight warnings cite (docs/HOW_TO_RUN.md, configs/README.md).
 
 Writes, next to engine.yaml (engines/geohazard/):
     params_run.json         the 'run' form                                 (LF)
-    params_redo.json        the same fields with 'Redo from stage' first   (CRLF)
+    params_redo.json        the same fields with 'Settings' and 'Redo
+                            from stage' first                              (CRLF)
     params_stereonets.json  the 'stereonets' form: no field                (LF)
     presets_run.json        the presets, run and redo actions              (LF)
     form_table.json         what each field writes, how the engine is
                             started and which files each output registers
                             - read by adapter.py                           (LF)
 All five are UTF-8 without BOM. The two params files can only differ by the
-leading 'redo' field.
+leading fields of the redo action ('settings', 'redo').
 
 How to run (from the repo root, in the activated rockslope environment; stdlib only):
     python engines/geohazard/tools/gen_params.py
@@ -54,7 +56,12 @@ do not give; an operator stop whose answer is not a SystemExit; an output path
 the interface does not list, registered twice, never registered by nature
 (.pdf, arrays, progress.json) or both registered and not; an interface output
 neither registered nor listed as not registered; a point cloud under another
-type; a placeholder the interface's output rules do not expand).
+type; a placeholder the interface's output rules do not expand), or the redo
+floor and the pre-launch checks (a stage rule on a value its key cannot take, a
+block with no stage, a preflight rule id the interface does not have or that is
+both checked and called unreachable, a memory figure the pipeline's HOW_TO_RUN
+does not give, a far_doc without the quoted sentence, a plug environment
+variable without a value and a reason, or one EI already sets).
 
 Shell min/max are inclusive: an open bound of the interface description is
 shifted by 0.01 (degrees) or 0.001 (everything else) - the G1 convention; a
@@ -126,7 +133,7 @@ KEY_ATTRS = {
 }
 OVERLAY_SECTIONS = {
     "schema", "interface_schema", "about", "defaults", "groups", "stage_of_block", "stage_rules",
-    "presets", "run_options", "controls", "keys", "launch", "outputs",
+    "presets", "run_options", "controls", "keys", "launch", "outputs", "preflight",
 }
 #: the attributes an overlay entry cannot do without (a missing one is a named refusal)
 REQUIRED = {
@@ -140,13 +147,19 @@ REQUIRED = {
     "keys.*.fields.*": ("field", "label"),
     "keys.*.ask": ("field", "label", "writes"),
     "keys.*.auto": ("value", "of"),
-    "launch": ("python_flags", "environment", "exit", "operator_stops", "progress_console", "tools"),
+    "launch": ("python_flags", "environment", "plug_environment", "exit", "operator_stops",
+               "progress_console", "tools"),
+    "launch.plug_environment.*": ("value", "reason"),
     "launch.exit": ("success", "engine_stop", "usage"),
     "launch.operator_stops[*]": ("prompt", "answer"),
     "launch.progress_console": ("path", "value"),
     "launch.tools.*": ("module", "folder", "needs"),
     "outputs": ("keys", "not_registered"),
     "outputs.keys.*": ("type", "files"),
+    "preflight": ("refusals", "unreachable", "warnings"),
+    "preflight.warnings": ("far_factor", "text_rows", "near_zero_direction", "memory_points", "memory_after",
+                           "memory_text", "memory_figures", "memory_doc", "gmm_points", "far_doc",
+                           "far_sentence_with"),
 }
 #: label derivation: unit -> (the trailing word of the key name, the label suffix)
 UNIT_LABELS = {"deg": ("deg", "(deg)"), "m": ("m", "(m)"), "MB": ("mb", "(MB)"), "s": ("s", "(s)")}
@@ -456,6 +469,11 @@ class Builder:
             need(stop, "launch.operator_stops[{0}]".format(index), "launch.operator_stops[*]")
         for name, tool in each(launch["tools"], "launch.tools"):
             need(tool, "launch.tools.{0}".format(name), "launch.tools.*")
+        for name, variable in each(launch["plug_environment"], "launch.plug_environment"):
+            need(variable, "launch.plug_environment.{0}".format(name), "launch.plug_environment.*")
+        need(overlay["preflight"], "preflight", "preflight")
+        need(overlay["preflight"]["warnings"], "preflight.warnings", "preflight.warnings")
+        each(overlay["preflight"]["unreachable"], "preflight.unreachable")
         need(overlay["outputs"], "outputs", "outputs")
         for key, output in each(overlay["outputs"]["keys"], "outputs.keys"):
             need(output, "outputs.keys.{0}".format(key), "outputs.keys.*")
@@ -882,9 +900,12 @@ class Builder:
     def place_run_options(self):
         self.run_options = {}
         self.plug_options = []
-        self.redo_field = None
+        self.action_fields = []       # fields of the redo action's form only, first in it (overlay order)
         for name, option in self.overlay["run_options"].items():
             where = "run_options.{0}".format(name)
+            if "cli" not in option and option.get("action"):     # a choice of that action's form only
+                self._action_choice(name, option, where)
+                continue
             if "cli" not in option:                      # a tick box of the plug itself
                 if option.get("type") != "bool" or option.get("action"):
                     raise GeneratorError(
@@ -906,8 +927,18 @@ class Builder:
             flag = argument["flags"][0]
             help_text = self._help(option.get("help"), "{0}: {1}".format(flag, argument["help"]))
             choices = argument.get("choices")
+            auto = option.get("auto")
+            if auto is not None and not (
+                    isinstance(auto, dict) and isinstance(auto.get("value"), str) and auto["value"].strip()
+                    and isinstance(auto.get("label"), str) and auto["label"].strip() and choices
+                    and auto["value"] not in choices and option.get("action")):
+                raise GeneratorError(
+                    "{0}: 'auto' needs a text 'value' (not one of the engine's choices) and a 'label', on an "
+                    "option of an action's own form whose argument has choices".format(where))
             if choices:
                 ftype, default = "choice", option.get("default", argument.get("default"))
+                if auto is not None:
+                    choices = [auto["value"]] + list(choices)
                 if default not in choices:
                     raise GeneratorError(
                         "{0}: default {1!r} is not one of the engine interface's choices {2}".format(
@@ -917,12 +948,17 @@ class Builder:
             else:
                 ftype, default = "str", ""
             self.run_options[option["cli"]] = {"field": name, "flag": flag}
+            if auto is not None:
+                self.run_options[option["cli"]]["auto"] = auto["value"]
             if option.get("action"):                     # a field of that action's form only
-                self.redo_field = {
+                self._check_action(option, where)
+                self.action_fields.append({
                     "key": name, "label": self._label(option["label"], where), "type": ftype,
                     "default": default, "choices": list(choices) if choices else None,
+                    "choice_labels": self._choice_labels(choices, {auto["value"]: auto["label"]}, where)
+                    if auto is not None else None,
                     "help": help_text, "action": option["action"],
-                }
+                })
                 continue
             place = option.get("place")
             if place not in ("frequent", "advanced"):
@@ -930,8 +966,34 @@ class Builder:
             self._add_field(name, option["label"], ftype, default, help_text, where=where, place=place,
                             block="top_level", order=option.get("order"), index=len(self.keys),
                             choices=list(choices) if choices else None)
-        if self.redo_field is None:
-            raise GeneratorError("run_options: one option must carry \"action\": \"redo_stage\"")
+        redo = self.run_options.get("redo", {}).get("field")
+        if redo not in [field["key"] for field in self.action_fields]:
+            raise GeneratorError("run_options: one option must carry \"action\": \"redo_stage\" (the redo option)")
+
+    def _check_action(self, option, where):
+        if option["action"] != "redo_stage":
+            raise GeneratorError(
+                "{0}: only the redo_stage action has fields of its own, not {1!r}".format(where, option["action"]))
+
+    def _action_choice(self, name, option, where):
+        """A choice of the plug on the redo action's form only (e.g. 'Settings'):
+        not an engine argument, resolved by the adapter."""
+        self._check_action(option, where)
+        choices = option.get("choices")
+        if option.get("type") != "choice" or not isinstance(choices, list) or not choices or not all(
+                isinstance(choice, str) and choice.strip() for choice in choices) or len(set(choices)) != len(choices):
+            raise GeneratorError(
+                "{0}: a run option with 'action' and no 'cli' is a choice of the plug: \"type\": \"choice\" "
+                "and 'choices', a list of distinct texts".format(where))
+        default = option.get("default")
+        if default not in choices:
+            raise GeneratorError("{0}: default {1!r} is not one of its choices {2}".format(where, default, choices))
+        self.run_options[name] = {"field": name, "choices": list(choices), "default": default}
+        self.action_fields.append({
+            "key": name, "label": self._label(option["label"], where), "type": "choice", "default": default,
+            "choices": list(choices), "choice_labels": self._choice_labels(choices, option.get("choice_labels"), where),
+            "help": self._help(option.get("help")), "action": option["action"],
+        })
 
     def place_controls(self):
         for name, control in self.overlay["controls"].items():
@@ -1008,6 +1070,15 @@ class Builder:
                 raise GeneratorError(
                     "launch.environment: {0} is not a variable the engine interface's environment.notes "
                     "name, with a text value".format(name))
+        merged = dict(environment)
+        for name, variable in spec["plug_environment"].items():
+            where = "launch.plug_environment.{0}".format(name)
+            if set(variable) != {"value", "reason"} or not isinstance(variable["value"], str) \
+                    or not variable["value"] or not isinstance(variable["reason"], str) or not variable["reason"].strip():
+                raise GeneratorError("{0}: needs exactly a text 'value' and a 'reason'".format(where))
+            if name in merged:
+                raise GeneratorError("{0}: launch.environment already sets it".format(where))
+            merged[name] = variable["value"]
         exits = [str(text) for text in ei["cli"]["exit"]]
         for meaning, code in spec["exit"].items():
             if isinstance(code, bool) or not isinstance(code, int) or not any(
@@ -1083,7 +1154,7 @@ class Builder:
         self.launch = {
             "module": command[2],
             "python_flags": list(flags),
-            "environment": dict(environment),
+            "environment": merged,
             "flags": {name: self.cli[name]["flags"][0] for name in ("config", "runs_dir", "resume")},
             "exit": dict(spec["exit"]),
             "crash_marker": crash.group(1),
@@ -1189,12 +1260,13 @@ class Builder:
             if record["key"] == PRESET_FIELD:
                 raise GeneratorError("a field cannot be called 'preset' (the shell's virtual field)")
             by_key[record["key"]] = record
-        if self.redo_field is not None and self.redo_field["key"] in by_key:
-            raise GeneratorError("two fields share the key {0!r} (the {1} action's own field)".format(
-                self.redo_field["key"], self.redo_field["action"]))
-        if self.redo_field is not None and self.redo_field["key"] == PRESET_FIELD:
-            raise GeneratorError("a field cannot be called 'preset' (the shell's virtual field; here the {0} "
-                                 "action's own field)".format(self.redo_field["action"]))
+        for own in self.action_fields:
+            if own["key"] in by_key or [field["key"] for field in self.action_fields].count(own["key"]) > 1:
+                raise GeneratorError("two fields share the key {0!r} (the {1} action's own field)".format(
+                    own["key"], own["action"]))
+            if own["key"] == PRESET_FIELD:
+                raise GeneratorError("a field cannot be called 'preset' (the shell's virtual field; here the {0} "
+                                     "action's own field)".format(own["action"]))
         self.by_key = by_key
         for record in self.fields:
             rule = record["rule"]
@@ -1522,8 +1594,20 @@ class Builder:
             controller = self._controller_of(rule["when"])
             if controller is None:
                 raise GeneratorError("{0}: 'when' does not name a field of the form".format(where))
-            stage_rules.append({"field": controller, "in": list(rule["when"]["in"]),
-                                "stage": self._stage(rule["stage"], where), "paths": list(rule["paths"])})
+            values = rule["when"]["in"]
+            if not isinstance(values, list) or not values or not all(
+                    value_fits(self.by_path[rule["when"]["path"]], value) for value in values):
+                raise GeneratorError(
+                    "{0}: 'in' must list values {1} can take".format(where, rule["when"]["path"]))
+            built = {"field": controller, "path": rule["when"]["path"], "in": list(values),
+                     "stage": self._stage(rule["stage"], where), "paths": list(rule["paths"])}
+            # a controller EI scopes to the default mode by a boolean switch (applies.switch, e.g.
+            # kinematics.set_probability under kinematics.legacy_mode) does nothing while the switch is on
+            applies = self.by_path[rule["when"]["path"]].get("applies") or {}
+            switch = self.by_path.get(applies.get("switch") or "")
+            if applies.get("mode") == "default" and switch is not None and switch["check"] == "bool":
+                built["unless"] = {"path": switch["path"], "in": [True]}
+            stage_rules.append(built)
         never = [retired["path"] for retired in self.ei["config"].get("retired_keys", [])]
         written_by_the_launch = self.launch["progress_console"]["path"]
         never.extend(path for path in self.not_fields if path not in never and path != written_by_the_launch)
@@ -1539,12 +1623,121 @@ class Builder:
             "legacy_paths": legacy_paths,
             "presence_sensitive": presence,
             "stage_rules": stage_rules,
+            "floor": self.floor_stages(),
             "controls": self.controls,
             "gates": gates,
             "entries": [self.entries[key["path"]] for key in self.keys if key["path"] in self.entries],
             "launch": self.launch,
             "outputs": self.outputs,
+            "preflight": self.build_preflight(),
         }
+
+    def floor_stages(self):
+        """{EI path: the stage it feeds first} for every interface key but the
+        retired ones - the redo floor of session V3 (rule R1; GA1 8.1-8.2, GA2 D):
+        keys.<path>.earliest_stage, else its block's stage_of_block; 'none' =
+        never moves the floor, 'S-1' = read by the edge-free stereonets only.
+        The stage rules (table 'stage_rules') lower it under their condition."""
+        retired = {item["path"] for item in self.ei["config"].get("retired_keys", [])}
+        floor = {}
+        for key in self.keys:
+            path = key["path"]
+            if path in retired:
+                continue
+            block = key["block"] or "top_level"
+            if block not in self.overlay["stage_of_block"]:
+                raise GeneratorError(
+                    "engine interface block {0!r} (key {1}) has no stage in form_overlay.json "
+                    "stage_of_block".format(block, path))
+            given = self.overlay["keys"].get(path, {})
+            floor[path] = self._stage(given.get("earliest_stage", self.overlay["stage_of_block"][block]),
+                                      "keys.{0}".format(path))
+        return floor
+
+    def _labels_of(self, path):
+        """How the form names the key *path*: its field's label, the tick labels
+        of a list, or the path itself when no field writes it."""
+        labels = [record["label"] for record in self.fields if record["path"] == path]
+        return " / ".join(labels) if labels else path
+
+    def build_preflight(self):
+        """form_table.json 'preflight' (session V3 items B and C): the EI rules
+        the adapter checks before launch, with EI's own texts and the form's
+        labels; the rules it cannot meet; the warnings' thresholds, the memory
+        note with the HOW_TO_RUN lines of its figures, and the far-reference
+        sentence of the pipeline's configs/README.md."""
+        spec = self.overlay["preflight"]
+        config = self.ei["config"]
+        rules = {rule.get("id"): rule for rule in config["cross_field_rules"] + config["stage_rules"]}
+        stage_rule_ids = {rule.get("id") for rule in config["stage_rules"]}
+        refusals = {}
+        if not isinstance(spec["refusals"], list):
+            raise GeneratorError("preflight.refusals must be a list of rule ids")
+        for rule_id in spec["refusals"]:
+            rule = rules.get(rule_id)
+            if rule is None:
+                raise GeneratorError(
+                    "preflight.refusals names {0!r}, which is not a cross-field or stage rule of the engine "
+                    "interface".format(rule_id))
+            if rule_id in spec["unreachable"]:
+                raise GeneratorError("preflight: {0} is both checked and called unreachable".format(rule_id))
+            keys = list(rule.get("keys") or [])
+            refusals[rule_id] = {
+                "rule": rule["rule"], "message": rule.get("message"), "keys": keys,
+                "stage": rule.get("stage") if rule_id in stage_rule_ids else None,
+                "labels": {path: self._labels_of(path) for path in keys},
+            }
+        unreachable = {}
+        for rule_id, reason in spec["unreachable"].items():
+            if rule_id not in rules:
+                raise GeneratorError(
+                    "preflight.unreachable names {0!r}, which is not a rule of the engine interface".format(rule_id))
+            if not isinstance(reason, str) or not reason.strip():
+                raise GeneratorError("preflight.unreachable.{0}: give the reason".format(rule_id))
+            unreachable[rule_id] = reason
+        warnings = dict(spec["warnings"])
+        for name in ("far_factor", "text_rows", "near_zero_direction", "memory_points", "gmm_points"):
+            value = warnings[name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+                raise GeneratorError("preflight.warnings.{0} must be a positive number".format(name))
+        if warnings["memory_after"] not in self.stages:
+            raise GeneratorError("preflight.warnings.memory_after must be a stage of the engine")
+        if "{points}" not in str(warnings["memory_text"]):
+            raise GeneratorError("preflight.warnings.memory_text needs the {points} slot")
+        doc = self.configs.get(warnings["memory_doc"])
+        if not isinstance(doc, str):
+            raise GeneratorError("preflight.warnings.memory_doc {0!r} was not read".format(warnings["memory_doc"]))
+        lines = []
+        for figure in warnings["memory_figures"]:
+            found = [number for number, line in enumerate(doc.splitlines(), 1) if figure in line]
+            if not found or figure not in warnings["memory_text"]:
+                raise GeneratorError(
+                    "preflight.warnings: the memory figure {0!r} is not in both {1} and memory_text".format(
+                        figure, warnings["memory_doc"]))
+            lines.append(found[0])
+        warnings["memory_source"] = "{0}:{1}-{2}".format(warnings["memory_doc"], min(lines), max(lines)) \
+            if min(lines) != max(lines) else "{0}:{1}".format(warnings["memory_doc"], lines[0])
+        readme = self.configs.get(warnings["far_doc"])
+        if not isinstance(readme, str):
+            raise GeneratorError("preflight.warnings.far_doc {0!r} was not read".format(warnings["far_doc"]))
+        wanted = warnings["far_sentence_with"]
+        sentence, where = None, None
+        for number, line in enumerate(readme.splitlines(), 1):
+            for part in re.split(r"(?<=\.)\s+", line.replace("`", "")):
+                if wanted in part:
+                    sentence, where = part.strip(" |"), number
+                    break
+            if sentence:
+                break
+        if not sentence:
+            raise GeneratorError(
+                "preflight.warnings: {0} has no sentence with {1!r}".format(warnings["far_doc"], wanted))
+        warnings["far_sentence"] = sentence
+        warnings["far_source"] = "{0}:{1}".format(warnings["far_doc"], where)
+        presets = {name: spec_["warning"] for name, spec_ in self.preset_specs.items() if spec_.get("warning")}
+        return {"refusals": refusals, "unreachable": unreachable, "warnings": warnings,
+                "preset_warnings": presets, "preset_labels": {
+                    name: spec_["label"] for name, spec_ in self.preset_specs.items()}}
 
     def check_presets_with_the_writers(self):
         """The last word on the presets: each one built by the adapter's own
@@ -1620,11 +1813,14 @@ class Builder:
 
     def files(self):
         run = [self._public(record) for record in self.ordered]
-        redo = {key: value for key, value in self.redo_field.items() if key != "action" and value is not None}
-        redo = {name: redo[name] for name in ("key", "label", "type", "default", "choices", "help") if name in redo}
+        own = []
+        for field in self.action_fields:
+            given = {key: value for key, value in field.items() if key != "action" and value is not None}
+            own.append({name: given[name] for name in ("key", "label", "type", "default", "choices",
+                                                       "choice_labels", "help") if name in given})
         return {
             "params_run.json": dump_fields(run).encode("utf-8"),
-            "params_redo.json": dump_fields([redo] + run).replace("\n", "\r\n").encode("utf-8"),
+            "params_redo.json": dump_fields(own + run).replace("\n", "\r\n").encode("utf-8"),
             "params_stereonets.json": dump_fields([]).encode("utf-8"),
             "presets_run.json": (json.dumps(self.presets, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
             "form_table.json": dump_table(self.table).encode("utf-8"),
@@ -1691,7 +1887,9 @@ def dump_table(table):
 
 
 def read_inputs(pipeline_dir=None, overlay_path=None):
-    """(interface description, overlay, {config name: its JSON}) from disk."""
+    """(interface description, overlay, {pipeline file: its JSON (an example
+    config a preset names) or its text (a document the preflight warnings
+    cite)}) from disk."""
     pipeline_dir = Path(pipeline_dir) if pipeline_dir else PIPELINE_DIR
     interface = load_interface(pipeline_dir / INTERFACE_RELATIVE)
     overlay = read_json(overlay_path or OVERLAY_FILE, "form overlay")
@@ -1700,6 +1898,13 @@ def read_inputs(pipeline_dir=None, overlay_path=None):
         name = spec.get("config")
         if name and name not in configs:
             configs[name] = read_json(pipeline_dir / name, "preset example config")
+    warnings = overlay.get("preflight", {}).get("warnings", {}) if isinstance(overlay.get("preflight"), dict) else {}
+    for name in (warnings.get("memory_doc"), warnings.get("far_doc")):
+        if isinstance(name, str) and name and name not in configs:
+            try:
+                configs[name] = (pipeline_dir / name).read_text(encoding="utf-8")
+            except OSError as exc:
+                raise GeneratorError("cannot read the pipeline document {0}: {1}".format(name, exc)) from None
     return interface, overlay, configs
 
 

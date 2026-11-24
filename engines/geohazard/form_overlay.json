@@ -10,7 +10,11 @@
     "keys.<EI path>.written_under: a preset mode (default | legacy); the key is written only under the presets of that mode, its field stays as visible_when says.",
     "run_options.<name>: a CLI argument of EI cli.arguments ('cli'), or, without 'cli', a tick box of the plug itself ('type': 'bool') that an output names in 'only_when'.",
     "launch: how the adapter starts the engine and reads its end (spec 1.5); every value is checked against EI cli, environment, prompts and progress, and the generated values land in form_table.json 'launch'.",
-    "outputs.keys.<output key>: the shell type and the EI output paths (EI outputs.folders[*].files[*].path) it registers, in this order; only_when (a plug run option that must be ticked), skip_on_redo_when_resumed_has (a stage: not registered by a redo whose resumed chain has it completed) and skip_when_present (an EI output path: not registered when that file exists), each skip with its reason; outputs.not_registered.<EI path>: why that output is never registered. Every EI output path is in exactly one of the two."
+    "outputs.keys.<output key>: the shell type and the EI output paths (EI outputs.folders[*].files[*].path) it registers, in this order; only_when (a plug run option that must be ticked), skip_on_redo_when_resumed_has (a stage: not registered by a redo whose resumed chain has it completed) and skip_when_present (an EI output path: not registered when that file exists), each skip with its reason; outputs.not_registered.<EI path>: why that output is never registered. Every EI output path is in exactly one of the two.",
+    "run_options.<name> with 'action': a field of that action's form only, placed first in it in overlay order. Without 'cli' it is a choice of the plug ('type': 'choice', 'choices', 'choice_labels', 'default'); 'auto' ({value, label}) on the redo option is a choice the adapter resolves (session V3, rule R1) and never passes to the engine.",
+    "stage_rules[*]: while the key 'when' names (an EI path, read from the config being sent) holds one of the values 'in', each listed key also feeds 'stage'. A key's redo floor is the earliest of its earliest_stage (else its block's stage_of_block) and every rule that applies; form_table.json 'floor' holds the stage of every interface key, and its 'stage_rules' carry the path. A rule whose 'when' key EI scopes to the default mode by a boolean switch (applies.switch, e.g. kinematics.legacy_mode) gets that switch as its 'unless' in the table: the rule does not apply while the switch is true.",
+    "preflight: what the adapter checks before the engine starts (spec 1.12; session V3 items B and C). 'refusals' = the EI cross-field and stage rules (ids) the form can break, refused with EI's own rule text; 'unreachable' = the rules the form cannot reach, each with its reason (a test proves it); 'warnings' = the thresholds of the warnings, the memory note (each of its figures is looked up in memory_doc) and the sentence of far_doc that contains far_sentence_with.",
+    "launch.plug_environment.<variable>: added to the engine's environment by the plug itself (not asked for by EI), with its value and reason."
   ],
   "defaults": {
     "place": "advanced",
@@ -35,6 +39,7 @@
     "hazard": "06_hazard",
     "point_density": "06_hazard",
     "stereonets": "S-1",
+    "progress": "none",
     "top_level": "01_ingest"
   },
   "stage_rules": [
@@ -74,6 +79,35 @@
         "stereonets.dpi",
         "stereonets.vector"
       ]
+    },
+    {
+      "when": {
+        "path": "kinematics.set_probability",
+        "in": [
+          true
+        ]
+      },
+      "stage": "05_stereonet",
+      "source": "EI config.blocks[stereonets] meanings: min_clean_points_per_facet '(S-1, joint_sets.fit_on clean, set probability)', dpi and vector '... and of the 05 set_probability and direct_toppling figures'; set_probability.py:601, 614 (session V3)",
+      "paths": [
+        "stereonets.min_clean_points_per_facet",
+        "stereonets.dpi",
+        "stereonets.vector"
+      ]
+    },
+    {
+      "when": {
+        "path": "kinematics.direct_toppling",
+        "in": [
+          true
+        ]
+      },
+      "stage": "05_stereonet",
+      "source": "EI config.blocks[stereonets] meanings of dpi and vector (the 05 direct_toppling figure); direct_toppling.py:683-684 (session V3)",
+      "paths": [
+        "stereonets.dpi",
+        "stereonets.vector"
+      ]
     }
   ],
   "presets": {
@@ -107,21 +141,40 @@
       "label": "Run up to stage",
       "place": "frequent",
       "order": 10,
-      "help": "04_edges: stop here for big clouds; continue later with 'Redo a stage of a previous run'."
+      "help": "04_edges: stop here for big clouds; continue later with 'Continue / redo a run'."
+    },
+    "settings": {
+      "label": "Settings",
+      "action": "redo_stage",
+      "type": "choice",
+      "choices": [
+        "same",
+        "form"
+      ],
+      "choice_labels": {
+        "same": "Same as the continued run",
+        "form": "This form"
+      },
+      "default": "same",
+      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Batch mode (--yes)' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
     },
     "redo": {
       "cli": "redo",
       "label": "Redo from stage",
       "action": "redo_stage",
-      "default": "05_stereonet",
-      "help": "Earlier stages are reused from the previous run's checkpoints."
+      "default": "auto",
+      "auto": {
+        "value": "auto",
+        "label": "Auto (what my changes need)"
+      },
+      "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list). A change that feeds 01_ingest needs a new run."
     },
     "batch_yes": {
       "cli": "yes",
       "label": "Batch mode (--yes)",
       "place": "advanced",
       "order": 900,
-      "help": "Answer every prompt automatically. The run STOPS (exit 1) where a human decision is required: unverified north, or unresolved joint sets without 'adopt'. An undecided face-parallel set does not stop it: the set stays unresolved (role_unresolved), with a WARNING. Prefer running without it."
+      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (batch runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it."
     },
     "tag": {
       "cli": "tag",
@@ -145,6 +198,12 @@
     ],
     "environment": {
       "PYTHONIOENCODING": "utf-8"
+    },
+    "plug_environment": {
+      "PYTHONDONTWRITEBYTECODE": {
+        "value": "1",
+        "reason": "session V3 item D1: starting the engine writes nothing into the pipeline folder (no __pycache__)"
+      }
     },
     "exit": {
       "success": 0,
@@ -446,6 +505,47 @@
       "analysis/stereonets/FAILED.json": "the failure record of the S-1 diagnostic: not in the V2 list; when it exists, edge_free_stereonets and dips_export are not registered (their skip_when_present)"
     }
   },
+  "preflight": {
+    "source": "docs/specs/engine-geohazard-v2.md section 1.12; session V3 items B and C; GA1 sections 2.4 and 13.10",
+    "refusals": [
+      "X2",
+      "X3",
+      "X6",
+      "X12",
+      "X14",
+      "X15",
+      "X16",
+      "X17",
+      "X18",
+      "X25",
+      "S3a",
+      "S6a"
+    ],
+    "unreachable": {
+      "X13": "Min K is never written under the Legacy preset (written_under default), and EM mode is a Legacy-group field, never written under the other presets",
+      "X20": "Face-surface families is hidden, so not written, while All sets are joints is ticked",
+      "X34": "the form's Planar window stops at 89.99 (its bounds override), whatever direct toppling is",
+      "X35": "Overhang tolerance is shown and written under the default-mode presets only, Legacy kinematics under the Legacy preset only"
+    },
+    "warnings": {
+      "far_factor": 10,
+      "text_rows": 10000,
+      "near_zero_direction": 1e-06,
+      "memory_points": 5000000,
+      "memory_after": "04_edges",
+      "memory_text": "{points}. The pipeline documents 40.2 GB at stage 05 for a 9.6 M-point wall and 26.6 GB at stage 04 for 11.7 M points. About 1 M points: roughly an hour for six stages (operator's experience). Consider 'Run up to stage' = 04_edges and continuing afterwards.",
+      "memory_figures": [
+        "40.2 GB",
+        "9.6 M",
+        "26.6 GB",
+        "11.7 M"
+      ],
+      "memory_doc": "docs/HOW_TO_RUN.md",
+      "gmm_points": 1000000,
+      "far_doc": "configs/README.md",
+      "far_sentence_with": "[0, 0, 0]"
+    }
+  },
   "controls": {
     "slope_face": {
       "label": "Slope face used in the tests",
@@ -489,14 +589,14 @@
     "ingest.allow_damaged_source_provenance": {"label": "Accept damaged run card", "earliest_stage": "none", "help": "WARNING: that stage's provenance is then unknown. Recorded."},
     "orientation.candidate_crs": {"label": "Candidate CRS list"},
     "orientation.reject_geographic": {"label": "Reject geographic coords"},
-    "orientation.reference": {"place": "frequent", "order": 20, "widget": "reference", "earliest_stage": "03_facets", "fields": {"mode": {"field": "reference_mode", "label": "Orientation reference", "help": "How outward normals are oriented. reference_point = a position on the free side of the face (scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock. Legacy up (reproduction) = the pre-O1 rule with its waivers (keep a component iff its mean n_z >= 0, no ambiguity gate); only under the 'Legacy reproduction (Aug 2026)' preset."}, "xyz": {"field": "reference_xyz", "label": "Reference point (E N Z)", "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A redo from 04_edges on that reuses stage 03 never reads it. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."}}, "modes": {"reference_point": {}, "direction": {}, "legacy_up": {"label": "Legacy up (reproduction)", "presets": "legacy", "also_writes": {"orientation.allow_legacy_up": true, "orientation.allow_unverified_outward": true}}}},
+    "orientation.reference": {"place": "frequent", "order": 20, "widget": "reference", "earliest_stage": "03_facets", "fields": {"mode": {"field": "reference_mode", "label": "Orientation reference", "help": "How outward normals are oriented. reference_point = a position on the free side of the face (scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock. Legacy up (reproduction) = the pre-O1 rule with its waivers (keep a component iff its mean n_z >= 0, no ambiguity gate); only under the 'Legacy reproduction (Aug 2026)' preset."}, "xyz": {"field": "reference_xyz", "label": "Reference point (E N Z)", "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."}}, "modes": {"reference_point": {}, "direction": {}, "legacy_up": {"label": "Legacy up (reproduction)", "presets": "legacy", "also_writes": {"orientation.allow_legacy_up": true, "orientation.allow_unverified_outward": true}}}},
     "orientation.allow_legacy_up": {"label": "Allow legacy up", "place": "legacy", "order": 10, "earliest_stage": "none", "help": "The adapter writes it as true whenever Orientation reference is Legacy up."},
     "orientation.min_reference_margin": {"label": "Min reference margin", "earliest_stage": "03_facets"},
     "orientation.allow_unverified_outward": {"label": "Allow unverified outward", "earliest_stage": "none", "help": "WARNING: lets stage 05 run on normals whose outward sign was not verified (flipped normals, supplied normals kept without a reference, a waived sign conflict). 05 then classifies nothing as convex or concave - every convexity is NA, so the run has no forward-hazard (convex) and no back-analysis (concave) reading; the NA edges are reported separately, in neither reading. Recorded in the run card. With Orientation reference Legacy up (Legacy preset) the adapter writes it as true."},
     "orientation.rotation": {"label": "Rotation to north (deg)", "field": "orientation_rotation_angle_deg", "widget": "rotation_angle", "pivot": "centroid", "help": "Replaces the stage-02 local-frame menu."},
     "facets.normal_radius_mult": {"label": "Normal radius (x s)"},
     "facets.use_input_normals": {"label": "Use the cloud's normals", "place": "frequent", "order": 30, "presence": "always", "help": "The run stops if the cloud has no Nx, Ny, Nz columns. Always written, ticked or not: Enter at the stage-03 normals question then takes this value."},
-    "facets.verify_input_normals": {"place": "hidden", "reason": "decision 8 (Mohammad, 2026-11-22): deprecated and not read by the engine; any value other than true stops 03. Never shown, never written."},
+    "facets.verify_input_normals": {"place": "hidden", "earliest_stage": "none", "reason": "decision 8 (Mohammad, 2026-11-22): deprecated and not read by the engine; any value other than true stops 03. Never shown, never written."},
     "facets.input_normal_orientation": {"label": "Input normal orientation", "place": "frequent", "order": 31, "visible_when": {"path": "facets.use_input_normals", "in": [true]}},
     "facets.min_component_points_for_warning": {"label": "Warning component points"},
     "facets.min_component_sign_agreement": {"label": "Min component agreement"},
@@ -641,6 +741,6 @@
     "progress.heartbeat_s": {"place": "adapter", "reason": "left at the engine default (10 s)"},
     "progress.console": {"place": "adapter", "reason": "written by the adapter, not a field: 'always' while its own stderr is a console window (launch.progress_console), else left at the engine default (auto)"},
     "progress.file": {"place": "adapter", "reason": "left at the engine default (progress.json on)"},
-    "assume_yes": {"place": "adapter", "reason": "never written: --yes is a command-line flag"}
+    "assume_yes": {"place": "adapter", "earliest_stage": "none", "reason": "never written: --yes is a command-line flag"}
   }
 }

@@ -14,7 +14,7 @@
         "05_stereonet",
         "06_hazard"
       ],
-      "help": "04_edges: stop here for big clouds; continue later with 'Redo a stage of a previous run'. --to: run up to and including this stage."
+      "help": "04_edges: stop here for big clouds; continue later with 'Continue / redo a run'. --to: run up to and including this stage."
     },
     {
       "key": "reference_mode",
@@ -45,7 +45,7 @@
           "direction"
         ]
       },
-      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A redo from 04_edges on that reuses stage 03 never reads it. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
+      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
     },
     {
       "key": "facets_use_input_normals",
@@ -2000,7 +2000,7 @@
       "label": "Batch mode (--yes)",
       "type": "bool",
       "default": false,
-      "help": "Answer every prompt automatically. The run STOPS (exit 1) where a human decision is required: unverified north, or unresolved joint sets without 'adopt'. An undecided face-parallel set does not stop it: the set stays unresolved (role_unresolved), with a WARNING. Prefer running without it. --yes: accept proposed defaults (non-interactive where safe)",
+      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (batch runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it. --yes: accept proposed defaults (non-interactive where safe)",
       "group": "Advanced: top level"
     },
     {

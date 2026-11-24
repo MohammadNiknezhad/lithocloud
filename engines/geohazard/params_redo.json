@@ -2,11 +2,27 @@
   "version": 2,
   "fields": [
     {
+      "key": "settings",
+      "label": "Settings",
+      "type": "choice",
+      "default": "same",
+      "choices": [
+        "same",
+        "form"
+      ],
+      "choice_labels": [
+        "Same as the continued run",
+        "This form"
+      ],
+      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Batch mode (--yes)' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
+    },
+    {
       "key": "redo",
       "label": "Redo from stage",
       "type": "choice",
-      "default": "05_stereonet",
+      "default": "auto",
       "choices": [
+        "auto",
         "01_ingest",
         "02_orientation",
         "03_facets",
@@ -14,7 +30,16 @@
         "05_stereonet",
         "06_hazard"
       ],
-      "help": "Earlier stages are reused from the previous run's checkpoints. --redo: recompute this stage and everything after it, reusing earlier stages from --resume (e.g. --redo 05_stereonet to retry a new friction angle)"
+      "choice_labels": [
+        "Auto (what my changes need)",
+        "01_ingest",
+        "02_orientation",
+        "03_facets",
+        "04_edges",
+        "05_stereonet",
+        "06_hazard"
+      ],
+      "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list). A change that feeds 01_ingest needs a new run. --redo: recompute this stage and everything after it, reusing earlier stages from --resume (e.g. --redo 05_stereonet to retry a new friction angle)"
     },
     {
       "key": "to_stage",
@@ -29,7 +54,7 @@
         "05_stereonet",
         "06_hazard"
       ],
-      "help": "04_edges: stop here for big clouds; continue later with 'Redo a stage of a previous run'. --to: run up to and including this stage."
+      "help": "04_edges: stop here for big clouds; continue later with 'Continue / redo a run'. --to: run up to and including this stage."
     },
     {
       "key": "reference_mode",
@@ -60,7 +85,7 @@
           "direction"
         ]
       },
-      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A redo from 04_edges on that reuses stage 03 never reads it. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
+      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
     },
     {
       "key": "facets_use_input_normals",
@@ -2015,7 +2040,7 @@
       "label": "Batch mode (--yes)",
       "type": "bool",
       "default": false,
-      "help": "Answer every prompt automatically. The run STOPS (exit 1) where a human decision is required: unverified north, or unresolved joint sets without 'adopt'. An undecided face-parallel set does not stop it: the set stays unresolved (role_unresolved), with a WARNING. Prefer running without it. --yes: accept proposed defaults (non-interactive where safe)",
+      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (batch runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it. --yes: accept proposed defaults (non-interactive where safe)",
       "group": "Advanced: top level"
     },
     {
