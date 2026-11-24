@@ -67,6 +67,12 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.job_panel)
         splitter.setSizes([280, 480, 520])
         self.setCentralWidget(splitter)
+        self.splitter = splitter
+        # Fix B (session V5): each middle tab keeps its own splitter sizes for
+        # the session; the Results tab first gets two thirds of the width
+        self._tab_sizes: dict[int, list[int]] = {}
+        self._shown_tab = self.center_tabs.currentIndex()
+        self.center_tabs.currentChanged.connect(self._on_center_tab_changed)
 
         self._build_menu()
 
@@ -127,6 +133,31 @@ class MainWindow(QMainWindow):
         artifacts = scan_project(self.project.workspace_path)
         self.tree.set_artifacts(artifacts)
         self.engine_panel.set_artifacts(artifacts)
+
+    #: the Results tab's first share of the splitter width (fix B)
+    RESULTS_SHARE = 2 / 3
+
+    def _on_center_tab_changed(self, index: int) -> None:
+        """Fix B: the tab being left keeps its splitter sizes (whatever the
+        operator dragged); the tab being shown gets its own back - or, for
+        the Results tab shown for the first time, two thirds of the width,
+        the list and the jobs zone sharing the rest as they did."""
+        self._tab_sizes[self._shown_tab] = self.splitter.sizes()
+        self._shown_tab = index
+        saved = self._tab_sizes.get(index)
+        if saved is not None:
+            self.splitter.setSizes(saved)
+            return
+        if self.center_tabs.widget(index) is not self.results_view:
+            return
+        tree, _middle, jobs = self.splitter.sizes()
+        total = sum(self.splitter.sizes())
+        if total <= 0:
+            return
+        middle = round(total * self.RESULTS_SHARE)
+        rest = total - middle
+        left = round(rest * tree / (tree + jobs)) if tree + jobs > 0 else rest // 2
+        self.splitter.setSizes([left, middle, rest - left])
 
     def open_result(self, artifact: Artifact) -> None:
         """Show one result in the Results tab (A9), with the label and caption
