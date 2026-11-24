@@ -382,7 +382,12 @@ class FormStateStore:
         for key in self._forgotten:
             merged.pop(key, None)
         try:
-            written = atomic_write_json(self.path, {"schema": FORM_STATE_SCHEMA, "actions": merged})
+            # no retry (fix A): what is written was merged with the file as
+            # read just now; written later it could undo another studio's
+            # save, so a busy file fails and the next save merges again
+            written = atomic_write_json(
+                self.path, {"schema": FORM_STATE_SCHEMA, "actions": merged}, retry=False
+            )
         except (OSError, TypeError, ValueError) as exc:
             raise FormStateError("cannot write {0} - {1}".format(self.path, exc)) from exc
         self._actions = merged

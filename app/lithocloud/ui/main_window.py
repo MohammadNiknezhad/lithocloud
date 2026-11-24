@@ -150,14 +150,16 @@ class MainWindow(QMainWindow):
             return
         if self.center_tabs.widget(index) is not self.results_view:
             return
-        tree, _middle, jobs = self.splitter.sizes()
-        total = sum(self.splitter.sizes())
-        if total <= 0:
+        tree, middle, jobs = self.splitter.sizes()
+        total = tree + middle + jobs
+        wanted = round(total * self.RESULTS_SHARE)
+        # never less room than it has, never a collapsed pane reopened
+        # (review FIXES_DOCS-2)
+        if total <= 0 or middle >= wanted or tree + jobs == 0:
             return
-        middle = round(total * self.RESULTS_SHARE)
-        rest = total - middle
-        left = round(rest * tree / (tree + jobs)) if tree + jobs > 0 else rest // 2
-        self.splitter.setSizes([left, middle, rest - left])
+        rest = total - wanted
+        left = round(rest * tree / (tree + jobs))
+        self.splitter.setSizes([left, wanted, rest - left])
 
     def open_result(self, artifact: Artifact) -> None:
         """Show one result in the Results tab (A9), with the label and caption

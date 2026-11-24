@@ -29,9 +29,9 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 REPLACE_RETRY_WAITS: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4, 0.8)
 
 
-def _replace_with_retry(source: str, target: Path) -> None:
+def _replace_with_retry(source: str, target: Path, waits: tuple[float, ...]) -> None:
     first: PermissionError | None = None
-    for wait in (*REPLACE_RETRY_WAITS, None):
+    for wait in (*waits, None):
         try:
             os.replace(source, target)
             return
@@ -63,13 +63,15 @@ def read_json(path: Path) -> Any:
             raise ValueError(f"{path}: invalid JSON — {exc}") from exc
 
 
-def atomic_write_json(path: Path, payload: Any) -> Path:
+def atomic_write_json(path: Path, payload: Any, *, retry: bool = True) -> Path:
     """Write JSON via a temp file + replace, so a crash never truncates *path*.
 
     Run manifests are written repeatedly while a job is alive; a half-written
     ``manifest.json`` would make the run unreadable forever. A momentary
-    PermissionError from the replace is retried (``REPLACE_RETRY_WAITS``); the
-    temporary file is removed whatever happens.
+    PermissionError from the replace is retried (``REPLACE_RETRY_WAITS``)
+    unless *retry* is false - a caller that merged *payload* with what it read
+    from *path* just before must not write it over a newer file a little later
+    (form_state). The temporary file is removed whatever happens.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -82,7 +84,7 @@ def atomic_write_json(path: Path, payload: Any) -> Path:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        _replace_with_retry(tmp_name, path)
+        _replace_with_retry(tmp_name, path, REPLACE_RETRY_WAITS if retry else ())
     except BaseException:
         try:
             os.unlink(tmp_name)

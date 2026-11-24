@@ -66,6 +66,28 @@ def test_it_raises_the_original_error_after_the_last_retry(tmp_path: Path, monke
     assert json.loads(target.read_text(encoding="utf-8")) == {"before": True}   # untouched
 
 
+def test_without_retry_the_first_permission_error_is_raised_at_once(tmp_path: Path, monkeypatch, sleeps) -> None:
+    """form_state writes what it merged with the file just read: no retry."""
+    raised = failing_replace(monkeypatch, failures=99)
+    with pytest.raises(PermissionError):
+        atomic_write_json(tmp_path / "state.json", {"x": 1}, retry=False)
+    assert len(raised) == 1 and sleeps == []
+    assert temp_files(tmp_path) == []
+
+
+def test_form_state_saves_are_not_retried(tmp_path: Path, monkeypatch, sleeps) -> None:
+    """Review FIXES_DOCS-1: a retried form-state save could undo another
+    studio's save made in between; it fails and the next save merges again."""
+    from lithocloud.core import ActionState, FormStateError, FormStateStore
+
+    store = FormStateStore(tmp_path)
+    store.put("demo/run", ActionState(values={"a": 1}))
+    raised = failing_replace(monkeypatch, failures=99)
+    with pytest.raises(FormStateError):
+        store.save()
+    assert len(raised) == 1 and sleeps == []
+
+
 def test_any_other_error_is_raised_at_once(tmp_path: Path, monkeypatch, sleeps) -> None:
     raised = failing_replace(monkeypatch, failures=99, error=FileNotFoundError)
     with pytest.raises(FileNotFoundError):

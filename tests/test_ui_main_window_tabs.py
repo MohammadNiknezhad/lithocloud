@@ -64,6 +64,23 @@ def test_a_dragged_size_is_kept_per_tab(window: MainWindow) -> None:
     assert window.splitter.sizes() == dragged_engine
 
 
+def test_a_middle_already_wider_is_left_alone(window: MainWindow) -> None:
+    """Review FIXES_DOCS-2: 'more width' never means less."""
+    total = sum(window.splitter.sizes())
+    window.splitter.setSizes([100, total - 300, 200])
+    wide = window.splitter.sizes()
+    window.center_tabs.setCurrentWidget(window.results_view)
+    assert window.splitter.sizes() == wide
+
+
+def test_collapsed_side_panes_stay_collapsed(window: MainWindow) -> None:
+    total = sum(window.splitter.sizes())
+    window.splitter.setSizes([0, total, 0])
+    collapsed = window.splitter.sizes()
+    window.center_tabs.setCurrentWidget(window.results_view)
+    assert window.splitter.sizes() == collapsed
+
+
 def test_opening_a_result_switches_with_the_room(window: MainWindow, monkeypatch) -> None:
     from lithocloud.ui import main_window
 
