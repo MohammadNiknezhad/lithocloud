@@ -552,9 +552,10 @@ progress:
 * **Reading** (`core/progress.py`, no Qt): on each tick the newest matching
   file is read whole and closed at once. A missing, partial, unreadable, too
   large (over 1 MB) or wrong-schema file, or one without a state, keeps the
-  last good reading; nothing ever raises. A value a slot cannot use is shown
-  as written (an `Infinity` elapsed time reads "elapsed Infinity"), and a
-  fraction that is not a finite number from 0 to 1 gives the busy bar.
+  last good reading; nothing ever raises. Values are shown as written, never
+  reworded (an `Infinity` elapsed time reads "elapsed Infinity"); a fraction
+  that is not a finite number from 0 to 1 gives the busy bar, and done /
+  total appear only when both are numbers.
   Before any good reading nothing is shown. The file never decides a
   result: the exit code alone still decides DONE / FAILED / CANCELLED.
 * **Polling** starts when the job starts and stops at a terminal state or

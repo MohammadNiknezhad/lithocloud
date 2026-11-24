@@ -1,7 +1,8 @@
 """Amendment A8 (2026-11-24): the job panel's progress display.
 
 Temp run folders and files; each reading is taken with poll_now() (what the
-timer calls), so nothing waits on a clock.
+timer calls), so nothing waits on a clock - except the check that a stopped
+timer reads nothing more, which lets four ticks pass.
 """
 
 from __future__ import annotations
@@ -144,8 +145,8 @@ def test_a_long_text_is_elided_with_the_whole_text_in_the_tooltip(display, tmp_p
 
 
 def test_odd_values_never_break_the_display_or_the_job_end(display, tmp_path: Path) -> None:
-    """Review PROGRESS-2: Infinity is legal JSON for Python; a value that
-    cannot be shown keeps the display, and stop() always stops polling."""
+    """Review PROGRESS-2: Infinity is legal JSON for Python; it is shown as
+    written, and stop() always stops polling."""
     (tmp_path / "native").mkdir()
     (tmp_path / "native" / "progress.json").write_text(
         '{"schema": "demo-1", "state": "running", "elapsed_s": Infinity, "done": 1e400, "total": 2}',

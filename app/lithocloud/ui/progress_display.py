@@ -4,8 +4,8 @@
 For an action whose manifest declares a ``progress:`` block it shows, from the
 engine's file and as written: the state and "stage i of n" with the stage
 text; the step text (and sub); the detail; a bar from ``fraction`` - busy
-when the fraction is null or absent - with done / total beside it when both
-are numbers; the elapsed time from the file. It never estimates time
+when the fraction is null, absent or not a finite number from 0 to 1 - with
+done / total beside it when both are numbers; the elapsed time from the file. It never estimates time
 remaining, never rewords a value, and never decides a run's result (the exit
 code does). Polling starts with the job and stops at a terminal state or when
 the job ends, whichever comes first.
