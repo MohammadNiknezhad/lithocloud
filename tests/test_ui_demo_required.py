@@ -4,6 +4,7 @@ collapsed group, one hidden by visible_when."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,32 @@ def isolated_settings(monkeypatch, tmp_path: Path):
     new_ini, legacy_ini = str(tmp_path / "lithocloud.ini"), str(tmp_path / "legacy.ini")
     monkeypatch.setattr(settings, "_store", lambda: QSettings(new_ini, QSettings.Format.IniFormat))
     monkeypatch.setattr(settings, "_legacy_store", lambda: QSettings(legacy_ini, QSettings.Format.IniFormat))
+
+
+@pytest.fixture(autouse=True)
+def no_dialog_left_open(qtbot):
+    """A dialog nobody answers would hang the suite (review TESTS-2): any
+    modal box open for more than 3 s is closed (= Fill it) and the test
+    fails at its end."""
+    stuck: list[str] = []
+    first_seen: dict[int, float] = {}
+
+    def check() -> None:
+        box = QApplication.activeModalWidget()
+        if box is None:
+            return
+        since = first_seen.setdefault(id(box), time.monotonic())
+        if time.monotonic() - since > 3.0:
+            stuck.append(getattr(box, "text", lambda: str(box))())
+            box.reject()
+
+    timer = QTimer()
+    timer.setInterval(250)
+    timer.timeout.connect(check)
+    timer.start()
+    yield
+    timer.stop()
+    assert stuck == [], "a dialog was left open: {0}".format(stuck)
 
 
 @pytest.fixture()
@@ -64,7 +91,11 @@ def test_the_demo_form_marks_them_and_run_waits(qtbot, panel: EnginePanel) -> No
     def run_anyway() -> None:
         box = QApplication.activeModalWidget()
         clicked.append(box.text())
-        next(b for b in box.buttons() if b.text() == RUN_ANYWAY).click()
+        for button in box.buttons():
+            if button.text() == RUN_ANYWAY:
+                button.click()
+                return
+        box.reject()                                                # not found: never hang
 
     QTimer.singleShot(0, run_anyway)
     panel._run_button.click()

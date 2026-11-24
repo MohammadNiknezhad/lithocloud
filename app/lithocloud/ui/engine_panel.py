@@ -854,6 +854,7 @@ class EnginePanel(QWidget):
                     self._detail_layout.addWidget(title)
                 self._detail_layout.addWidget(self._form)
                 self._form.value_edited.connect(self._on_form_edited)
+                self._form.marks_changed.connect(self._on_marks_changed)
                 if self._presets is not None:
                     self._apply_preset(self._presets.default)   # the default, on load
 
@@ -1164,10 +1165,15 @@ class EnginePanel(QWidget):
         self._apply_preset(str(self._preset_combo.itemData(index)))
         self._set_note(0)
 
+    def _on_marks_changed(self) -> None:
+        """A13: the "Fill first" line follows every change of the form - an
+        edit, a preset, Reset, a restore - so it never names a field that is
+        filled or hidden (review REQUIRED-1)."""
+        if self._fill_line.isVisible() and self._form is not None:
+            self._set_fill_line(self._form.empty_required())
+
     def _on_form_edited(self, _key: str) -> None:
         """Any field edited by the operator after a preset was applied."""
-        if self._fill_line.isVisible() and self._form is not None:
-            self._set_fill_line(self._form.empty_required())   # A13: keep it true
         if self._presets is None or self._preset_modified or self._preset_combo is None:
             return
         self._show_preset_status(str(self._preset_combo.currentData()), True)
@@ -1191,11 +1197,21 @@ class EnginePanel(QWidget):
         self._fill_line.setVisible(True)
 
     def _reveal(self, key: str) -> None:
-        """Open the field's group if collapsed, scroll to it, focus it."""
+        """Open the field's group if collapsed, scroll to it, focus it. A
+        group just opened is laid out first, and the scroll is repeated once
+        the event loop has settled the scroll range (review REQUIRED-2)."""
         if self._form is None:
             return
         target = self._form.reveal(key)
-        self._scroll.ensureWidgetVisible(target)
+        self._detail_host.layout().activate()
+        self._scroll_to(target)
+        QTimer.singleShot(0, self, lambda: self._scroll_to(target))
+
+    def _scroll_to(self, target: QWidget) -> None:
+        try:
+            self._scroll.ensureWidgetVisible(target)
+        except RuntimeError:
+            pass  # the form was rebuilt meanwhile (another action shown)
 
     def confirm_text(self, fields) -> str:
         """The confirm dialog's text: one "<label> is empty. <note>" per field."""

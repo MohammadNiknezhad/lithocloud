@@ -5,14 +5,16 @@ required field stops the run with "Fill first: ..." beside Run; an empty
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from conftest import write_manifest
-from lithocloud.core import ActionState, FormStateStore, load_manifest
+from lithocloud.core import ActionState, FormStateStore, ParamsError, load_manifest
 from lithocloud.ui import settings
 from lithocloud.ui.engine_panel import FILL_IT, RUN_ANYWAY, EnginePanel
 
@@ -67,6 +69,32 @@ def isolated_settings(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(settings, "_legacy_store", lambda: QSettings(legacy_ini, QSettings.Format.IniFormat))
 
 
+@pytest.fixture(autouse=True)
+def no_dialog_left_open(qtbot):
+    """A dialog nobody answers would hang the suite (review TESTS-2): any
+    modal box open for more than 3 s is closed (= Fill it) and the test
+    fails at its end."""
+    stuck: list[str] = []
+    first_seen: dict[int, float] = {}
+
+    def check() -> None:
+        box = QApplication.activeModalWidget()
+        if box is None:
+            return
+        since = first_seen.setdefault(id(box), time.monotonic())
+        if time.monotonic() - since > 3.0:
+            stuck.append(getattr(box, "text", lambda: str(box))())
+            box.reject()
+
+    timer = QTimer()
+    timer.setInterval(250)
+    timer.timeout.connect(check)
+    timer.start()
+    yield
+    timer.stop()
+    assert stuck == [], "a dialog was left open: {0}".format(stuck)
+
+
 @pytest.fixture()
 def engine(tmp_path: Path):
     folder = tmp_path / "engines" / "req"
@@ -96,14 +124,25 @@ def requests(qtbot, engine) -> tuple[EnginePanel, list]:
     return panel, sent
 
 
-def answer(text: str, seen: list) -> None:
-    """Click *text* in the dialog Run opens, and note that it was shown."""
+def answer(text: str, seen: list, details: dict | None = None) -> None:
+    """Click *text* in the dialog Run opens, and note that it was shown (and,
+    in *details*, its default and escape buttons). Esc presses the key."""
     def click() -> None:
         box = QApplication.activeModalWidget()
         seen.append(box.text() if box is not None else None)
+        if box is None:
+            return
+        if details is not None:
+            details["default"] = box.defaultButton().text()
+            details["escape"] = box.escapeButton().text()
+        if text == "Esc":
+            QTest.keyClick(box, Qt.Key.Key_Escape)
+            return
         for button in box.buttons():
             if button.text() == text:
                 button.click()
+                return
+        box.reject()                                                # not found: never hang
     QTimer.singleShot(0, click)
 
 
@@ -185,6 +224,105 @@ def test_run_anyway_runs(qtbot, requests) -> None:
     panel._run_button.click()
     assert len(seen) == 1 and len(sent) == 1
     assert sent[0].params["tag"] == "" and sent[0].params["comment"] == ""
+
+
+def test_fill_it_is_the_default_and_esc_counts_as_fill_it(qtbot, requests) -> None:
+    """Brief 7c and review TESTS-3: Enter or Esc never start the run."""
+    panel, sent = requests
+    fill(panel, site="Francon", operator="M. N.")
+    seen: list = []
+    details: dict = {}
+    answer("Esc", seen, details)
+    panel._run_button.click()
+    assert details == {"default": FILL_IT, "escape": FILL_IT}
+    assert len(seen) == 1 and sent == []
+
+
+def test_fill_it_opens_a_collapsed_group(qtbot, tmp_path: Path) -> None:
+    params = json.loads(json.dumps(PARAMS))
+    for field in params["fields"]:
+        if field["key"] in ("tag", "comment"):
+            field["required"] = False
+            field.pop("required_note", None)
+    params["fields"].append({"key": "note", "label": "Note", "type": "str", "default": "",
+                             "required": "confirm", "group": "Details"})
+    folder = tmp_path / "engines" / "req2"
+    write_manifest(folder, MANIFEST.replace("id: req", "id: req2"))
+    (folder / "params_run.json").write_text(json.dumps(params), encoding="utf-8")
+    (folder / "presets_run.json").write_text(json.dumps(PRESETS), encoding="utf-8")
+    panel = make_panel(qtbot, load_manifest(folder))
+    sent: list = []
+    panel.run_requested.connect(sent.append)
+    fill(panel, site="Francon")
+    panel.form.widget("operator").setText("M. N.")                    # filled while hidden
+    assert panel.form.is_section_collapsed("Details")
+    seen: list = []
+    answer(FILL_IT, seen)
+    panel._run_button.click()
+    assert seen == ["Note is empty."] and sent == []
+    qtbot.waitUntil(lambda: not panel.form.is_section_collapsed("Details"), timeout=2_000)
+    qtbot.waitUntil(lambda: panel.focusWidget() is panel.form.widget("note"), timeout=2_000)
+
+
+def test_the_line_follows_a_preset_and_a_reset(qtbot, engine) -> None:
+    """Review REQUIRED-1: values set without an edit (A4 preset, Reset)."""
+    panel = make_panel(qtbot, engine, "preset")
+    panel.choose_preset("bare")
+    panel._run_button.click()
+    assert panel.fill_line_text() == "Fill first: Site name, Operator"
+    panel.choose_preset("filled")
+    assert panel.fill_line_text() == ""
+    panel.choose_preset("bare")
+    panel._run_button.click()
+    panel.form.set_values({**panel.form.spec.defaults(), "site": "X"})   # what a reset or restore does
+    assert panel.fill_line_text() == "Fill first: Operator"
+
+
+def test_a_field_in_a_group_just_opened_is_scrolled_into_view(qtbot, tmp_path: Path) -> None:
+    """Review REQUIRED-2: the scroll ran before the opened group was laid out."""
+    fields = [{"key": "row{0}".format(i), "label": "Row {0}".format(i), "type": "str", "default": "x"}
+              for i in range(40)]
+    fields.append({"key": "operator", "label": "Operator", "type": "str", "default": "",
+                   "required": True, "group": "Advanced", "collapsed": True})
+    fields.extend({"key": "adv{0}".format(i), "label": "Adv {0}".format(i), "type": "str",
+                   "default": "y", "group": "Advanced"} for i in range(10))
+    folder = tmp_path / "engines" / "long"
+    write_manifest(folder, 'id: long\nname: Long\nversion: "1.0"\n'
+                   "actions: [{id: run, label: Run, params: params_run.json}]\n"
+                   'run: {command: "{python} x.py {params_file}"}\n')
+    (folder / "params_run.json").write_text(json.dumps({"version": 2, "fields": fields}), encoding="utf-8")
+    panel = make_panel(qtbot, load_manifest(folder))
+    panel.resize(520, 420)
+    panel._run_button.click()
+    target = panel.form.widget("operator")
+    viewport = panel._scroll.viewport()
+
+    def in_view() -> bool:
+        top = target.mapTo(viewport, QPoint(0, 0)).y()
+        return 0 <= top and top + target.height() <= viewport.height()
+
+    qtbot.waitUntil(in_view, timeout=2_000)
+
+
+def test_a_params_error_comes_before_the_required_rule(qtbot, requests, monkeypatch) -> None:
+    """Brief 7c and review TESTS-6: the existing checks keep their place."""
+    panel, sent = requests
+
+    def broken() -> dict:
+        raise ParamsError("site: expected a string")
+
+    monkeypatch.setattr(panel.form, "values", broken)
+    panel._run_button.click()
+    assert sent == [] and panel.fill_line_text() == ""
+    assert panel._status.text() == "site: expected a string"
+
+
+def test_the_line_goes_when_another_action_is_shown(qtbot, requests) -> None:
+    panel, _sent = requests
+    panel._run_button.click()
+    assert panel.fill_line_text()
+    panel._action_combo.setCurrentIndex(2)                                 # 'needs_input'
+    assert panel.fill_line_text() == ""
 
 
 def test_the_dialog_does_not_come_when_everything_is_filled(qtbot, requests, monkeypatch) -> None:

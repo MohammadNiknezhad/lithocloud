@@ -62,14 +62,31 @@ def test_required_labels_end_with_the_mark_in_the_red_shade(form: ParamForm) -> 
     assert form.label_widget("plain").styleSheet() == ""
 
 
+def marker_shown(form: ParamForm, key: str) -> bool:
+    marker = form.empty_marker(key)
+    return marker is not None and not marker.isHidden()     # its own flag (a group may be closed)
+
+
 def test_the_empty_border_comes_and_goes_with_the_value(form: ParamForm) -> None:
     editor = form.widget("site")
-    assert form.is_marked_empty("site")
-    assert editor.styleSheet() == "QLineEdit {{ border: 1px solid {0}; }}".format(palette.REQUIRED_BORDER)
+    assert form.is_marked_empty("site") and marker_shown(form, "site")
+    marker = form.empty_marker("site")
+    assert marker.parent() is editor and marker.geometry() == editor.rect()
+    assert marker.color.name().upper() == palette.REQUIRED_BORDER
     editor.setText("Francon")
-    assert not form.is_marked_empty("site") and editor.styleSheet() == ""
+    assert not form.is_marked_empty("site") and not marker_shown(form, "site")
     editor.setText("   ")                                         # blank after trimming = empty
-    assert form.is_marked_empty("site")
+    assert form.is_marked_empty("site") and marker_shown(form, "site")
+
+
+def test_the_border_keeps_the_editors_native_frame_and_size(form: ParamForm) -> None:
+    """Review REQUIRED-3: a style-sheet border made an empty field shorter."""
+    site, plain = form.widget("site"), form.widget("plain")
+    assert site.styleSheet() == "" and plain.styleSheet() == ""
+    assert site.sizeHint() == plain.sizeHint()
+    before = site.sizeHint()
+    site.setText("x")
+    assert site.sizeHint() == before
 
 
 def test_the_tooltip_leads_with_needed(form: ParamForm) -> None:
@@ -85,9 +102,10 @@ def test_a_list_field_marks_its_table(form: ParamForm) -> None:
     table = form.editor("stations")
     assert table is not form.widget("stations")
     assert table.metaObject().className() == "QTableWidget"
-    assert form.is_marked_empty("stations") and "border: 1px solid" in table.styleSheet()
+    assert form.is_marked_empty("stations") and form.empty_marker("stations").parent() is table
+    assert marker_shown(form, "stations")
     form.widget("stations").set_value([[1.0, 2.0, 3.0]])
-    assert not form.is_marked_empty("stations") and table.styleSheet() == ""
+    assert not form.is_marked_empty("stations") and not marker_shown(form, "stations")
 
 
 def test_a_collapsed_group_with_an_empty_required_field_shows_the_mark(form: ParamForm) -> None:
@@ -139,4 +157,24 @@ def test_a_form_without_required_fields_is_unchanged(qtbot) -> None:
         {"key": "a", "type": "str", "default": ""}]}))
     qtbot.addWidget(plain)
     assert plain.label_widget("a").text() == "a" and plain.widget("a").styleSheet() == ""
-    assert plain.empty_required() == []
+    assert plain.empty_required() == [] and plain.empty_marker("a") is None
+
+
+def test_empty_required_follows_the_form_order_not_the_file_order(qtbot) -> None:
+    """Review REQUIRED-4: sections show in first-appearance order."""
+    spec = ParamSpec.from_dict({"version": 2, "fields": [
+        {"key": "site", "label": "Site", "type": "str", "default": "", "required": True},
+        {"key": "operator", "label": "Operator", "type": "str", "default": "", "required": True,
+         "group": "Details", "collapsed": True},
+        {"key": "tag", "label": "Tag", "type": "str", "default": "", "required": True},
+    ]})
+    interleaved = ParamForm(spec, state_key="test/order")
+    qtbot.addWidget(interleaved)
+    assert [f.key for f in interleaved.empty_required()] == ["site", "tag", "operator"]
+
+
+def test_marks_changed_is_emitted_for_set_values_too(form: ParamForm) -> None:
+    seen: list[bool] = []
+    form.marks_changed.connect(lambda: seen.append(True))
+    form.set_values({**SPEC.defaults(), "site": "Francon"})          # a preset or a restore
+    assert seen

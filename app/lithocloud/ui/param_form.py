@@ -55,7 +55,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -113,12 +114,44 @@ class _FormLabel(QLabel):
         return super().heightForWidth(min(width, self.sizeHint().width()))
 
 
+class _EmptyMarker(QWidget):
+    """A13: the 1 px brand-red border drawn OVER an empty required editor.
+
+    A transparent child that only paints the border and lets every mouse
+    event through, so the editor keeps its native frame, size and padding -
+    a style-sheet border replaced the native frame and made an empty field
+    6 px shorter than the others (review REQUIRED-3)."""
+
+    def __init__(self, editor: QWidget) -> None:
+        super().__init__(editor)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.color = QColor(palette.REQUIRED_BORDER)
+        editor.installEventFilter(self)
+        self.setGeometry(editor.rect())
+        self.hide()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if watched is self.parent() and event.type() == QEvent.Type.Resize:
+            self.setGeometry(self.parentWidget().rect())
+        return False
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
+        painter = QPainter(self)
+        painter.setPen(QPen(self.color, 1))
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
 class ParamForm(QWidget):
     """A form widget generated from a :class:`ParamSpec`."""
 
     #: A field's value changed by the operator (not by set_values): its key.
     #: The engine panel marks the current preset "(modified)" on it (A4).
     value_edited = Signal(str)
+    #: A13: the required marks were brought up to date - after any change,
+    #: an operator's edit or set_values (presets, reset, a restore) alike
+    marks_changed = Signal()
 
     def __init__(
         self,
@@ -144,6 +177,7 @@ class ParamForm(QWidget):
         self._required_keys = [f.key for f in spec if f.required]
         self._base_tips: dict[str, str] = {}
         self._marked_empty: dict[str, bool] = {}
+        self._markers: dict[str, _EmptyMarker] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -379,9 +413,20 @@ class ParamForm(QWidget):
 
     def empty_required(self, *, confirm: bool = False) -> list[ParamField]:
         """The shown fields that must be filled (``required: true``; with
-        *confirm*, those that should be: "confirm") and are empty now, in
-        form order. A hidden field is never among them."""
-        return list(self._spec.empty_required(self._visibility_values(), confirm=confirm))
+        *confirm*, those that should be: "confirm") and are empty now, in the
+        order the form shows them (sections by first appearance - review
+        REQUIRED-4). A hidden field is never among them."""
+        found = {f.key: f for f in self._spec.empty_required(self._visibility_values(), confirm=confirm)}
+        return [
+            found[f.key]
+            for group in self._spec.groups()
+            for f in self._spec.fields_in(group)
+            if f.key in found
+        ]
+
+    def empty_marker(self, key: str) -> "_EmptyMarker | None":
+        """The border drawn over *key*'s editor (None before it was needed)."""
+        return self._markers.get(key)
 
     def is_marked_empty(self, key: str) -> bool:
         """Whether *key*'s editor carries the empty-required border now."""
@@ -423,12 +468,16 @@ class ParamForm(QWidget):
         values = self._visibility_values()
         empty = {f.key for f in self._spec.empty_required(values)}
         empty |= {f.key for f in self._spec.empty_required(values, confirm=True)}
-        border = "{{0}} {{{{ border: 1px solid {0}; }}}}".format(palette.REQUIRED_BORDER)
         for key in self._required_keys:
             field = self._spec.field(key)
             marked = key in empty
-            editor = self.editor(key)
-            editor.setStyleSheet(border.format(editor.metaObject().className()) if marked else "")
+            marker = self._markers.get(key)
+            if marked and marker is None:
+                marker = self._markers[key] = _EmptyMarker(self.editor(key))
+            if marker is not None:
+                marker.setVisible(marked)
+                if marked:
+                    marker.raise_()
             tip = self._base_tips.get(key, "")
             if marked:
                 lead = NEEDED_TEXT if field.must_fill else NEEDED_FOR_MOST_TEXT
@@ -443,6 +492,7 @@ class ParamForm(QWidget):
             collapsed = box.isCheckable() and not box.isChecked()
             hides_one = collapsed and any(f.key in empty for f in self._spec.fields_in(group))
             box.setTitle(group + (REQUIRED_MARK if hides_one else ""))
+        self.marks_changed.emit()
 
     # -- values -------------------------------------------------------------- #
 
