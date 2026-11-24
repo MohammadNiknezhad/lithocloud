@@ -21,6 +21,10 @@ name: Example Engine
 # whenever the engine's behaviour changes.
 version: 1.0.0
 
+# Optional (amendment A3): the engine card's icon, an .svg inside the engine
+# folder. Without it the shell draws a neutral icon.
+# icon: icon.svg
+
 # Optional, shown as a tooltip / description in the shell.
 description: >
   Reference manifest for the studio. Shows every field of schema v1: several
@@ -77,8 +81,9 @@ actions:
       - {key: report, type: report}
       - {key: figure, type: figure}
       # indexed: the engine may list any number of keys '<key><n>' in
-      # outputs.json (residuals1, residuals2, ...), each its own artifact; a
-      # label is then followed by each artifact's number ("Residuals 2").
+      # outputs.json (residuals1, residuals2, ...; <n> at most 18 ASCII
+      # digits), each its own artifact; a label is then followed by each
+      # artifact's number ("Residuals 2").
       - {key: residuals, type: table, indexed: true, label: Residuals}
 
   # -- an action that asks the user questions in a console ------------------

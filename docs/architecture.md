@@ -410,11 +410,12 @@ outputs:
   output warns exactly as before. Registration is otherwise unchanged, except
   that nothing in `outputs.json` can hold the job queue any more: a value
   that is not a path or a list of paths is a warning naming the output
-  (before, a number, `true` or `null` stopped the run's recording and left
-  every queued job waiting; an object registered its keys as file names); an
-  indexed output's key must end in ASCII digits (`scan²` is an undeclared
-  key); a file that cannot be read, or anything else failing while the
-  outputs are registered, is a warning too.
+  (before, a non-zero number, `true` or a list holding something other than
+  a path stopped the run's recording and left every queued job waiting; an
+  object registered its keys as file names); an indexed output's key must
+  end in at most 18 ASCII digits (`scan²` is an undeclared key); a file that
+  cannot be read, or anything else failing while the outputs are
+  registered, is a warning too.
 * **The list** (left zone) has one row per run, newest first (by the latest
   registration time of its results). The newest run is open when the list is
   first shown and when a new run arrives; a run the operator opened or closed
@@ -449,20 +450,22 @@ outputs:
     delimiter chosen from the first lines (comma, tab, semicolon or vertical
     bar), columns sortable (two cells compare as numbers only when both read
     as numbers; no cell is ever changed; a cell longer than 1,000 characters
-    is cut on screen and says how long it is), "empty table" for a 0-byte
-    file, at most 5,000 rows with "showing 5,000 of N rows" and *Open
-    externally*; read as UTF-8 when the first 64 KB show it (a BOM, or UTF-8
-    text) - a stray bad byte then shows as U+FFFD - and, when the first 64 KB
-    are plain ASCII, in the locale's encoding from the first byte that is not
-    UTF-8;
+    is cut on screen and says how long it is; Ctrl+C copies the selected
+    cells' whole values), "empty table" for a 0-byte file, at most 5,000 rows
+    with "showing 5,000 of N rows" and *Open externally*; read as UTF-8 when
+    the file starts with a BOM or its first 64 KB hold UTF-8 text - a stray
+    bad byte then shows as U+FFFD - and, when the first 64 KB are plain
+    ASCII, read again whole in the locale's encoding if a byte that is not
+    UTF-8 turns up later;
   * `.json` / `.jsonl` — a collapsible tree (numbers exactly as the file
     writes them, strings in quotes; a cell longer than 1,000 characters is cut
     and says how long the value is) and a *Raw* tab, filled when it is shown;
-    `.md`, `.log` and a `.txt` that is not a table (or that does not parse as
-    one) — plain text; a file up to 5 MB is shown whole, a larger one by its
+    `.md`, `.log` and a `.txt` that is not a table — plain text; a file up
+    to 5 MB is shown whole, a larger one by its
     first 1 MB, as text, with *Open externally*; in plain text and under Raw a
     line longer than 10,000 characters is cut on screen and says how long it
-    is (a text box repaints a multi-megabyte line in seconds);
+    is (a text box repaints a multi-megabyte line in seconds; copying from
+    the text copies what is shown);
   * point clouds — every file of a `pointcloud` result, and any `.las` /
     `.laz` — are never read: name, size, *Open in CloudCompare*, *Show in
     Explorer*;
