@@ -155,8 +155,11 @@ def test_every_viewer_path_on_the_demo_files(qtbot, finished, demo, view: Result
         return wrapper
 
     with pytest.MonkeyPatch.context() as patcher:   # every Python way of opening a file
+        import numpy
         for owner, name in ((builtins, "open"), (io, "open"), (os, "open"),
-                            (Path, "open"), (Path, "read_bytes"), (Path, "read_text")):
+                            (Path, "open"), (Path, "read_bytes"), (Path, "read_text"),
+                            (numpy, "loadtxt"), (numpy, "genfromtxt"), (numpy, "fromfile"),
+                            (numpy, "load"), (numpy, "memmap")):
             patcher.setattr(owner, name, spy(getattr(owner, name)))
         open_entry(qtbot, view, demo, workspace, "cloud")
     assert not [p for p in opened if p.endswith("points.xyz")], opened

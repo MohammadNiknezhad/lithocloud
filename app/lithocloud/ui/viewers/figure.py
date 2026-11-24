@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -164,7 +163,7 @@ class FigureViewer(QWidget):
         self.zoom_label = QLabel("", self)
         self.size_label = QLabel("", self)
         self.size_label.setStyleSheet("color: gray;")
-        self.size_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.size_label.setMinimumWidth(1)  # shown when there is room, may shrink to nothing
         self.open_button = QPushButton("Open externally", self)
         self.open_button.setToolTip("Open the file with the program Windows uses for it")
 

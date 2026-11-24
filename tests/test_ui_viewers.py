@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from lithocloud.ui import file_actions, settings
@@ -43,7 +44,8 @@ from lithocloud.ui.viewers import (
 )
 from lithocloud.ui.viewers import _common
 from lithocloud.ui.viewers._common import LINE_MAX_CHARS
-from lithocloud.ui.viewers.info import CLOUDCOMPARE_FAILED
+from lithocloud.ui.viewers.info import CLOUDCOMPARE_FAILED, EXPLORER_START_FAILED
+from lithocloud.ui.viewers._common import cut_long_lines, plain_tooltip
 from lithocloud.ui.viewers.record import _children, display_value, read_record
 from lithocloud.ui.viewers.table import read_table, sniff_delimiter
 
@@ -124,6 +126,14 @@ def spy_on_reads(monkeypatch) -> list[str]:
     for name in ("loadtxt", "genfromtxt", "fromfile", "load", "memmap"):
         monkeypatch.setattr(numpy, name, spy(getattr(numpy, name), first))
     return opened
+
+
+def test_explorer_that_cannot_start_says_so(qtbot, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(file_actions, "show_in_explorer", lambda path: False)
+    viewer = shown(qtbot, FileViewer())
+    show_and_wait(qtbot, viewer, write(tmp_path / "m.joblib", "x"), "model")
+    viewer.viewer("info").explorer_button.click()
+    assert viewer.viewer("info").problem_text() == EXPLORER_START_FAILED
 
 
 # --------------------------------------------------------------------------- #
@@ -364,6 +374,14 @@ def test_the_figure_is_fitted_again_when_the_window_is_resized(qtbot, tmp_path: 
     assert viewer.view.scale_factor() == pytest.approx(1.0)
 
 
+def test_the_pixel_size_is_drawn_beside_the_buttons(qtbot, tmp_path: Path) -> None:
+    """Review REG3-1: an 'Ignored' size label got no width at all."""
+    viewer = shown(qtbot, FigureViewer(), 900, 500)
+    load_and_wait(qtbot, viewer, make_png(tmp_path / "f.png", 1920, 1080))
+    assert viewer.size_label.text() == "1920 x 1080 px"
+    assert viewer.size_label.width() >= viewer.size_label.sizeHint().width()
+
+
 def test_a_jpg_is_shown(qtbot, tmp_path: Path) -> None:
     viewer = shown(qtbot, FigureViewer())
     load_and_wait(qtbot, viewer, make_png(tmp_path / "photo.jpg", 64, 48))
@@ -550,6 +568,29 @@ def test_a_cell_longer_than_the_csv_default_limit_reads(qtbot, tmp_path: Path) -
     assert time.perf_counter() - started < 0.5
 
 
+def test_ctrl_c_copies_whole_values_not_the_cut_text(qtbot, tmp_path: Path) -> None:
+    """Review REG3-2: a long WKT cell must paste whole."""
+    wkt = "POLYGON((" + ", ".join("{0} {0}".format(i) for i in range(1_000)) + "))"
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "wkt.csv", 'id,wkt\n7,"' + wkt + '"\n'))
+    assert viewer.shown_rows()[0][1].endswith("characters; the whole value is in the file)")
+    view = viewer.view
+    view.setCurrentIndex(view.model().index(0, 1))
+    view.setFocus()
+    QTest.keyClick(view, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == wkt
+    view.selectAll()
+    assert viewer.copy_selection() == "7\t" + wkt
+
+
+def test_a_short_cell_has_its_tooltip_too(qtbot, tmp_path: Path) -> None:
+    """Review REG3-3: a short cell in a narrow column is elided as well."""
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "s.csv", "a,b\nok,1\n"))
+    model = viewer.view.model()
+    assert model.data(model.index(0, 0), Qt.ItemDataRole.ToolTipRole) == "ok"
+
+
 def test_a_cell_tooltip_is_shown_as_written(qtbot, tmp_path: Path) -> None:
     viewer = shown(qtbot, TableViewer())
     cell = "<b>bold?</b> and &lt; and a long enough text to get a tooltip"
@@ -572,6 +613,35 @@ def test_a_file_that_shows_itself_as_utf8_stays_utf8(qtbot, tmp_path: Path) -> N
     assert viewer.header_labels() == ["n", "place"]
     assert viewer.shown_rows()[0][1].startswith("Montr\u00e9al")
     assert viewer.shown_rows()[-1] == ["2000", "caf\ufffd"]
+
+
+def test_a_bom_decides_even_with_a_bad_byte_in_the_head(qtbot, tmp_path: Path) -> None:
+    """Review REG3-5: a small 'CSV UTF-8' export with one stray byte."""
+    path = tmp_path / "small_bom.csv"
+    path.write_bytes(b"\xef\xbb\xbfnom,ville\n" + "Montr\u00e9al,Qu\u00e9bec\n".encode("utf-8") + b"caf\xe9,x\n")
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, path)
+    assert viewer.header_labels() == ["nom", "ville"]
+    assert viewer.shown_rows() == [["Montr\u00e9al", "Qu\u00e9bec"], ["caf\ufffd", "x"]]
+
+
+def test_a_non_ascii_byte_cut_at_the_head_edge_is_no_evidence_of_utf8(qtbot, tmp_path: Path) -> None:
+    """Review REG3-4: a cp1252 byte in the head's last 3 bytes."""
+    encoding = locale.getpreferredencoding(False)
+    if encoding.replace("-", "").lower() in ("utf8", "utf8sig"):
+        pytest.skip("the locale encoding is UTF-8 here")
+    ascii_rows = "n,v\n" + "".join("{0},{1}\n".format(i, "a" * 20) for i in range(5_000))
+    head = ascii_rows.encode("ascii")[: _common.SNIFF_BYTES - 6]
+    head = head[: head.rfind(b"\n") + 1]
+    pad = b"x" * (_common.SNIFF_BYTES - 8 - len(head)) + b"\n"
+    body = head + pad + "1,caf\u00e9\n2,Montr\u00e9al\n".encode(encoding)
+    assert body.index(b"\xe9") == _common.SNIFF_BYTES - 2              # in the head's last 3 bytes
+    path = tmp_path / "edge.csv"
+    path.write_bytes(body)
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, path)
+    assert viewer.table_data().encoding == encoding
+    assert viewer.shown_rows()[-1] == ["2", "Montr\u00e9al"]
 
 
 def test_a_late_non_utf8_byte_switches_the_whole_table_to_the_locale(qtbot, tmp_path: Path) -> None:
@@ -748,6 +818,43 @@ def test_a_long_value_is_cut_in_its_cell_but_not_changed(qtbot, tmp_path: Path) 
     line = json.dumps({"blob": blob, "k": 1})
     assert viewer.raw_text() == line[:LINE_MAX_CHARS] + " ... [line cut on screen: {0:,} characters]".format(len(line))
     assert "1 line longer than 10,000 characters cut on screen" in viewer.status_text()
+
+
+def test_the_more_row_does_not_send_the_operator_to_raw(qtbot, tmp_path: Path) -> None:
+    """Review REG3-6: Raw cuts long lines, so it cannot show 'the rest'."""
+    viewer = shown(qtbot, RecordViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "many.json", json.dumps(list(range(1_200)))))
+    more = viewer.tree.invisibleRootItem().child(TREE_MAX_CHILDREN)
+    assert (more.text(0), more.text(1)) == ("... 200 more", "Open externally shows them all")
+
+
+def test_lines_are_counted_the_way_the_text_box_draws_them() -> None:
+    """Review REG3-7: CR-only files and CRLF line lengths."""
+    cr_only = "\r".join("line {0}".format(i) for i in range(3_000))
+    assert cut_long_lines(cr_only) == (cr_only, 0)
+    crlf = "y" * LINE_MAX_CHARS + "\r\nshort\r\n"
+    assert cut_long_lines(crlf) == (crlf, 0)                     # exactly the limit: not cut
+    long_crlf = "z" * (LINE_MAX_CHARS + 5) + "\r\nnext"
+    shown_text, cut = cut_long_lines(long_crlf)
+    assert cut == 1
+    assert shown_text == "z" * LINE_MAX_CHARS + " ... [line cut on screen: 10,005 characters]\r\nnext"
+
+
+def test_an_escaped_tooltip_keeps_one_break_per_line_break() -> None:
+    """Review REG3-10: CRLF used to give double line spacing."""
+    tip = plain_tooltip("first\r\nR&D second\rthird\nfourth")
+    assert "\r" not in tip
+    assert tip.count("<br>") == 3
+
+
+def test_the_operators_key_column_width_is_kept(qtbot, tmp_path: Path) -> None:
+    """Review REG3-8: expanding a node snapped the dragged column back."""
+    viewer = shown(qtbot, RecordViewer(), 900, 500)
+    data = {"set_{0}".format(i): {"inner_key_{0}".format(j): j for j in range(3)} for i in range(3)}
+    load_and_wait(qtbot, viewer, write(tmp_path / "sets.json", json.dumps(data)))
+    viewer.tree.header().resizeSection(0, 420)                    # the operator drags it
+    viewer.tree.topLevelItem(0).setExpanded(True)
+    assert viewer.tree.columnWidth(0) == 420
 
 
 def test_only_the_children_shown_are_built() -> None:

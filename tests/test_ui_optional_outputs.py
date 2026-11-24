@@ -185,6 +185,33 @@ def test_an_outputs_json_too_deep_to_read_is_a_warning(qtbot, tmp_path: Path) ->
     assert is_done(run_dir)
 
 
+def test_any_failure_while_registering_is_a_warning_and_the_queue_goes_on(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    """Review REG3-9: the catch-all around the registration itself."""
+    from lithocloud.ui import job_runner
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("unforeseen")
+
+    monkeypatch.setattr(job_runner.core_artifacts, "write_provenance", boom)
+    folder = tmp_path / "engines" / "stub"
+    folder.mkdir(parents=True)
+    (folder / "engine.yaml").write_text(STUB_YAML, encoding="utf-8")
+    (folder / "stub.py").write_text(STUB_SCRIPT, encoding="utf-8")
+    engine = load_manifest(folder)
+    runner = JobRunner(tmp_path / "ws")
+    lines: list[str] = []
+    finished: list[bool] = []
+    runner.job_log.connect(lines.append)
+    runner.job_finished.connect(lambda job, code, ok: finished.append(ok))
+    runner.submit(JobRequest(engine=engine, action=engine.action("some")))
+    runner.submit(JobRequest(engine=engine, action=engine.action("none_optional")))
+    qtbot.waitUntil(lambda: len(finished) == 2, timeout=TIMEOUT_MS)
+    assert finished == [True, True]                              # the second job ran
+    assert "WARNING: the outputs could not be registered - RuntimeError('unforeseen')" in lines
+
+
 def test_the_run_still_completes(qtbot, tmp_path: Path) -> None:
     ok, _lines, workspace = run_stub(qtbot, tmp_path, "none_optional")
     (run_dir,) = (workspace / "runs").iterdir()

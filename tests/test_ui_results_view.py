@@ -149,7 +149,7 @@ def double_click(widget, item) -> None:
 
 
 def spy_on_reads(monkeypatch) -> list[str]:
-    """Record every Python-level way of opening a file (see test_ui_viewers)."""
+    """Record the usual ways of reading a file (see test_ui_viewers)."""
     opened: list[str] = []
 
     def spy(real):
@@ -163,6 +163,9 @@ def spy_on_reads(monkeypatch) -> list[str]:
     monkeypatch.setattr(os, "open", spy(os.open))
     for name in ("open", "read_bytes", "read_text"):
         monkeypatch.setattr(Path, name, spy(getattr(Path, name)))
+    import numpy
+    for name in ("loadtxt", "genfromtxt", "fromfile", "load", "memmap"):
+        monkeypatch.setattr(numpy, name, spy(getattr(numpy, name)))
     return opened
 
 
@@ -532,6 +535,10 @@ def test_double_click_opens_the_results_tab_with_the_first_file_selected(qtbot, 
     view = window.results_view                           # review REG-CONFORMANCE-8
     wanted = min(view.file_list.sizeHintForColumn(0) + 2 * view.file_list.frameWidth() + 12, 320)
     qtbot.waitUntil(lambda: view.file_list.width() >= min(wanted, 320) - 2, timeout=TIMEOUT_MS)
+
+
+def test_a_drag_never_hides_the_file_list(qtbot, view) -> None:
+    assert not view._body.isCollapsible(0)
 
 
 def test_the_operators_drag_of_the_file_list_is_kept(qtbot, view, engines, workspace) -> None:

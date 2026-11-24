@@ -27,6 +27,7 @@ from lithocloud.core import ArtifactError, ResultEntry
 from lithocloud.core.results import run_name
 
 from .viewers import FileViewer
+from .viewers._common import plain_tooltip
 
 __all__ = ["PLACEHOLDER_TEXT", "ResultsView"]
 
@@ -78,6 +79,7 @@ class ResultsView(QWidget):
         self._body.setStretchFactor(0, 0)
         self._body.setStretchFactor(1, 1)
         self._body.setSizes([180, 620])
+        self._body.setCollapsible(0, False)  # a drag never hides the list for good
         # the operator's own drag of the file list wins over the automatic
         # width for the rest of the session (review NEW-LIST-2)
         self._list_dragged = False
@@ -129,7 +131,7 @@ class ResultsView(QWidget):
             exists = path.is_file()
             item = QListWidgetItem(name if exists else "{0} (missing)".format(name))
             item.setData(_PATH_ROLE, str(path))
-            item.setToolTip(str(path))
+            item.setToolTip(plain_tooltip(str(path)))
             self.file_list.addItem(item)
         self.file_list.blockSignals(False)
         self.file_list.setVisible(self.file_list.count() > 1)

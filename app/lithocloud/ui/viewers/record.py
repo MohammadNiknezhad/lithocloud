@@ -143,7 +143,8 @@ def read_record(
     if raw.truncated:
         data.problem = (
             "Too large to show as a tree ({0}; the limit is {1}). The first {2} "
-            "is under Raw; Open externally shows the whole file.".format(
+            "is under Raw, long lines cut; Open externally shows the whole "
+            "file.".format(
                 human_size(raw.size), human_size(max_bytes), human_size(head_bytes)
             )
         )
@@ -167,7 +168,10 @@ def read_record(
     try:
         data.value = _loads(raw.source)
     except json.JSONDecodeError as exc:
-        data.problem = "Not valid JSON: {0}. The text is under Raw.".format(_json_reason(exc))
+        data.problem = (
+            "Not valid JSON: {0}. The text is under Raw, long lines cut; Open "
+            "externally shows the whole file.".format(_json_reason(exc))
+        )
     return data
 
 
@@ -373,6 +377,10 @@ class RecordViewer(QWidget):
         self._next_node = 0
         self._raw_text = ""
         self._raw_filled = True
+        # the operator's own width of the Key column wins over the automatic
+        # one for the rest of the session (review REG3-8)
+        self._key_dragged = False
+        self._sizing_keys = False
         self._read = BackgroundRead(self)
         self._read.finished.connect(self._on_read)
 
@@ -385,6 +393,7 @@ class RecordViewer(QWidget):
         self.tree.setUniformRowHeights(True)
         self.tree.itemExpanded.connect(self._on_expanded)
         self.tree.setMinimumWidth(0)
+        self.tree.header().sectionResized.connect(self._on_key_column_resized)
         self.tree_message = QLabel("", self)
         self.tree_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tree_message.setWordWrap(True)
@@ -512,12 +521,23 @@ class RecordViewer(QWidget):
             self.raw.setPlainText(self._raw_text)
             self._raw_filled = True
 
+    def _on_key_column_resized(self, column: int, _old: int, _new: int) -> None:
+        if column == 0 and not self._sizing_keys:
+            self._key_dragged = True
+
     def _size_key_column(self) -> None:
         """Wide enough for the keys shown (deeper ones included once
-        expanded), at least 160 px, at most half the tree."""
-        self.tree.resizeColumnToContents(0)
-        cap = max(160, self.tree.viewport().width() // 2)
-        self.tree.setColumnWidth(0, max(160, min(self.tree.columnWidth(0), cap)))
+        expanded), at least 160 px, at most half the tree - unless the
+        operator has set the width."""
+        if self._key_dragged:
+            return
+        self._sizing_keys = True
+        try:
+            self.tree.resizeColumnToContents(0)
+            cap = max(160, self.tree.viewport().width() // 2)
+            self.tree.setColumnWidth(0, max(160, min(self.tree.columnWidth(0), cap)))
+        finally:
+            self._sizing_keys = False
 
     def _reset_tree(self) -> None:
         self.tree.clear()
@@ -546,7 +566,7 @@ class RecordViewer(QWidget):
         if total > len(entries):
             more = QTreeWidgetItem([
                 "... {0:,} more".format(total - len(entries)),
-                "see Raw, or Open externally",
+                "Open externally shows them all",
             ])
             more.setFlags(Qt.ItemFlag.ItemIsEnabled)
             items.append(more)

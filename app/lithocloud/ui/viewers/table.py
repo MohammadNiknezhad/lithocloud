@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QObject, Qt, Signal
+from PySide6.QtGui import QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
@@ -57,8 +58,6 @@ DELIMITERS = (",", "\t", ";", "|")
 _DELIMITER_NAMES = {",": "comma", "\t": "tab", ";": "semicolon", "|": "vertical bar"}
 #: how often (rows) a long read looks whether a newer file replaced it
 _CANCEL_CHECK_EVERY = 1_000
-#: a cell longer than this gets a tooltip with its first 2,000 characters
-_TIP_FROM = 40
 #: a column is never sized wider than this many characters (the operator can
 #: drag it wider), and at most this many columns are sized
 _WIDTH_CHARS = 50
@@ -225,7 +224,9 @@ def read_table(
         return TableData(not_table=True, delimiter=delimiter)
 
     options = dict(delimiter=delimiter, max_rows=max_rows, max_chars=max_chars, cancelled=cancelled)
-    shows_utf8 = head.startswith(b"\xef\xbb\xbf") or any(byte >= 0x80 for byte in head)
+    # a character cut at the end of the head is no evidence (review REG3-4)
+    evidence = head if complete else head[:-3]
+    shows_utf8 = head.startswith(b"\xef\xbb\xbf") or any(byte >= 0x80 for byte in evidence)
     try:
         if encoding == "utf-8-sig" and not shows_utf8:
             try:
@@ -290,7 +291,7 @@ class _TableModel(QAbstractTableModel):
             return cell_text(self._cell(self._order[index.row()], index.column()))
         if role == Qt.ItemDataRole.ToolTipRole:
             text = self._cell(self._order[index.row()], index.column())
-            return plain_tooltip(text[:2_000]) if len(text) > _TIP_FROM else None
+            return plain_tooltip(text[:2_000]) if text else None
         return None
 
     def full_cell(self, row: int, column: int) -> str:
@@ -333,6 +334,20 @@ class _TableModel(QAbstractTableModel):
 # --------------------------------------------------------------------------- #
 
 
+class _CopyWholeValues(QObject):
+    """Ctrl+C on the grid copies the cells' whole values."""
+
+    def __init__(self, viewer: "TableViewer") -> None:
+        super().__init__(viewer)
+        self._viewer = viewer
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Copy):
+            self._viewer.copy_selection()
+            return True
+        return False
+
+
 class TableViewer(QWidget):
     """Shows one table. ``load(path)`` reads on a worker thread; ``loaded`` is
     emitted when the read has ended. With ``require_table`` (a .txt) a file
@@ -368,6 +383,10 @@ class TableViewer(QWidget):
         self.view.setWordWrap(False)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.view.horizontalHeader().setSortIndicatorShown(True)
+        # Ctrl+C copies the whole values, never the cut text on screen
+        # (review REG3-2: a long WKT cell must paste whole)
+        self._copy_filter = _CopyWholeValues(self)
+        self.view.installEventFilter(self._copy_filter)
         self._model = _TableModel(TableData(), self)
         self.view.setModel(self._model)
 
@@ -436,6 +455,21 @@ class TableViewer(QWidget):
     def header_labels(self) -> list[str]:
         model = self.view.model()
         return [model.headerData(c, Qt.Orientation.Horizontal) for c in range(model.columnCount())]
+
+    def copy_selection(self) -> str:
+        """Put the selected cells' whole values on the clipboard - a tab
+        between cells, a line break between rows - and return the text."""
+        indexes = sorted(self.view.selectedIndexes(), key=lambda i: (i.row(), i.column()))
+        if not indexes:
+            current = self.view.currentIndex()
+            indexes = [current] if current.isValid() else []
+        rows: dict[int, list[str]] = {}
+        for index in indexes:
+            rows.setdefault(index.row(), []).append(self._model.full_cell(index.row(), index.column()))
+        text = "\n".join("\t".join(cells) for _row, cells in sorted(rows.items()))
+        if text:
+            QGuiApplication.clipboard().setText(text)
+        return text
 
     def open_externally(self) -> bool:
         done = self._path is not None and file_actions.open_externally(self._path)

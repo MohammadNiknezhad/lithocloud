@@ -22,6 +22,7 @@ OTHER_NOTE = "LithoCloud has no viewer for this kind of file."
 NO_CLOUDCOMPARE_TIP = "Set the CloudCompare path in File > Settings first"
 CLOUDCOMPARE_FAILED = file_actions.CLOUDCOMPARE_FAILED_TEXT
 EXPLORER_FAILED = file_actions.MISSING_FILE_TEXT
+EXPLORER_START_FAILED = "Explorer could not be started."
 
 
 class FileInfoView(QWidget):
@@ -110,8 +111,11 @@ class FileInfoView(QWidget):
         return self.problem_label.text()
 
     def show_in_explorer(self) -> bool:
-        done = self._path is not None and file_actions.show_in_explorer(self._path)
-        self.problem_label.setText("" if done else EXPLORER_FAILED)
+        if self._path is None or not self._path.exists():
+            self.problem_label.setText(EXPLORER_FAILED)
+            return False
+        done = file_actions.show_in_explorer(self._path)
+        self.problem_label.setText("" if done else EXPLORER_START_FAILED)
         return done
 
     def open_in_cloudcompare(self) -> bool:

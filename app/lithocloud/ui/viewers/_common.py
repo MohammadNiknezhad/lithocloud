@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import locale
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -150,7 +151,10 @@ def text_encoding(head: bytes, *, complete: bool) -> str:
     """UTF-8 (a BOM dropped) when *head* decodes as UTF-8, else the locale's
     encoding - the one Python and the engines write with by default on
     Windows. *complete* says *head* is the whole file; otherwise a character
-    cut at the end of the head does not count against UTF-8."""
+    cut at the end of the head does not count against UTF-8. A BOM decides
+    by itself: the file is UTF-8 (review REG3-5)."""
+    if head.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
     try:
         head.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -177,20 +181,27 @@ def cell_text(text: str, limit: int = VALUE_MAX_CHARS) -> str:
     )
 
 
+#: what a text box starts a new line at: CR LF, CR, LF and U+2029
+_LINE_BREAK = re.compile("(\r\n|\r|\n|\u2029)")
+
+
 def cut_long_lines(text: str, limit: int = LINE_MAX_CHARS) -> tuple[str, int]:
     """``(text on screen, lines cut)``: every line longer than *limit* is cut
-    there and marked with its length; every other line is left exactly."""
+    there and marked with its length; every other line, and every line
+    break, is left exactly. Lines are counted the way the text box draws
+    them - CR-only files included (review REG3-7)."""
     if len(text) <= limit:
         return text, 0
-    lines = text.split("\n")
+    parts = _LINE_BREAK.split(text)  # lines at even places, breaks at odd ones
     cut = 0
-    for index, line in enumerate(lines):
+    for index in range(0, len(parts), 2):
+        line = parts[index]
         if len(line) > limit:
-            lines[index] = "{0} ... [line cut on screen: {1:,} characters]".format(
+            parts[index] = "{0} ... [line cut on screen: {1:,} characters]".format(
                 line[:limit], len(line)
             )
             cut += 1
-    return ("\n".join(lines), cut) if cut else (text, 0)
+    return ("".join(parts), cut) if cut else (text, 0)
 
 
 def plain_tooltip(text: str) -> str:
@@ -199,8 +210,9 @@ def plain_tooltip(text: str) -> str:
     '<' or '&' is escaped into a paragraph that keeps its line breaks."""
     if "<" not in text and "&" not in text:
         return text
+    lines = text.replace("\r\n", "\n").replace("\r", "\n")  # one break each (review REG3-10)
     return "<p style='white-space:pre-wrap'>{0}</p>".format(
-        html.escape(text).replace("\n", "<br>")
+        html.escape(lines).replace("\n", "<br>")
     )
 
 
