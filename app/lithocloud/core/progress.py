@@ -8,23 +8,23 @@ shown as written.
 ::
 
     progress:
-      file: "*/progress.json"   # glob relative to the run folder ('**' allowed);
+      file: "*/status.json"     # glob relative to the run folder ('**' allowed);
                                 # the newest matching file wins
-      schema: progress-1        # the file's "schema" value must equal this
+      schema: status-1          # the file's "schema" value must equal this
       poll_ms: 1000             # 250..5000, default 1000
       fields:                   # display slot -> key in the file
         state: state            # required
-        stage: stage
-        step: task
-        sub: method
+        stage: phase
+        step: activity
+        sub: variant
         fraction: fraction      # a number 0..1; null or absent -> busy bar
         done: done
         total: total
-        detail: detail
-        elapsed_s: elapsed_s
-        updated: updated
-      terminal: [finished, failed]   # state values after which polling stops
-      stages: [ingest, facets]       # optional: "stage i of n"
+        detail: note
+        elapsed_s: seconds
+        updated: written_at
+      terminal: [done, error]   # state values after which polling stops
+      stages: [prepare, compute, write]   # optional: "stage i of n"
 
 The file never decides a run's result - the exit code alone does. A missing,
 partial, unreadable or wrong-schema file keeps the last good reading; the
@@ -100,6 +100,12 @@ def _check_glob(pattern: Any) -> str:
             "'file' {0!r} must be relative to the run folder, inside it (no "
             "absolute path, no '..')".format(pattern)
         )
+    last = pattern.replace("\\", "/").split("/")[-1]
+    if last in ("", ".", "**"):
+        raise ProgressError(
+            "'file' {0!r} must end in a file name or a file-name pattern, e.g. "
+            "\"*/status.json\" - it names a folder".format(pattern)
+        )
     return pattern
 
 
@@ -118,7 +124,7 @@ class ProgressSpec:
     def from_dict(cls, data: Any) -> "ProgressSpec":
         if not isinstance(data, Mapping):
             raise ProgressError("must be a mapping of file, schema, fields, terminal ...")
-        unknown = sorted(set(data) - set(_KEYS))
+        unknown = sorted(str(key) for key in data if key not in _KEYS)
         if unknown:
             raise ProgressError(
                 "unknown key(s) {0} (allowed: {1})".format(", ".join(unknown), ", ".join(_KEYS))
@@ -251,7 +257,7 @@ def find_progress_file(run_dir: Path, pattern: str) -> Path | None:
             candidate = (stat.st_mtime, str(path), path)
             if newest is None or candidate[:2] > newest[:2]:
                 newest = candidate
-    except (OSError, ValueError, NotImplementedError):
+    except Exception:  # noqa: BLE001 - a status display never raises
         return None
     return newest[2] if newest else None
 
@@ -267,7 +273,7 @@ def read_snapshot(path: Path, spec: ProgressSpec) -> ProgressSnapshot | None:
         with open(path, "rb") as handle:
             raw = handle.read(MAX_PROGRESS_BYTES + 1)
         data = json.loads(raw.decode("utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
+    except Exception:  # noqa: BLE001 - missing, locked, partial, too deep: keep the last
         return None
     if not isinstance(data, dict) or data.get("schema") != spec.schema:
         return None

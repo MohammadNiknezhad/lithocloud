@@ -141,6 +141,31 @@ def test_a_long_text_is_elided_with_the_whole_text_in_the_tooltip(display, tmp_p
     assert label.shown_text().endswith("…") and len(label.shown_text()) < len(long_detail)
 
 
+def test_odd_values_never_break_the_display_or_the_job_end(display, tmp_path: Path) -> None:
+    """Review PROGRESS-2: Infinity is legal JSON for Python; a value that
+    cannot be shown keeps the display, and stop() always stops polling."""
+    (tmp_path / "native").mkdir()
+    (tmp_path / "native" / "progress.json").write_text(
+        '{"schema": "demo-1", "state": "running", "elapsed_s": Infinity, "done": 1e400, "total": 2}',
+        encoding="utf-8",
+    )
+    display.start(tmp_path, SPEC)
+    assert display.elapsed_label.text() == "elapsed Infinity"
+    assert display.counts_label.text() == "Infinity / 2"
+    summary = display.stop()
+    assert not display.is_polling() and not display.isVisible()
+    assert summary.startswith("running")
+
+
+def test_poll_ms_reaches_the_timer_and_a_terminal_state_is_not_read_again(display, tmp_path: Path) -> None:
+    write(tmp_path, state="finished", stage="write")
+    display.start(tmp_path, SPEC)
+    assert display._timer.interval() == SPEC.poll_ms == 250
+    assert not display.is_polling()
+    write(tmp_path, state="running", stage="count")                     # after the terminal state
+    assert display.stop().startswith("finished")                       # stop() did not read it
+
+
 def test_values_are_never_reworded() -> None:
     assert as_written("1.50") == "1.50" and as_written(1.5) == "1.5" and as_written(True) == "true"
     assert as_written([1, 2]) == "[1, 2]" and as_written(None) == "null"
@@ -167,6 +192,21 @@ def test_a_job_without_a_block_shows_no_display(panel: JobPanel, tmp_path: Path)
     assert not panel.progress_display.isVisible()
     panel.job_finished()
     assert panel.last_progress("run") is None
+
+
+def test_a_job_without_a_block_never_inherits_the_last_state(panel: JobPanel, tmp_path: Path) -> None:
+    """Review PROGRESS-1: the labels of the previous progress job leaked."""
+    first = tmp_path / "first"
+    write(first, state="finished", stage="write", fraction=1, done=2, total=2)
+    panel.job_started("first", 0, run_dir=first, progress=SPEC)
+    panel.job_finished()
+    assert panel.last_progress("first").startswith("finished")
+    panel.job_started("second", 0, run_dir=tmp_path / "second", progress=None)
+    panel.job_finished()
+    assert panel.last_progress("second") is None
+    panel.job_started("third", 0, run_dir=tmp_path / "third", progress=SPEC)   # a block, no file
+    panel.job_finished()
+    assert panel.last_progress("third") is None
 
 
 def test_the_last_state_stays_in_the_history_tooltip(panel: JobPanel, tmp_path: Path) -> None:

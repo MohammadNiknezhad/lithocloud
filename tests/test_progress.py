@@ -309,6 +309,51 @@ def test_a_bool_is_never_a_schema_number(tmp_path: Path) -> None:
     assert read_snapshot(path, spec).state == "running"
 
 
+@pytest.mark.parametrize("pattern", [".", "**", "sub/", "**/", "native\\\\"])
+def test_a_glob_that_names_a_folder_is_refused(pattern: str) -> None:
+    """Review PROGRESS-4: such a glob never names a file ('.' even raised)."""
+    with pytest.raises(ProgressError, match="must end in a file name"):
+        ProgressSpec.from_dict({"file": pattern, "schema": "s", "fields": {"state": "s"}, "terminal": []})
+
+
+@pytest.mark.parametrize("extra, shown", [("1: x", "1"), ("yes: y", "True")])
+def test_a_key_that_is_not_text_is_a_clear_error(tmp_path: Path, extra: str, shown: str) -> None:
+    """Review PROGRESS-5: YAML reads 1: or yes: as a number / a bool."""
+    message = refused(tmp_path, "    progress: {file: p.json, schema: s, fields: {state: st}, terminal: [], " + extra + "}\n")
+    assert "action 'a': progress: unknown key(s) " + shown + " (allowed:" in message
+
+
+def test_an_unreadable_file_keeps_the_last_reading(tmp_path: Path, monkeypatch) -> None:
+    """Brief item 2 (review TESTS-4): an OSError while reading never raises."""
+    from lithocloud.core import progress
+
+    write_progress(tmp_path, record(stage="ingest"))
+    reader = ProgressReader(tmp_path, SPEC)
+    good = reader.poll()
+
+    def locked(*_args, **_kwargs):
+        raise PermissionError(13, "being used by another process")
+
+    monkeypatch.setattr(progress, "open", locked, raising=False)
+    assert reader.poll() is good
+
+
+def test_the_size_limit_itself_refuses_a_large_file(tmp_path: Path) -> None:
+    """Valid JSON followed by padding: only the size check refuses it."""
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps(record()) + " " * (MAX_PROGRESS_BYTES + 10), encoding="utf-8")
+    assert read_snapshot(path, SPEC) is None
+    path.write_text(json.dumps(record()) + " " * 100, encoding="utf-8")
+    assert read_snapshot(path, SPEC).state == "running"
+
+
+def test_odd_json_values_are_read_without_raising(tmp_path: Path) -> None:
+    write_progress(tmp_path, '{"schema": "progress-1", "state": "running", "elapsed_s": Infinity, '
+                             '"fraction": NaN, "detail": ' + "[" * 2000 + "]" * 2000 + "}")
+    snapshot = ProgressReader(tmp_path, SPEC).poll()
+    assert snapshot is None or snapshot.fraction() is None
+
+
 def test_from_dict_refuses_a_non_mapping() -> None:
     with pytest.raises(ProgressError, match="must be a mapping"):
         ProgressSpec.from_dict("p.json")

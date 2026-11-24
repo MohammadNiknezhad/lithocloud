@@ -17,11 +17,12 @@ driven mode will call while a question waits.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
 
 from lithocloud.core import ProgressReader, ProgressSnapshot, ProgressSpec
 
@@ -36,19 +37,27 @@ _SEP = "  ·  "
 
 def as_written(value: Any) -> str:
     """A value of the file as text, unchanged: a string as it is, anything
-    else as JSON writes it (numbers, true / false, lists)."""
+    else as JSON writes it (numbers, true / false, lists). Never raises."""
     if isinstance(value, str):
         return value
     try:
         return json.dumps(value, ensure_ascii=False)
-    except (TypeError, ValueError):
-        return str(value)
+    except Exception:  # noqa: BLE001 - too deep, not JSON: say so plainly
+        try:
+            return str(value)
+        except Exception:  # noqa: BLE001
+            return "(cannot be shown)"
 
 
 def format_elapsed(value: Any) -> str:
-    """Seconds as m:ss (h:mm:ss from an hour); a value that is not a number
-    is shown as written."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
+    """Seconds as m:ss (h:mm:ss from an hour); a value that is not a finite,
+    non-negative number is shown as written (review PROGRESS-2)."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
         return as_written(value)
     seconds = int(value)
     hours, rest = divmod(seconds, 3600)
@@ -81,9 +90,10 @@ class ProgressDisplay(QWidget):
         self.detail_label.setStyleSheet("color: gray;")
         self.bar = QProgressBar(self)
         self.bar.setTextVisible(False)
-        self.counts_label = QLabel("", self)
+        # every text of the file may be long: all elide (review PROGRESS-6)
+        self.counts_label = ElidedLabel("", self)
         self.waiting_label = ElidedLabel("", self)
-        self.elapsed_label = QLabel("", self)
+        self.elapsed_label = ElidedLabel("", self)
         self.updated_label = ElidedLabel("", self)
         for label in (self.elapsed_label, self.updated_label):
             label.setStyleSheet("color: gray;")
@@ -123,26 +133,34 @@ class ProgressDisplay(QWidget):
         self.poll_now()
 
     def stop(self) -> str:
-        """The job ended: read once more unless a terminal state was already
-        shown, stop polling, hide; return the last state as one line ('' when
-        the file was never read)."""
-        if self._reader is not None and not self._reader.finished:
-            self._reader.poll()
-            self._render(self._reader.last)
+        """The job ended: stop polling, read once more unless a terminal state
+        was already shown, hide, clear; return the last state as one line -
+        '' for a job that never started the display or whose file was never
+        read (review PROGRESS-1: a job without a block must not inherit the
+        previous job's state). Never raises."""
         self._timer.stop()
-        summary = self.summary_text()
+        if self._reader is None:
+            self._clear()
+            self.setVisible(False)
+            return ""
+        if not self._reader.finished:
+            self._reader.poll()
+            self._safe_render(self._reader.last)
+        summary = self.summary_text() if self._reader.last is not None else ""
         self._reader = None
         self._spec = None
         self._waiting = None
+        self._clear()
         self.setVisible(False)
         return summary
 
     def poll_now(self) -> None:
-        """Read the file once and show it (the timer calls this)."""
+        """Read the file once and show it (the timer calls this). Never
+        raises: a value that cannot be shown keeps the last display."""
         if self._reader is None:
             return
         snapshot = self._reader.poll()
-        self._render(snapshot)
+        self._safe_render(snapshot)
         if self._reader.finished:
             self._timer.stop()
         self.updated.emit()
@@ -157,7 +175,7 @@ class ProgressDisplay(QWidget):
         """While *text* is set, it replaces the bar (a waiting question);
         None brings the bar back."""
         self._waiting = text or None
-        self._render(self.snapshot())
+        self._safe_render(self.snapshot())
 
     def waiting_text(self) -> str | None:
         return self._waiting
@@ -183,6 +201,12 @@ class ProgressDisplay(QWidget):
             label.setText("")
         self.bar.setVisible(False)
         self.waiting_label.setVisible(False)
+
+    def _safe_render(self, snapshot: ProgressSnapshot | None) -> None:
+        try:
+            self._render(snapshot)
+        except Exception:  # noqa: BLE001 - keep the last display, never break job end
+            pass
 
     def _render(self, snapshot: ProgressSnapshot | None) -> None:
         if snapshot is None or self._spec is None:
