@@ -282,10 +282,13 @@ def test_a_field_in_a_group_just_opened_is_scrolled_into_view(qtbot, tmp_path: P
     """Review REQUIRED-2: the scroll ran before the opened group was laid out."""
     fields = [{"key": "row{0}".format(i), "label": "Row {0}".format(i), "type": "str", "default": "x"}
               for i in range(40)]
-    fields.append({"key": "operator", "label": "Operator", "type": "str", "default": "",
-                   "required": True, "group": "Advanced", "collapsed": True})
+    fields.append({"key": "adv0", "label": "Adv 0", "type": "str", "default": "y",
+                   "group": "Advanced", "collapsed": True})
     fields.extend({"key": "adv{0}".format(i), "label": "Adv {0}".format(i), "type": "str",
-                   "default": "y", "group": "Advanced"} for i in range(10))
+                   "default": "y", "group": "Advanced"} for i in range(1, 15))
+    # last in the group: only a scroll made after the group is laid out reaches it
+    fields.append({"key": "operator", "label": "Operator", "type": "str", "default": "",
+                   "required": True, "group": "Advanced"})
     folder = tmp_path / "engines" / "long"
     write_manifest(folder, 'id: long\nname: Long\nversion: "1.0"\n'
                    "actions: [{id: run, label: Run, params: params_run.json}]\n"
@@ -301,6 +304,9 @@ def test_a_field_in_a_group_just_opened_is_scrolled_into_view(qtbot, tmp_path: P
         top = target.mapTo(viewport, QPoint(0, 0)).y()
         return 0 <= top and top + target.height() <= viewport.height()
 
+    # right after the click the old geometry still looks in view; the opened
+    # group's layout runs in the next events and moves the field down
+    qtbot.wait(250)
     qtbot.waitUntil(in_view, timeout=2_000)
 
 

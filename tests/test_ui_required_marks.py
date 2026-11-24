@@ -7,7 +7,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QImage
 
 from lithocloud.core import ParamSpec
 from lithocloud.ui import palette, settings
@@ -77,6 +78,26 @@ def test_the_empty_border_comes_and_goes_with_the_value(form: ParamForm) -> None
     assert not form.is_marked_empty("site") and not marker_shown(form, "site")
     editor.setText("   ")                                         # blank after trimming = empty
     assert form.is_marked_empty("site") and marker_shown(form, "site")
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0])
+def test_all_four_lines_are_painted_inside_the_editor(form: ParamForm, scale: float) -> None:
+    """Review REG-4 and TESTS-5(c): the border is really painted, and at a
+    fractional display scale the right and bottom lines reach the edge too."""
+    marker = form.empty_marker("site")
+    marker.resize(40, 20)
+    width, height = round(40 * scale), round(20 * scale)
+    image = QImage(width, height, QImage.Format.Format_ARGB32)
+    image.setDevicePixelRatio(scale)
+    image.fill(Qt.GlobalColor.transparent)
+    marker.render(image)
+    red = marker.color.rgb()
+    edges = {
+        "left": image.pixel(0, height // 2), "right": image.pixel(width - 1, height // 2),
+        "top": image.pixel(width // 2, 0), "bottom": image.pixel(width // 2, height - 1),
+    }
+    assert {name: pixel == red for name, pixel in edges.items()} == dict.fromkeys(edges, True)
+    assert image.pixel(width // 2, height // 2) != red                   # the middle stays clear
 
 
 def test_the_border_keeps_the_editors_native_frame_and_size(form: ParamForm) -> None:

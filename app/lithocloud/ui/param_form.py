@@ -55,7 +55,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -140,7 +140,9 @@ class _EmptyMarker(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
         painter = QPainter(self)
         painter.setPen(QPen(self.color, 1))
-        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        # the stroke is centred on the path: half a pixel in keeps all four
+        # lines inside the widget at any display scale (review REG-4)
+        painter.drawRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
 
 
 class ParamForm(QWidget):
