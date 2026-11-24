@@ -92,3 +92,52 @@ form. It lives in box 2 (the plug), next to the params file:
 The shell's own `_demo` engine has a two-preset example
 (`engines/_demo/presets_run.json`); the loader's rules are in
 `app/lithocloud/core/presets.py`.
+
+## Naming and explaining your results (amendment A9, 2026-11-24)
+
+Double-clicking a result opens it in the studio's *Results* tab (figures,
+tables, JSON records and text; point clouds go to CloudCompare). Four
+optional keys on an output in `engine.yaml` decide how it is listed and what
+the operator reads beside it. They live in box 2 (the plug); the shell shows
+them as written and never reads meaning into them.
+
+```yaml
+    outputs:
+      - key: joint_sets
+        type: table
+        label: Joint sets                # instead of the key "joint_sets"
+        caption: >
+          One row per joint set: mean dip / dip direction, Fisher K and the
+          number of facets. Sets are numbered by size.
+        first: true                      # listed under "Key results"
+      - key: labeled_cloud
+        type: pointcloud
+        label: Labelled cloud
+        optional: true                   # written only when the operator asks
+```
+
+- **`label`** — the result's name in the list and at the top of the view.
+  One line, at most 40 characters. Without it the output key is shown.
+- **`caption`** — how to read the result: a sentence or a short paragraph.
+  It is shown above the result and as the first lines of its tooltip. A YAML
+  folded block (`>`) is fine.
+- **`first: true`** — the result is listed under its run's *Key results*,
+  above the others. Both groups keep the order of `outputs` in the manifest,
+  so put the outputs in the order the operator should look at them.
+- **`optional: true`** — the engine may not write this output (a figure
+  behind a tick box, a cloud written on request). The run then gets no
+  "declared output missing" warning for it. Leave it off for an output that
+  must always be there: its absence is worth a warning.
+
+The texts are read from the manifest as it is **now**, so improving a
+caption also improves it for old runs. Renaming or removing an output key
+leaves old runs listed under the old key, without a caption — never an
+error. An output's files are shown by extension: `.png`/`.jpg`, `.csv`/`.tsv`
+(and `.txt` tables), `.json`/`.jsonl`, `.md`/`.log`/`.txt`; any other file
+gets its name, size and *Show in Explorer*. Every file of a `pointcloud`
+output is left to CloudCompare. Register several files under one output when
+they belong together (a figure's panels, a table and its notes): the view
+lists them, first file selected.
+
+The shell's own `_demo` engine shows every case (`engines/_demo/engine.yaml`,
+action `results`); the rules are in `app/lithocloud/core/manifest.py`.

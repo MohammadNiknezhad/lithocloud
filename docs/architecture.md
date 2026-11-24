@@ -358,3 +358,101 @@ also keeps what is not part of the record: browsed files a slot offered but
 did not choose, and what is typed but not yet added in a list field. Code:
 `core/form_state.py`, `ui/engine_panel.py`. This replaces A4's "switching
 action resets the row".
+
+## 19. Amendment A9 (2026-11-24) — result views and captions
+
+**Problem found in use.** A double-click on a result did nothing: the
+artifact list emitted `artifact_activated` and nothing received it, so every
+figure, table and record had to be found in Explorer and opened elsewhere.
+The list showed artifact ids (`<run folder>__<key>`) grouped by type, so one
+run's results were spread over several groups and nothing said which ones
+matter or how to read them. And an output an engine writes only sometimes (a
+figure behind a tick box) could not be declared: `optional` was refused on
+outputs, so it either went undeclared or warned "declared output missing"
+after every run that did not ask for it.
+
+**Decision (Mohammad, 2026-11-24; spec `docs/specs/engine-geohazard-v2.md`
+§2.4, session V4).** Results open inside LithoCloud, in a *Results* tab
+beside the engine panel. An engine names and explains its outputs in its
+manifest; the shell shows those texts as they are and never interprets them
+or the files. The list groups results by run (chosen over keeping the type
+groups). Spec §2.4's "status badge" is not part of A9: the version in the gap
+analysis reads engine files, and a registered result's run is always
+finished; a later amendment may define one in engine-neutral terms.
+
+**Schema.** An output slot may carry four optional keys:
+
+```yaml
+outputs:
+  - key: stereonet_figures
+    type: figure
+    label: Stereonet panels        # shown instead of the key: one line, at most 40 characters
+    caption: >                      # how to read it: a sentence or a short paragraph
+      Lower-hemisphere equal-area projection; one panel per joint set.
+    first: true                     # listed under its run's "Key results"
+  - key: labeled_cloud
+    type: pointcloud
+    optional: true                  # the engine may not write it: no missing-output warning
+```
+
+**Rules.**
+
+* `label` and `caption` are non-empty strings (surrounding whitespace is
+  dropped, so a YAML folded block is fine); `label` is one line of at most 40
+  characters; `first` and `optional` are booleans. `label`, `caption` and
+  `first` are refused on inputs. A refusal names the manifest, the action and
+  the output. Manifests without these keys are unchanged.
+* **`optional` on an output** (refused before A9) means the engine may not
+  write it: a run without it gets no "declared output missing" warning (an
+  indexed output: no "has no `<key><n>` entry" warning), and an action whose
+  outputs are all optional may write no `outputs.json` at all. A required
+  output warns exactly as before; registration is otherwise unchanged.
+* **The list** (left zone) has one row per run, newest first (by the latest
+  registration time of its results). The newest run is open when the list is
+  first shown and when a new run arrives; a run the operator opened or closed
+  stays so across refreshes, and so does the selected result. Under a run,
+  the results marked `first` come under a *Key results* heading and the
+  others under *Other results*, each group in manifest order (an indexed
+  output by its number); a run with no key result lists its results
+  directly. A result shows its `label`, else its output key. Its tooltip
+  starts with the caption, then `output: <key>` and the lineage as before. A
+  result whose output the engine's current manifest no longer declares, or
+  whose engine is not installed, is listed after the others under its key.
+  The context menu is unchanged: Show in Explorer, and Open in CloudCompare
+  for a point cloud. This replaces session 2's grouping by type.
+* **Opening a result** (double-click, or Enter) switches the middle zone to
+  the *Results* tab. It shows the label; `Run <run folder> (<engine>
+  <version>, action <id>)`; the caption, only while the engine's manifest
+  still declares that output (otherwise none, never an error); a file list
+  when the result holds more than one file, with the first selected; and the
+  selected file in the viewer its extension calls for:
+  * `.png` / `.jpg` / `.jpeg` — figure viewer: fitted to the window by
+    default (a small figure is never enlarged beyond 100 %), *100 %*, zoom
+    with the wheel, pan by dragging, *Open externally*;
+  * `.csv` / `.tsv`, and a `.txt` whose first lines split consistently into
+    two or more fields — read-only grid, first row as the header, the
+    delimiter chosen from the first lines (comma, tab, semicolon or vertical
+    bar), columns sortable (two cells compare as numbers only when both read
+    as numbers; no cell is ever changed), "empty table" for a 0-byte file,
+    at most 5,000 rows with "showing 5,000 of N rows" and *Open externally*;
+  * `.json` / `.jsonl` — a collapsible tree (numbers exactly as the file
+    writes them, strings in quotes) and a *Raw* tab; `.md`, `.log` and a
+    `.txt` that is not a table — plain text; above 5 MB only the first 5 MB,
+    as text, with *Open externally*;
+  * point clouds — every file of a `pointcloud` result, and any `.las` /
+    `.laz` — are never read: name, size, *Open in CloudCompare*, *Show in
+    Explorer*;
+  * anything else — name, size, *Show in Explorer*.
+* Every file is read on a worker thread, so a long file never blocks the
+  window, and an unreadable file shows one line saying why. The limits live
+  in `app/lithocloud/ui/viewers/_common.py`: 5,000 table rows and 16 MB of
+  table cells; 5 MB of text or JSON; 1,000 children per tree node; Qt's own
+  256 MB image allocation limit (about 67 million pixels).
+* The viewers are reusable widgets (`ui/viewers/`) so that the prompt panel
+  (A7) can show evidence with them.
+
+Code: `core/manifest.py` (schema and checks), `core/results.py` (output slot,
+label, grouping), `ui/job_runner.py` (the warning), `ui/artifact_tree.py`,
+`ui/results_view.py`, `ui/viewers/`, `ui/file_actions.py`,
+`ui/main_window.py`. The `_demo` engine's `results` action exercises every
+path above without a real engine.
