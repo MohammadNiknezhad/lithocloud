@@ -280,6 +280,31 @@ def test_a_run_closed_around_the_selection_stays_closed(qtbot, tree: ArtifactTre
     assert [run_item(tree, i).isExpanded() for i in range(2)] == [True, False]
 
 
+def test_a_closed_heading_takes_the_selection_too(qtbot, tree: ArtifactTree) -> None:
+    """Review REG-CORRECTNESS-9: closing 'Key results' left a hidden result
+    current, and Enter opened it."""
+    widget = tree.tree_widget()
+    heading = run_item(tree, 0).child(0)
+    widget.setCurrentItem(tree.item_for("2026-11-24_0910_lab_survey__table"))
+    heading.setExpanded(False)
+    assert widget.currentItem() is heading
+    opened: list = []
+    tree.artifact_activated.connect(opened.append)
+    QTest.keyClick(widget, Qt.Key.Key_Return)
+    assert opened == []
+
+
+def test_a_selection_hidden_by_a_closed_run_is_not_restored(qtbot, tree: ArtifactTree, workspace) -> None:
+    """The rebuild's own guard: a run left closed keeps its result hidden,
+    even when the selection is still on record (review REG-CONFORMANCE-9)."""
+    widget = tree.tree_widget()
+    widget.setCurrentItem(tree.item_for("2026-11-24_0910_lab_survey__table"))
+    tree._expanded_runs.discard("2026-11-24_0910_lab_survey")   # closed without a click
+    tree.set_artifacts(scan_project(workspace))
+    assert not run_item(tree, 0).isExpanded()
+    assert tree.selected_artifact() is None
+
+
 def test_double_click_and_enter_open_a_result(qtbot, tree: ArtifactTree) -> None:
     widget = tree.tree_widget()
     item = tree.item_for("2026-11-24_0910_lab_survey__table")
@@ -328,6 +353,39 @@ def test_a_caption_with_markup_is_shown_as_written_in_the_tooltip(qtbot, tmp_pat
     assert "<br>output: table<br>" in tip
     plain = widget.item_for("2026-11-24_0910_lab_survey__plain").toolTip(0)
     assert plain.startswith("output: plain\n")              # no markup: left as plain text
+
+
+def test_a_caption_with_an_entity_is_shown_as_written_too(qtbot, tmp_path: Path) -> None:
+    """Review REG-CORRECTNESS-10: Qt also renders '&lt;' as markup."""
+    text = LAB_YAML.replace("caption: One row per set.", 'caption: "F &lt; 1 is unstable."')
+    engines = [load_manifest(write_manifest(tmp_path / "entity" / "engines" / "lab", text))]
+    ws = tmp_path / "ws_entity"
+    make_run(ws, "2026-11-24_0910_lab_survey", "2026-11-24T09:15:00Z", keys=("table",))
+    widget = ArtifactTree()
+    qtbot.addWidget(widget)
+    widget.set_engines(engines)
+    widget.set_artifacts(scan_project(ws))
+    tip = widget.item_for("2026-11-24_0910_lab_survey__table").toolTip(0)
+    assert "F &amp;lt; 1 is unstable." in tip
+
+
+def test_key_results_in_the_list_keep_the_manifest_order(qtbot, tmp_path: Path) -> None:
+    """Review TESTS-4 at the list level: 'table' is declared before 'figures'."""
+    text = LAB_YAML.replace(
+        "      - {key: figures, type: figure, label: Stereonets, caption: \"Lower hemisphere, equal area.\\nOne panel per set.\", first: true}\n"
+        "      - {key: table, type: table, label: Joint sets, caption: One row per set., first: true}\n",
+        "      - {key: table, type: table, label: Joint sets, caption: One row per set., first: true}\n"
+        "      - {key: figures, type: figure, label: Stereonets, first: true}\n",
+    )
+    assert text != LAB_YAML
+    engines = [load_manifest(write_manifest(tmp_path / "order" / "engines" / "lab", text))]
+    ws = tmp_path / "ws_order"
+    make_run(ws, "2026-11-24_0910_lab_survey", "2026-11-24T09:15:00Z")
+    widget = ArtifactTree()
+    qtbot.addWidget(widget)
+    widget.set_engines(engines)
+    widget.set_artifacts(scan_project(ws))
+    assert child_texts(widget.tree_widget().topLevelItem(0).child(0)) == ["Joint sets", "Stereonets"]
 
 
 def test_the_context_menu_keeps_its_actions(qtbot, tree: ArtifactTree, monkeypatch) -> None:
@@ -458,6 +516,9 @@ def test_the_window_has_engine_and_results_tabs(window: MainWindow) -> None:
 
 
 def test_double_click_opens_the_results_tab_with_the_first_file_selected(qtbot, window: MainWindow) -> None:
+    # wide enough that the figure toolbar's minimum width (larger under the
+    # offscreen test platform, which has no real fonts) leaves the list room
+    window.resize(1800, 900)
     widget = window.tree.tree_widget()
     item = window.tree.item_for("2026-11-24_0910_lab_survey__figures")
     widget.scrollToItem(item)
@@ -468,6 +529,21 @@ def test_double_click_opens_the_results_tab_with_the_first_file_selected(qtbot, 
     assert window.results_view.file_list.currentRow() == 0
     assert window.results_view.current_file().name == "panels.png"
     assert window.results_view.file_viewer.current_viewer().state() == "ready"
+    view = window.results_view                           # review REG-CONFORMANCE-8
+    wanted = min(view.file_list.sizeHintForColumn(0) + 2 * view.file_list.frameWidth() + 12, 320)
+    qtbot.waitUntil(lambda: view.file_list.width() >= min(wanted, 320) - 2, timeout=TIMEOUT_MS)
+
+
+def test_the_operators_drag_of_the_file_list_is_kept(qtbot, view, engines, workspace) -> None:
+    """Review NEW-LIST-2: opening the next result snapped the list back."""
+    view.resize(1400, 560)                               # room for 400 px of list (see above)
+    entry = entry_for(engines, workspace, "2026-11-24_0910_lab_survey__figures")
+    open_and_wait(qtbot, view, entry)
+    view._body.splitterMoved.emit(400, 1)                # what a drag of the handle emits
+    view._body.setSizes([400, 400])
+    open_and_wait(qtbot, view, entry)
+    qtbot.wait(20)
+    assert view._body.sizes()[0] == 400
 
 
 def test_a_result_whose_output_is_no_longer_declared_opens_without_caption(qtbot, window: MainWindow) -> None:

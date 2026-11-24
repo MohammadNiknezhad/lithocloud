@@ -12,8 +12,6 @@ point cloud, Open in CloudCompare.
 
 from __future__ import annotations
 
-import html
-
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QPalette
 from PySide6.QtWidgets import (
@@ -29,25 +27,15 @@ from PySide6.QtWidgets import (
 from lithocloud.core import Artifact, Engine, ResultEntry, RunGroup, group_by_run
 
 from . import file_actions
+from .viewers._common import plain_tooltip
 
 KEY_RESULTS = "Key results"
 OTHER_RESULTS = "Other results"
-MISSING_FILE = "The artifact's file is not on disk."
-CLOUDCOMPARE_FAILED = (
-    "CloudCompare could not be started - check its path in File > Settings."
-)
+MISSING_FILE = file_actions.MISSING_FILE_TEXT
+CLOUDCOMPARE_FAILED = file_actions.CLOUDCOMPARE_FAILED_TEXT
 _ROLE = Qt.ItemDataRole.UserRole
-
-
-def plain_tooltip(text: str) -> str:
-    """A tooltip shown as written. Qt renders a tooltip as rich text when it
-    looks like markup, so text holding '<' is escaped (review RESULTSVIEW-4:
-    a caption is the engine's text, never interpreted)."""
-    if "<" not in text:
-        return text
-    return "<p style='white-space:pre-wrap'>{0}</p>".format(
-        html.escape(text).replace("\n", "<br>")
-    )
+# plain_tooltip (viewers/_common.py): a caption is the engine's text, shown as
+# written, never as markup (reviews RESULTSVIEW-4, REG-CORRECTNESS-10)
 
 
 def _params_summary(artifact: Artifact, limit: int = 4) -> str:
@@ -262,18 +250,31 @@ class ArtifactTree(QWidget):
             parent = parent.parent()
         return True
 
+    @staticmethod
+    def _inside(item: QTreeWidgetItem, ancestor: QTreeWidgetItem) -> bool:
+        parent = item.parent()
+        while parent is not None:
+            if parent is ancestor:
+                return True
+            parent = parent.parent()
+        return False
+
     def _remember(self, item: QTreeWidgetItem, expanded: bool) -> None:
-        if item.parent() is not None or self._rebuilding:
-            return  # only a run row, and only the operator's own clicks
+        if self._rebuilding:
+            return  # only the operator's own clicks
+        if not expanded:
+            # a closed run or heading takes the selection of a result inside
+            # it, so Enter cannot open a hidden result and a refresh does not
+            # reopen the run (reviews BOUNDARIES-1, REG-CORRECTNESS-9)
+            current = self._tree.currentItem()
+            if current is not None and self._inside(current, item):
+                self._tree.setCurrentItem(item)
+        if item.parent() is not None:
+            return  # only a run's state is kept across refreshes
         if expanded:
             self._expanded_runs.add(item.text(0))
-            return
-        self._expanded_runs.discard(item.text(0))
-        # a closed run takes the selection of a result inside it, so Enter
-        # cannot open a hidden result and a refresh does not reopen the run
-        current = self._tree.currentItem()
-        if current is not None and current is not item and self._run_of(current) is item:
-            self._tree.setCurrentItem(item)
+        else:
+            self._expanded_runs.discard(item.text(0))
 
     def _on_activated(self, item: QTreeWidgetItem, _column: int) -> None:
         data = item.data(0, _ROLE)

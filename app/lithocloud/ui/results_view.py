@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
@@ -78,6 +78,10 @@ class ResultsView(QWidget):
         self._body.setStretchFactor(0, 0)
         self._body.setStretchFactor(1, 1)
         self._body.setSizes([180, 620])
+        # the operator's own drag of the file list wins over the automatic
+        # width for the rest of the session (review NEW-LIST-2)
+        self._list_dragged = False
+        self._body.splitterMoved.connect(self._on_splitter_moved)
 
         content = QWidget(self)
         content_layout = QVBoxLayout(content)
@@ -131,7 +135,10 @@ class ResultsView(QWidget):
         self.file_list.setVisible(self.file_list.count() > 1)
         self._stack.setCurrentWidget(self._content)
         if self.file_list.count() > 1:
-            self._size_file_list()  # once the page is shown and laid out
+            self._size_file_list()
+            # the caller usually switches to this tab right after (main
+            # window): size again once the page is shown and laid out
+            QTimer.singleShot(0, self._size_file_list)
 
         if self.file_list.count():
             # select the first file and show it - directly, so it is shown
@@ -179,9 +186,14 @@ class ResultsView(QWidget):
     def select_file(self, row: int) -> None:
         self.file_list.setCurrentRow(row)
 
+    def _on_splitter_moved(self, *_args) -> None:
+        self._list_dragged = True
+
     def _size_file_list(self) -> None:
         """Wide enough for the file names, within bounds; the viewer keeps
-        the rest of the width."""
+        the rest of the width. Never against the operator's own drag."""
+        if self._list_dragged or self.file_list.isHidden() or not self.isVisible():
+            return
         wanted = self.file_list.sizeHintForColumn(0) + 2 * self.file_list.frameWidth() + 12
         wanted = max(_LIST_MIN, min(_LIST_MAX, wanted))
         self._content.layout().activate()
