@@ -316,6 +316,20 @@ def test_a_glob_that_names_a_folder_is_refused(pattern: str) -> None:
         ProgressSpec.from_dict({"file": pattern, "schema": "s", "fields": {"state": "s"}, "terminal": []})
 
 
+@pytest.mark.parametrize("pattern", ["**.json", "a**/s.json", "x/***/s.json", "run**\\s.json"])
+def test_a_double_star_inside_a_name_is_refused(pattern: str) -> None:
+    """Review REG-2: Path.glob raises on it at every poll, and the error was
+    swallowed - the file was never found."""
+    with pytest.raises(ProgressError, match="'\\*\\*' must stand alone between slashes"):
+        ProgressSpec.from_dict({"file": pattern, "schema": "s", "fields": {"state": "s"}, "terminal": []})
+
+
+@pytest.mark.parametrize("pattern", ["**/s.json", "a/**/s.json", "*/s*.json", "s.json"])
+def test_a_double_star_as_a_whole_level_is_allowed(pattern: str) -> None:
+    spec = ProgressSpec.from_dict({"file": pattern, "schema": "s", "fields": {"state": "s"}, "terminal": []})
+    assert spec.file == pattern
+
+
 @pytest.mark.parametrize("extra, shown", [("1: x", "1"), ("yes: y", "True")])
 def test_a_key_that_is_not_text_is_a_clear_error(tmp_path: Path, extra: str, shown: str) -> None:
     """Review PROGRESS-5: YAML reads 1: or yes: as a number / a bool."""
@@ -347,11 +361,34 @@ def test_the_size_limit_itself_refuses_a_large_file(tmp_path: Path) -> None:
     assert read_snapshot(path, SPEC).state == "running"
 
 
-def test_odd_json_values_are_read_without_raising(tmp_path: Path) -> None:
+def test_too_deep_a_file_is_unreadable_and_never_raises(tmp_path: Path) -> None:
+    write_progress(tmp_path, '{"schema": "progress-1", "state": "running", "detail": '
+                             + "[" * 2000 + "]" * 2000 + "}")
+    assert ProgressReader(tmp_path, SPEC).poll() is None
+
+
+def test_infinity_and_nan_are_read_without_raising(tmp_path: Path) -> None:
+    """Review REG-6: the values themselves are reached (the old test stopped
+    at the nesting)."""
     write_progress(tmp_path, '{"schema": "progress-1", "state": "running", "elapsed_s": Infinity, '
-                             '"fraction": NaN, "detail": ' + "[" * 2000 + "]" * 2000 + "}")
+                             '"fraction": NaN, "done": -Infinity, "total": 4}')
     snapshot = ProgressReader(tmp_path, SPEC).poll()
-    assert snapshot is None or snapshot.fraction() is None
+    assert snapshot is not None and snapshot.state == "running"
+    assert snapshot.fraction() is None                                    # busy bar
+    assert snapshot.counts() == (float("-inf"), 4)                        # shown as written
+    assert snapshot.get("elapsed_s") == float("inf")
+
+
+@pytest.mark.parametrize("value", [10 ** 400, -(10 ** 400), 2, -1, 1.5, float("inf"), float("nan")])
+def test_a_fraction_outside_0_to_1_is_busy_however_large(value) -> None:
+    """Review REG-1: a whole number too large for a float raised OverflowError."""
+    assert ProgressSnapshot({"state": "running", "fraction": value}).fraction() is None
+
+
+@pytest.mark.parametrize("value, expected", [(0, 0.0), (1, 1.0), (0.25, 0.25)])
+def test_a_fraction_from_0_to_1_is_used(value, expected: float) -> None:
+    fraction = ProgressSnapshot({"state": "running", "fraction": value}).fraction()
+    assert fraction == expected and isinstance(fraction, float)
 
 
 def test_from_dict_refuses_a_non_mapping() -> None:

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from lithocloud.core import PROGRESS_SLOTS, ProgressSpec, write_run_manifest
+from lithocloud.ui import progress_display as progress_display_module
 from lithocloud.ui.job_panel import LAST_PROGRESS_PREFIX, JobPanel
 from lithocloud.ui.progress_display import BAR_STEPS, ProgressDisplay, as_written, format_elapsed
 
@@ -89,7 +90,7 @@ def test_before_any_file_nothing_is_shown(display, tmp_path: Path) -> None:
     assert display.bar.isVisibleTo(display)
 
 
-def test_polling_stops_at_a_terminal_state(display, tmp_path: Path) -> None:
+def test_polling_stops_at_a_terminal_state(qtbot, display, tmp_path: Path) -> None:
     write(tmp_path, stage="count", fraction=0.5)
     display.start(tmp_path, SPEC)
     assert display.is_polling()
@@ -97,7 +98,8 @@ def test_polling_stops_at_a_terminal_state(display, tmp_path: Path) -> None:
     display.poll_now()
     assert not display.is_polling()
     assert display.state_label.text().startswith("finished")
-    write(tmp_path, state="running", stage="count")                    # not read any more
+    write(tmp_path, state="running", stage="count")                    # not read any more:
+    qtbot.wait(4 * SPEC.poll_ms)                                       # four ticks pass unread
     assert display.state_label.text().startswith("finished")
 
 
@@ -166,6 +168,42 @@ def test_poll_ms_reaches_the_timer_and_a_terminal_state_is_not_read_again(displa
     assert display.stop().startswith("finished")                       # stop() did not read it
 
 
+def test_a_reading_that_fails_to_render_leaves_the_last_display_whole(
+    display, tmp_path: Path, monkeypatch
+) -> None:
+    """Review REG-1: a failure part-way through mixed two readings in the
+    labels, and the history summary was built from that mix."""
+    write(tmp_path, stage="count", task="rows", fraction=0.5, done=5, total=10, elapsed_s=12)
+    display.start(tmp_path, SPEC)
+    before = display.summary_text()
+    assert before == "running  ·  count (stage 2 of 4)  ·  rows  ·  5 / 10  ·  elapsed 0:12"
+
+    def broken(_value) -> str:
+        raise RuntimeError("cannot format")
+
+    monkeypatch.setattr(progress_display_module, "format_elapsed", broken)
+    write(tmp_path, stage="search", task="pairs", fraction=0.9, done=9, total=10, elapsed_s=20)
+    display.poll_now()
+    assert display.summary_text() == before
+    assert display.bar.value() == BAR_STEPS // 2
+    monkeypatch.undo()
+    display.poll_now()
+    assert display.summary_text().startswith("running  ·  search (stage 3 of 4)  ·  pairs")
+
+
+def test_whole_numbers_too_large_for_a_float_are_shown(display, tmp_path: Path) -> None:
+    """Review REG-1: math.isfinite raised OverflowError on them."""
+    huge = 10 ** 400
+    write(tmp_path, stage="count", fraction=huge, done=huge, total=huge, elapsed_s=huge)
+    display.start(tmp_path, SPEC)
+    assert display.state_label.text() == "running  ·  count (stage 2 of 4)"
+    assert display.bar.maximum() == 0                                   # busy: not 0..1
+    assert display.counts_label.text() == "{0} / {0}".format(huge)
+    hours, rest = divmod(huge, 3600)
+    assert display.elapsed_label.text() == "elapsed {0}:{1:02d}:{2:02d}".format(hours, *divmod(rest, 60))
+    assert format_elapsed(-huge) == str(-huge)
+
+
 def test_values_are_never_reworded() -> None:
     assert as_written("1.50") == "1.50" and as_written(1.5) == "1.5" and as_written(True) == "true"
     assert as_written([1, 2]) == "[1, 2]" and as_written(None) == "null"
@@ -224,3 +262,20 @@ def test_the_last_state_stays_in_the_history_tooltip(panel: JobPanel, tmp_path: 
     item = panel._history.topLevelItem(0)
     expected = LAST_PROGRESS_PREFIX + "finished  ·  write (stage 4 of 4)  ·  10 / 10"
     assert [item.toolTip(c) for c in range(item.columnCount())] == [expected] * item.columnCount()
+
+
+def test_a_run_with_a_problem_keeps_both_lines_in_the_tooltip(panel: JobPanel, tmp_path: Path) -> None:
+    """Review TESTS-5(d): a run folder whose manifest cannot be read."""
+    workspace = tmp_path / "ws"
+    run_dir = workspace / "runs" / "2026-11-24_1100_demo_progress"
+    run_dir.mkdir(parents=True)                                          # no manifest.json
+    write(run_dir, state="failed", stage="search", task="pairs")
+    panel.job_started(run_dir.name, 0, run_dir=run_dir, progress=SPEC)
+    panel.job_finished()
+    panel.refresh_history(workspace)
+    item = panel._history.topLevelItem(0)
+    tips = [item.toolTip(c) for c in range(item.columnCount())]
+    problem, last = tips[0].split("\n")
+    assert problem and not problem.startswith(LAST_PROGRESS_PREFIX)
+    assert last == LAST_PROGRESS_PREFIX + "failed  ·  search (stage 3 of 4)  ·  pairs"
+    assert tips == [tips[0]] * item.columnCount()

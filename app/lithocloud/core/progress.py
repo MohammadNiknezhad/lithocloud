@@ -8,7 +8,7 @@ shown as written.
 ::
 
     progress:
-      file: "*/status.json"     # glob relative to the run folder ('**' allowed);
+      file: "*/status.json"     # glob relative to the run folder ('**/' allowed);
                                 # the newest matching file wins
       schema: status-1          # the file's "schema" value must equal this
       poll_ms: 1000             # 250..5000, default 1000
@@ -100,11 +100,17 @@ def _check_glob(pattern: Any) -> str:
             "'file' {0!r} must be relative to the run folder, inside it (no "
             "absolute path, no '..')".format(pattern)
         )
-    last = pattern.replace("\\", "/").split("/")[-1]
-    if last in ("", ".", "**"):
+    parts = pattern.replace("\\", "/").split("/")
+    if parts[-1] in ("", ".", "**"):
         raise ProgressError(
             "'file' {0!r} must end in a file name or a file-name pattern, e.g. "
             "\"*/status.json\" - it names a folder".format(pattern)
+        )
+    if any("**" in part and part != "**" for part in parts):
+        # Path.glob refuses it with a ValueError at every poll (review REG-2)
+        raise ProgressError(
+            "'file' {0!r}: '**' must stand alone between slashes, e.g. "
+            "\"**/status.json\"".format(pattern)
         )
     return pattern
 
@@ -218,7 +224,10 @@ class ProgressSnapshot:
         value = self.values.get("fraction")
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
-        if not math.isfinite(value) or not 0 <= value <= 1:
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        # a whole number compares exactly, however large (review REG-1)
+        if not 0 <= value <= 1:
             return None
         return float(value)
 

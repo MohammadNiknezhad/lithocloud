@@ -520,7 +520,7 @@ from them.
 
 ```yaml
 progress:
-  file: "*/status.json"       # glob relative to the run folder ('**' allowed);
+  file: "*/status.json"       # glob relative to the run folder ('**/' allowed);
                               # the newest matching file wins
   schema: status-1            # the file's "schema" value must equal this
   poll_ms: 1000               # 250..5000, default 1000
@@ -543,7 +543,8 @@ progress:
 
 * `file` is a non-empty glob inside the run folder that ends in a file name
   or a file-name pattern (no absolute path, no `..`, not a folder such as
-  `sub/` or `**`); `schema` a non-empty text or a whole number; `poll_ms` a whole number
+  `sub/` or `**`; `**` only as a whole folder level, as in `**/status.json`);
+  `schema` a non-empty text or a whole number; `poll_ms` a whole number
   from 250 to 5000; `fields` maps known slots to non-empty keys and must map
   `state`; `terminal` a list of texts (may be empty); `stages`, when given, a
   non-empty list of distinct texts. A refusal names the manifest, the action
@@ -551,10 +552,11 @@ progress:
 * **Reading** (`core/progress.py`, no Qt): on each tick the newest matching
   file is read whole and closed at once. A missing, partial, unreadable, too
   large (over 1 MB) or wrong-schema file, or one without a state, keeps the
-  last good reading; nothing ever raises, and a value the display cannot
-  show (an `Infinity`, say) keeps the last display. Before any good reading nothing is
-  shown. The file never decides a result: the exit code alone still decides
-  DONE / FAILED / CANCELLED.
+  last good reading; nothing ever raises. A value a slot cannot use is shown
+  as written (an `Infinity` elapsed time reads "elapsed Infinity"), and a
+  fraction that is not a finite number from 0 to 1 gives the busy bar.
+  Before any good reading nothing is shown. The file never decides a
+  result: the exit code alone still decides DONE / FAILED / CANCELLED.
 * **Polling** starts when the job starts and stops at a terminal state or
   when the job ends, whichever comes first (one last reading is taken at the
   end). It works for both launch paths, the console window and the

@@ -51,20 +51,21 @@ def as_written(value: Any) -> str:
 
 def format_elapsed(value: Any) -> str:
     """Seconds as m:ss (h:mm:ss from an hour); a value that is not a finite,
-    non-negative number is shown as written (review PROGRESS-2)."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value < 0
-    ):
+    non-negative number is shown as written (review PROGRESS-2). Never
+    raises - a whole number too large for a float included (review REG-1)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return as_written(value)
-    seconds = int(value)
-    hours, rest = divmod(seconds, 3600)
-    minutes, secs = divmod(rest, 60)
-    if hours:
-        return "{0:d}:{1:02d}:{2:02d}".format(hours, minutes, secs)
-    return "{0:d}:{1:02d}".format(minutes, secs)
+    if (isinstance(value, float) and not math.isfinite(value)) or value < 0:
+        return as_written(value)
+    try:
+        seconds = int(value)
+        hours, rest = divmod(seconds, 3600)
+        minutes, secs = divmod(rest, 60)
+        if hours:
+            return "{0:d}:{1:02d}:{2:02d}".format(hours, minutes, secs)
+        return "{0:d}:{1:02d}".format(minutes, secs)
+    except Exception:  # noqa: BLE001 - e.g. too many digits to print
+        return as_written(value)
 
 
 class ProgressDisplay(QWidget):
@@ -156,7 +157,8 @@ class ProgressDisplay(QWidget):
 
     def poll_now(self) -> None:
         """Read the file once and show it (the timer calls this). Never
-        raises: a value that cannot be shown keeps the last display."""
+        raises: should a reading fail to render, the last display stays
+        whole."""
         if self._reader is None:
             return
         snapshot = self._reader.poll()
@@ -215,44 +217,56 @@ class ProgressDisplay(QWidget):
             self._clear()
             self._show_waiting()
             return
-        spec = self._spec
-        state = as_written(snapshot.state)
+        # every text first, the labels after (review REG-1): a value that
+        # fails here leaves the last display whole, never half of two readings
+        texts = self._texts(snapshot, self._spec)
+        self.state_label.setText(texts["state"])
+        self.step_label.setText(texts["step"])
+        self.step_label.setVisible(bool(texts["step"]))
+        self.detail_label.setText(texts["detail"] or "")
+        self.detail_label.setVisible(texts["detail"] is not None)
+        if texts["bar"] is None:
+            self.bar.setRange(0, 0)               # busy: the engine gives no fraction
+        else:
+            self.bar.setRange(0, BAR_STEPS)
+            self.bar.setValue(texts["bar"])
+        self.counts_label.setText(texts["counts"])
+        self.elapsed_label.setText(texts["elapsed"])
+        self.updated_label.setText(texts["updated"])
+        self._show_waiting()
+
+    @staticmethod
+    def _texts(snapshot: ProgressSnapshot, spec: ProgressSpec) -> dict[str, Any]:
+        """One reading as the labels show it; ``bar`` is None for busy."""
+        line = as_written(snapshot.state)
         stage = snapshot.get("stage")
-        line = state
         if stage is not None:
             line += _SEP + as_written(stage)
             position = snapshot.stage_position(spec)
             if position is not None:
                 line += " (stage {0} of {1})".format(*position)
-        self.state_label.setText(line)
 
         step, sub = snapshot.get("step"), snapshot.get("sub")
         step_text = as_written(step) if step is not None else ""
         if sub is not None:
             step_text = (step_text + _SEP if step_text else "") + as_written(sub)
-        self.step_label.setText(step_text)
-        self.step_label.setVisible(bool(step_text))
 
         detail = snapshot.get("detail")
-        self.detail_label.setText(as_written(detail) if detail is not None else "")
-        self.detail_label.setVisible(detail is not None)
-
         fraction = snapshot.fraction()
-        if fraction is None:
-            self.bar.setRange(0, 0)               # busy: the engine gives no fraction
-        else:
-            self.bar.setRange(0, BAR_STEPS)
-            self.bar.setValue(round(fraction * BAR_STEPS))
         counts = snapshot.counts()
-        self.counts_label.setText(
-            "{0} / {1}".format(as_written(counts[0]), as_written(counts[1])) if counts else ""
-        )
-
         elapsed = snapshot.get("elapsed_s")
-        self.elapsed_label.setText("elapsed " + format_elapsed(elapsed) if elapsed is not None else "")
         updated = snapshot.get("updated")
-        self.updated_label.setText("updated " + as_written(updated) if updated is not None else "")
-        self._show_waiting()
+        return {
+            "state": line,
+            "step": step_text,
+            "detail": as_written(detail) if detail is not None else None,
+            "bar": None if fraction is None else round(fraction * BAR_STEPS),
+            "counts": (
+                "{0} / {1}".format(as_written(counts[0]), as_written(counts[1])) if counts else ""
+            ),
+            "elapsed": "elapsed " + format_elapsed(elapsed) if elapsed is not None else "",
+            "updated": "updated " + as_written(updated) if updated is not None else "",
+        }
 
     def _show_waiting(self) -> None:
         waiting = self._waiting is not None
