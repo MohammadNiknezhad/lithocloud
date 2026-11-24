@@ -7,6 +7,7 @@ point at one place.
 
 from __future__ import annotations
 
+import html
 import locale
 import threading
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 __all__ = [
     "FIGURE_SUFFIXES",
     "IMAGE_ALLOCATION_MB",
+    "LINE_MAX_CHARS",
     "POINTCLOUD_SUFFIXES",
     "READ_POLL_MS",
     "RECORD_SUFFIXES",
@@ -34,10 +36,13 @@ __all__ = [
     "VALUE_MAX_CHARS",
     "BackgroundRead",
     "ReadFailed",
+    "cell_text",
+    "cut_long_lines",
     "decode_head",
     "file_kind",
     "human_size",
     "one_line",
+    "plain_tooltip",
     "text_encoding",
 ]
 
@@ -64,9 +69,13 @@ TEXT_MAX_BYTES = 5 * 1024 * 1024
 TEXT_HEAD_BYTES = 1024 * 1024
 #: A tree node lists at most this many children; the rest are under Raw.
 TREE_MAX_CHILDREN = 1_000
-#: A tree cell shows at most this many characters of a value or key, then
+#: A tree or grid cell shows at most this many characters of a value, then
 #: says how long it is (Qt measures a cell's whole text on every paint).
 VALUE_MAX_CHARS = 1_000
+#: A line of a text file or of a Raw tab longer than this is cut on screen
+#: and says how long it is: a text box repaints a multi-megabyte line in
+#: seconds (measured: lines of 10,000 characters repaint in under 0.1 s).
+LINE_MAX_CHARS = 10_000
 #: The head read to choose a table's delimiter and encoding.
 SNIFF_BYTES = 64 * 1024
 SNIFF_LINES = 50
@@ -157,6 +166,44 @@ def decode_head(head: bytes, *, complete: bool) -> tuple[str, str]:
     return head.decode(encoding, errors="replace"), encoding
 
 
+def cell_text(text: str, limit: int = VALUE_MAX_CHARS) -> str:
+    """A cell's text on screen: at most *limit* characters, then how long the
+    whole value is. The value itself is never changed (sorting, Raw and Open
+    externally see all of it)."""
+    if len(text) <= limit:
+        return text
+    return "{0}... ({1:,} characters; the whole value is in the file)".format(
+        text[:limit], len(text)
+    )
+
+
+def cut_long_lines(text: str, limit: int = LINE_MAX_CHARS) -> tuple[str, int]:
+    """``(text on screen, lines cut)``: every line longer than *limit* is cut
+    there and marked with its length; every other line is left exactly."""
+    if len(text) <= limit:
+        return text, 0
+    lines = text.split("\n")
+    cut = 0
+    for index, line in enumerate(lines):
+        if len(line) > limit:
+            lines[index] = "{0} ... [line cut on screen: {1:,} characters]".format(
+                line[:limit], len(line)
+            )
+            cut += 1
+    return ("\n".join(lines), cut) if cut else (text, 0)
+
+
+def plain_tooltip(text: str) -> str:
+    """A tooltip shown as written. Qt renders a tooltip as rich text when it
+    looks like markup - a tag, or an entity such as '&lt;' - so text holding
+    '<' or '&' is escaped into a paragraph that keeps its line breaks."""
+    if "<" not in text and "&" not in text:
+        return text
+    return "<p style='white-space:pre-wrap'>{0}</p>".format(
+        html.escape(text).replace("\n", "<br>")
+    )
+
+
 @dataclass(frozen=True)
 class ReadFailed:
     """A read that did not work, with the one-line reason to show."""
@@ -183,7 +230,8 @@ def _run(func: Callable[[Callable[[], bool]], Any], pending: _Pending) -> None:
         pending.result = func(lambda: pending.cancelled)
     except BaseException as exc:  # noqa: BLE001 - a read never raises to the user
         pending.result = ReadFailed(one_line(exc))
-    pending.done = True
+    finally:
+        pending.done = True  # whatever happened, the reader moves on
 
 
 class BackgroundRead(QObject):
@@ -253,7 +301,10 @@ class BackgroundRead(QObject):
         self._running = None
         if pending is not None and not pending.cancelled:
             self.finished.emit(pending.result)
-        if self._next is not None:
-            self._launch()
-        elif self._running is None:
-            self._timer.stop()
+        # a slot of 'finished' may have started a read already: never launch
+        # a second thread beside it
+        if self._running is None:
+            if self._next is not None:
+                self._launch()
+            else:
+                self._timer.stop()

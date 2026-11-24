@@ -20,11 +20,8 @@ POINTCLOUD_NOTE = (
 )
 OTHER_NOTE = "LithoCloud has no viewer for this kind of file."
 NO_CLOUDCOMPARE_TIP = "Set the CloudCompare path in File > Settings first"
-CLOUDCOMPARE_FAILED = (
-    "CloudCompare could not be started: check that the file is still there and "
-    "the CloudCompare path in File > Settings."
-)
-EXPLORER_FAILED = "The file is not on disk any more."
+CLOUDCOMPARE_FAILED = file_actions.CLOUDCOMPARE_FAILED_TEXT
+EXPLORER_FAILED = file_actions.MISSING_FILE_TEXT
 
 
 class FileInfoView(QWidget):
@@ -119,10 +116,9 @@ class FileInfoView(QWidget):
 
     def open_in_cloudcompare(self) -> bool:
         """Never silent: a start that fails says so under the buttons."""
-        done = (
-            self._path is not None
-            and self._pointcloud
-            and file_actions.open_in_cloudcompare(self._path)
-        )
+        if self._path is None or not self._path.exists():
+            self.problem_label.setText(EXPLORER_FAILED)
+            return False
+        done = self._pointcloud and file_actions.open_in_cloudcompare(self._path)
         self.problem_label.setText("" if done else CLOUDCOMPARE_FAILED)
         return done

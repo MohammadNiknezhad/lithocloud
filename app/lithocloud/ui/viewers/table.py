@@ -8,7 +8,8 @@ TABLE_MAX_ROWS rows the grid holds the first ones and says how many there are.
 
 Everything that touches every row - parsing, counting, measuring the column
 widths - runs on the worker thread; the GUI thread only hands the rows to the
-model (review VIEWERS-1).
+model (review VIEWERS-1). A cell longer than VALUE_MAX_CHARS is cut on screen
+and says how long it is (sorting still compares the whole value).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -43,7 +45,9 @@ from ._common import (
     TABLE_SIZED_ROWS,
     BackgroundRead,
     ReadFailed,
+    cell_text,
     decode_head,
+    plain_tooltip,
 )
 
 __all__ = ["DELIMITERS", "TableData", "TableViewer", "read_table", "sniff_delimiter"]
@@ -51,7 +55,10 @@ __all__ = ["DELIMITERS", "TableData", "TableViewer", "read_table", "sniff_delimi
 #: Candidate delimiters, in the order a tie is broken after the extension's.
 DELIMITERS = (",", "\t", ";", "|")
 _DELIMITER_NAMES = {",": "comma", "\t": "tab", ";": "semicolon", "|": "vertical bar"}
-_COUNT_CHECK_EVERY = 10_000
+#: how often (rows) a long read looks whether a newer file replaced it
+_CANCEL_CHECK_EVERY = 1_000
+#: a cell longer than this gets a tooltip with its first 2,000 characters
+_TIP_FROM = 40
 #: a column is never sized wider than this many characters (the operator can
 #: drag it wider), and at most this many columns are sized
 _WIDTH_CHARS = 50
@@ -144,8 +151,13 @@ def _parse(
     used = 0
     extra = 0
     have_header = False
+    seen = 0
     with open(path, "r", encoding=encoding, errors=errors, newline="") as handle:
         for row in csv.reader(handle, delimiter=delimiter):
+            seen += 1
+            if seen % _CANCEL_CHECK_EVERY == 0 and cancelled():
+                data.cancelled = True
+                break
             if not row:
                 continue  # a completely empty line
             if not have_header:
@@ -161,9 +173,6 @@ def _parse(
                     continue
                 data.capped_by_chars = True
             extra += 1
-            if extra % _COUNT_CHECK_EVERY == 0 and cancelled():
-                data.cancelled = True
-                break
     data.total_rows = len(data.rows) + extra
     return data
 
@@ -194,10 +203,13 @@ def read_table(
     *require_table* (a .txt) returns ``not_table`` when the first lines do not
     split consistently, or when the file does not parse as a table at all.
     Completely empty lines are skipped; a row shorter than the widest is
-    padded only on screen. The encoding is UTF-8 unless a byte anywhere in
-    the rows read is not UTF-8; then the locale's encoding is used for the
-    whole file (review VIEWERS-7). Raises OSError / csv.Error, which the
-    background read turns into a one-line reason.
+    padded only on screen. Encoding: a file that shows itself as UTF-8 in its
+    first 64 KB (a BOM, or non-ASCII text that decodes as UTF-8) is read as
+    UTF-8, a stray bad byte becoming U+FFFD; a file whose first 64 KB are
+    plain ASCII is read as strict UTF-8 and, at the first byte that is not,
+    again in the locale's encoding (reviews VIEWERS-7, REG-CORRECTNESS-7). A
+    head that is not UTF-8 is read in the locale's encoding. Raises OSError /
+    csv.Error, which the background read turns into a one-line reason.
     """
     path = Path(path)
     size = path.stat().st_size
@@ -213,8 +225,9 @@ def read_table(
         return TableData(not_table=True, delimiter=delimiter)
 
     options = dict(delimiter=delimiter, max_rows=max_rows, max_chars=max_chars, cancelled=cancelled)
+    shows_utf8 = head.startswith(b"\xef\xbb\xbf") or any(byte >= 0x80 for byte in head)
     try:
-        if encoding == "utf-8-sig":
+        if encoding == "utf-8-sig" and not shows_utf8:
             try:
                 data = _parse(path, encoding=encoding, errors="strict", **options)
             except UnicodeDecodeError:
@@ -271,11 +284,18 @@ class _TableModel(QAbstractTableModel):
         return row[column] if column < len(row) else ""
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
-        if not index.isValid() or role not in (
-            Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole
-        ):
+        if not index.isValid():
             return None
-        return self._cell(self._order[index.row()], index.column())
+        if role == Qt.ItemDataRole.DisplayRole:
+            return cell_text(self._cell(self._order[index.row()], index.column()))
+        if role == Qt.ItemDataRole.ToolTipRole:
+            text = self._cell(self._order[index.row()], index.column())
+            return plain_tooltip(text[:2_000]) if len(text) > _TIP_FROM else None
+        return None
+
+    def full_cell(self, row: int, column: int) -> str:
+        """The whole value of the cell shown at *row*, never cut."""
+        return self._cell(self._order[row], column)
 
     def headerData(  # noqa: N802
         self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
@@ -283,7 +303,7 @@ class _TableModel(QAbstractTableModel):
         if role != Qt.ItemDataRole.DisplayRole:
             return None
         if orientation == Qt.Orientation.Horizontal:
-            return self._header[section] if section < len(self._header) else ""
+            return cell_text(self._header[section]) if section < len(self._header) else ""
         if 0 <= section < len(self._order):
             return str(self._order[section] + 1)  # the row's place in the file
         return None
@@ -418,7 +438,10 @@ class TableViewer(QWidget):
         return [model.headerData(c, Qt.Orientation.Horizontal) for c in range(model.columnCount())]
 
     def open_externally(self) -> bool:
-        return self._path is not None and file_actions.open_externally(self._path)
+        done = self._path is not None and file_actions.open_externally(self._path)
+        if not done:
+            QMessageBox.warning(self, "Open externally", file_actions.OPEN_FAILED_TEXT)
+        return done
 
     # -- internals ---------------------------------------------------------- #
 

@@ -42,8 +42,9 @@ from lithocloud.ui.viewers import (
     human_size,
 )
 from lithocloud.ui.viewers import _common
+from lithocloud.ui.viewers._common import LINE_MAX_CHARS
 from lithocloud.ui.viewers.info import CLOUDCOMPARE_FAILED
-from lithocloud.ui.viewers.record import display_value, read_record
+from lithocloud.ui.viewers.record import _children, display_value, read_record
 from lithocloud.ui.viewers.table import read_table, sniff_delimiter
 
 TIMEOUT_MS = 15_000
@@ -100,9 +101,11 @@ def is_one_line(text: str) -> bool:
 
 
 def spy_on_reads(monkeypatch) -> list[str]:
-    """Record every Python-level way of opening a file - builtins.open,
-    io.open, os.open, Path.open / read_bytes / read_text - so a test can
-    prove a file was never read (a point cloud may reach 200 M points)."""
+    """Record the usual ways of reading a file - builtins.open, io.open,
+    os.open, Path.open / read_bytes / read_text and numpy's loadtxt /
+    genfromtxt / fromfile / load / memmap - so a test can prove a file was
+    never read (a point cloud may reach 200 M points). Qt's own file classes
+    are not watched; no viewer uses them for a point cloud."""
     opened: list[str] = []
 
     def spy(real, path_of):
@@ -117,6 +120,9 @@ def spy_on_reads(monkeypatch) -> list[str]:
     monkeypatch.setattr(os, "open", spy(os.open, first))
     for name in ("open", "read_bytes", "read_text"):
         monkeypatch.setattr(Path, name, spy(getattr(Path, name), first))
+    import numpy
+    for name in ("loadtxt", "genfromtxt", "fromfile", "load", "memmap"):
+        monkeypatch.setattr(numpy, name, spy(getattr(numpy, name), first))
     return opened
 
 
@@ -219,6 +225,40 @@ def test_one_reader_never_runs_more_than_one_thread(qtbot) -> None:
     qtbot.waitUntil(lambda: bool(results), timeout=TIMEOUT_MS)
     qtbot.wait(6 * _common.READ_POLL_MS)
     assert results == [11]                              # only the newest request is shown
+    assert peak[0] == 1
+
+
+def test_a_slot_that_starts_the_reader_twice_still_gets_one_thread(qtbot) -> None:
+    """Review REG-CORRECTNESS-6: two starts from a 'finished' slot launched a
+    second thread beside the first."""
+    reader = BackgroundRead()
+    results: list = []
+    peak = [0]
+    alive = [0]
+    lock = threading.Lock()
+
+    def work(name):
+        def run(_cancelled):
+            with lock:
+                alive[0] += 1
+                peak[0] = max(peak[0], alive[0])
+            time.sleep(0.05)
+            with lock:
+                alive[0] -= 1
+            return name
+        return run
+
+    def again(result):
+        results.append(result)
+        if result == "first":
+            reader.start(work("second"))
+            reader.start(work("third"))
+
+    reader.finished.connect(again)
+    reader.start(work("first"))
+    qtbot.waitUntil(lambda: results[-1:] == ["third"], timeout=TIMEOUT_MS)
+    qtbot.wait(6 * _common.READ_POLL_MS)
+    assert results == ["first", "third"]
     assert peak[0] == 1
 
 
@@ -493,12 +533,45 @@ def test_a_wide_table_does_not_block_the_window(qtbot, tmp_path: Path) -> None:
 
 
 def test_a_cell_longer_than_the_csv_default_limit_reads(qtbot, tmp_path: Path) -> None:
-    """Review VIEWERS-4: csv's default limit is 131,072 characters per cell."""
+    """Review VIEWERS-4: csv's default limit is 131,072 characters per cell.
+    Review REG-CORRECTNESS-1: such a cell is cut on screen - Qt measures a
+    cell's whole text on every paint."""
     viewer = shown(qtbot, TableViewer())
     load_and_wait(qtbot, viewer, write(tmp_path / "long_cell.csv", "id,wkt\n1," + "9" * 200_000 + "\n"))
     assert viewer.state() == "ready"
-    assert len(viewer.shown_rows()[0][1]) == 200_000
+    model = viewer.view.model()
+    assert model.full_cell(0, 1) == "9" * 200_000                # the value, never changed
+    shown_text = viewer.shown_rows()[0][1]
+    assert shown_text == "9" * VALUE_MAX_CHARS + "... (200,000 characters; the whole value is in the file)"
+    assert len(model.data(model.index(0, 1), Qt.ItemDataRole.ToolTipRole)) == 2_000
     assert viewer.table_data().widths[1] == 50          # sized to the cap, not 200,000
+    started = time.perf_counter()
+    viewer.view.viewport().repaint()
+    assert time.perf_counter() - started < 0.5
+
+
+def test_a_cell_tooltip_is_shown_as_written(qtbot, tmp_path: Path) -> None:
+    viewer = shown(qtbot, TableViewer())
+    cell = "<b>bold?</b> and &lt; and a long enough text to get a tooltip"
+    load_and_wait(qtbot, viewer, write(tmp_path / "markup.csv", 'note,n\n"' + cell + '",1\n'))
+    model = viewer.view.model()
+    tip = model.data(model.index(0, 0), Qt.ItemDataRole.ToolTipRole)
+    assert "&lt;b&gt;bold?&lt;/b&gt; and &amp;lt; and" in tip
+    assert viewer.shown_rows()[0][0] == cell                     # the cell itself as written
+
+
+def test_a_file_that_shows_itself_as_utf8_stays_utf8(qtbot, tmp_path: Path) -> None:
+    """Review REG-CORRECTNESS-7: a BOM (or UTF-8 text in the head) is never
+    thrown away for the locale's encoding because of one stray byte later."""
+    rows = "".join("{0},Montr\u00e9al {1}\n".format(i, "p" * 30) for i in range(2_000))
+    body = ("\ufeffn,place\n" + rows).encode("utf-8") + b"2000,caf\xe9\n"
+    path = tmp_path / "bom.csv"
+    path.write_bytes(body)
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, path)
+    assert viewer.header_labels() == ["n", "place"]
+    assert viewer.shown_rows()[0][1].startswith("Montr\u00e9al")
+    assert viewer.shown_rows()[-1] == ["2000", "caf\ufffd"]
 
 
 def test_a_late_non_utf8_byte_switches_the_whole_table_to_the_locale(qtbot, tmp_path: Path) -> None:
@@ -599,7 +672,7 @@ def test_json_shows_as_a_tree_with_values_as_written(qtbot, tmp_path: Path) -> N
     ]
     assert viewer.raw_text() == text
     assert viewer.tabs.currentIndex() == 0
-    assert viewer.status_text().startswith("JSON - ")
+    assert viewer.status_text().startswith("JSON  \u00b7  ")
     assert not viewer.raw_filled() and viewer.raw.toPlainText() == ""   # filled when shown
     viewer.tabs.setCurrentIndex(1)
     assert viewer.raw_filled() and viewer.raw.toPlainText() == text
@@ -634,7 +707,7 @@ def test_json_lines_show_one_node_per_line_and_a_bad_line_says_why(qtbot, tmp_pa
     assert rows[0] == ("line 1", "{...} 1 key")
     assert rows[1][0] == "line 3" and rows[1][1].startswith("not valid JSON: ")
     assert rows[2] == ("line 4", "[...] 2 items")
-    assert viewer.status_text().startswith("JSON lines - ")
+    assert viewer.status_text().startswith("JSON lines  \u00b7  ")
 
 
 def test_invalid_json_keeps_the_raw_text_and_says_why(qtbot, tmp_path: Path) -> None:
@@ -658,7 +731,7 @@ def test_an_oversize_json_shows_its_head_as_text(qtbot, tmp_path: Path) -> None:
     assert viewer.tabs.currentIndex() == 1                       # Raw shown
     assert TEXT_HEAD_BYTES == 1024 * 1024
     assert len(viewer.raw.toPlainText()) == TEXT_HEAD_BYTES      # only the head
-    assert viewer.status_text().startswith("JSON - showing the first 1.0 MB of ")
+    assert viewer.status_text().startswith("JSON  \u00b7  showing the first 1.0 MB of ")
     assert viewer.open_button.isEnabled()
 
 
@@ -669,10 +742,73 @@ def test_a_long_value_is_cut_in_its_cell_but_not_changed(qtbot, tmp_path: Path) 
     load_and_wait(qtbot, viewer, write(tmp_path / "blob.json", json.dumps({"blob": blob, "k": 1})))
     item = viewer.tree.topLevelItem(0)
     assert item.text(1).startswith('"' + "A" * (VALUE_MAX_CHARS - 1))
-    assert item.text(1).endswith("... (50,002 characters; the whole value is under Raw)")
+    assert item.text(1).endswith("... (50,002 characters; the whole value is in the file)")
     assert len(item.text(1)) < VALUE_MAX_CHARS + 80
     assert len(item.toolTip(1)) == 2_000
-    assert blob in viewer.raw_text()
+    line = json.dumps({"blob": blob, "k": 1})
+    assert viewer.raw_text() == line[:LINE_MAX_CHARS] + " ... [line cut on screen: {0:,} characters]".format(len(line))
+    assert "1 line longer than 10,000 characters cut on screen" in viewer.status_text()
+
+
+def test_only_the_children_shown_are_built() -> None:
+    """Review REG-CONFORMANCE-9: the viewer test alone did not prove it."""
+    entries, total = _children(list(range(300_000)))
+    assert len(entries) == TREE_MAX_CHILDREN and total == 300_000
+    entries, total = _children({str(i): i for i in range(5_000)})
+    assert len(entries) == TREE_MAX_CHILDREN and total == 5_000
+
+
+def test_raw_stays_empty_when_the_next_file_opens_on_the_tree(qtbot, tmp_path: Path) -> None:
+    """Review REG-CORRECTNESS-3: Raw left current by one file was filled with
+    the next file's text before the Tree was shown."""
+    viewer = shown(qtbot, RecordViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "a.json", '{"a": 1}'))
+    viewer.tabs.setCurrentIndex(1)                               # the operator looks at Raw
+    load_and_wait(qtbot, viewer, write(tmp_path / "b.json", '{"b": 2}'))
+    assert viewer.tabs.currentIndex() == 0
+    assert not viewer.raw_filled() and viewer.raw.toPlainText() == ""
+
+
+def test_a_long_line_of_text_is_cut_on_screen_and_the_window_stays_free(qtbot, tmp_path: Path) -> None:
+    """Review REG-CORRECTNESS-2: a text box repaints a multi-megabyte line in
+    seconds; lines over LINE_MAX_CHARS are cut and say how long they are."""
+    path = write(tmp_path / "one_line.log", "x" * 3_000_000 + "\nsecond line\n")
+    viewer = shown(qtbot, TextViewer())
+    load_and_wait(qtbot, viewer, path)
+    first, second = viewer.text().split("\n")[:2]
+    assert first == "x" * LINE_MAX_CHARS + " ... [line cut on screen: 3,000,000 characters]"
+    assert second == "second line"
+    assert "1 line longer than 10,000 characters cut on screen" in viewer.status_text()
+    started = time.perf_counter()
+    viewer.edit.viewport().repaint()
+    assert time.perf_counter() - started < 0.5
+
+
+def test_open_externally_says_when_it_did_nothing(qtbot, tmp_path: Path, monkeypatch) -> None:
+    told: list[str] = []
+    from lithocloud.ui.viewers import figure, record, table
+
+    for module in (figure, record, table):
+        monkeypatch.setattr(module.QMessageBox, "warning", lambda parent, title, text: told.append(text))
+    monkeypatch.setattr(file_actions, "open_externally", lambda path: False)
+    png = make_png(tmp_path / "gone.png")
+    for viewer, path in ((FigureViewer(), png), (TableViewer(), write(tmp_path / "t.csv", "a,b\n1,2\n")),
+                         (TextViewer(), write(tmp_path / "n.md", "note"))):
+        shown(qtbot, viewer)
+        load_and_wait(qtbot, viewer, path)
+        viewer.open_button.click()
+    assert told == [file_actions.OPEN_FAILED_TEXT] * 3
+
+
+def test_the_key_column_grows_for_deeper_keys(qtbot, tmp_path: Path) -> None:
+    viewer = shown(qtbot, RecordViewer(), 900, 500)
+    deep = {"a": {"a_rather_long_inner_key_name": 1}}
+    load_and_wait(qtbot, viewer, write(tmp_path / "deep.json", json.dumps(deep)))
+    before = viewer.tree.columnWidth(0)
+    assert before >= 160
+    viewer.tree.topLevelItem(0).setExpanded(True)
+    assert viewer.tree.columnWidth(0) >= before
+    assert viewer.tree.columnWidth(0) >= viewer.tree.fontMetrics().horizontalAdvance("a_rather_long_inner_key_name")
 
 
 def test_a_huge_top_level_array_builds_only_the_shown_children(qtbot, tmp_path: Path) -> None:
@@ -720,10 +856,9 @@ def test_plain_text_and_its_head(qtbot, tmp_path: Path) -> None:
     assert len(viewer.text()) == TEXT_HEAD_BYTES
     assert viewer.status_text().startswith("showing the first 1.0 MB of ")
     exact = write(tmp_path / "exact.log", "")
-    exact.write_bytes(b"y" * 99 + b"\n")
-    exact.write_bytes(b"z" * (TEXT_MAX_BYTES - 1) + b"\n")      # exactly the limit: shown whole
+    exact.write_bytes((b"z" * 127 + b"\n") * (TEXT_MAX_BYTES // 128))   # exactly the limit
     load_and_wait(qtbot, viewer, exact)
-    assert len(viewer.text()) == TEXT_MAX_BYTES
+    assert len(viewer.text()) == TEXT_MAX_BYTES                          # shown whole
 
 
 def test_an_empty_text_file_says_so(qtbot, tmp_path: Path) -> None:

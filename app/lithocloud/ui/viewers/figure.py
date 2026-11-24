@@ -14,8 +14,11 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -147,15 +150,21 @@ class FigureViewer(QWidget):
         self._read = BackgroundRead(self)
         self._read.finished.connect(self._on_read)
 
-        self.fit_button = QPushButton("Fit", self)
+        # tool buttons and a shrinkable size label keep the toolbar's minimum
+        # width small, so a narrow middle zone still leaves room for the
+        # Results view's file list
+        self.fit_button = QToolButton(self)
+        self.fit_button.setText("Fit")
         self.fit_button.setCheckable(True)
         self.fit_button.setChecked(True)
         self.fit_button.setToolTip("Fit the whole figure in the window")
-        self.actual_button = QPushButton("100 %", self)
+        self.actual_button = QToolButton(self)
+        self.actual_button.setText("100 %")
         self.actual_button.setToolTip("Show the figure at its own size")
         self.zoom_label = QLabel("", self)
         self.size_label = QLabel("", self)
         self.size_label.setStyleSheet("color: gray;")
+        self.size_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.open_button = QPushButton("Open externally", self)
         self.open_button.setToolTip("Open the file with the program Windows uses for it")
 
@@ -220,7 +229,10 @@ class FigureViewer(QWidget):
         return self._path
 
     def open_externally(self) -> bool:
-        return self._path is not None and file_actions.open_externally(self._path)
+        done = self._path is not None and file_actions.open_externally(self._path)
+        if not done:
+            QMessageBox.warning(self, "Open externally", file_actions.OPEN_FAILED_TEXT)
+        return done
 
     # -- internals ---------------------------------------------------------- #
 

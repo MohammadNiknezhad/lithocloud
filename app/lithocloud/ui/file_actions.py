@@ -17,11 +17,26 @@ from PySide6.QtGui import QDesktopServices
 from . import settings
 
 __all__ = [
+    "CLOUDCOMPARE_FAILED_TEXT",
+    "MISSING_FILE_TEXT",
+    "OPEN_FAILED_TEXT",
     "cloudcompare_available",
     "open_externally",
     "open_in_cloudcompare",
     "show_in_explorer",
 ]
+
+
+#: What the list and the viewers say when a hand-off did nothing - one text
+#: per failure, wherever it happens.
+MISSING_FILE_TEXT = "The file is not on disk any more."
+CLOUDCOMPARE_FAILED_TEXT = (
+    "CloudCompare could not be started - check its path in File > Settings."
+)
+OPEN_FAILED_TEXT = (
+    "The file could not be opened: it is not on disk any more, or Windows has "
+    "no program for this kind of file."
+)
 
 
 def show_in_explorer(path: Path) -> bool:
