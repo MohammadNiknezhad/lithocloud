@@ -46,7 +46,9 @@ PIPELINE_VERSION = {"engine": "geohazard", "pipeline_commit": "abc", "dirty": Fa
 #: a key the Audited form writes and the Legacy form does not (brief item 3: X35)
 LOST_KEY = "kinematics.overhang_tolerance_deg"
 #: brief item 1: the run options and their form fields
-OPTION_FIELDS = {"to": "to_stage", "redo": "redo", "tag": "tag", "yes": "batch_yes"}
+OPTION_FIELDS = {"to": "to_stage", "settings": "settings", "redo": "redo", "tag": "tag", "yes": "batch_yes"}
+#: the run options of the redo form only (V3 item A1: 'Settings' joins 'Redo from stage')
+REDO_ONLY = ("settings", "redo")
 
 
 @pytest.fixture()
@@ -221,7 +223,7 @@ def test_the_run_options_name_their_form_fields() -> None:
     run, redo = spec_for("run"), spec_for("redo_stage")
     for option, field in OPTION_FIELDS.items():
         assert field in redo, field
-        assert (field in run) == (option != "redo"), field    # 'Redo from stage': the redo form only
+        assert (field in run) == (option not in REDO_ONLY), field    # 'Settings', 'Redo from stage': redo only
 
 
 def test_each_run_option_goes_out_under_its_flag_of_the_table(tmp_path: Path) -> None:
@@ -262,8 +264,8 @@ def test_the_stage_choices_and_the_to_default_are_the_engines() -> None:
         assert field.choices == tuple(to["choices"]), action
         assert field.default == to["default"], action
     redo_field = spec_for("redo_stage").field(adapter.option_field("redo"))
-    assert redo_field.choices == tuple(redo["choices"])
-    assert redo_field.default in redo["choices"]
+    assert redo_field.choices == (adapter.REDO_AUTO,) + tuple(redo["choices"])        # V3: Auto first
+    assert redo_field.default == adapter.REDO_AUTO and adapter.REDO_AUTO not in redo["choices"]
     yes_field = spec_for("run").field(adapter.option_field("yes"))
     assert (yes_field.type, yes_field.default) == ("bool", cli_argument("yes")["default"])
 
@@ -281,7 +283,8 @@ def test_the_command_line_is_one_the_engine_declares(tmp_path: Path) -> None:
     filled = {adapter.option_field("tag"): "wall", adapter.option_field("yes"): True}
     lines = [
         adapter.build_cli_argv("run", {**defaults_for("run"), **filled}, {"cloud": CLOUD}, tmp_path),
-        adapter.build_cli_argv("redo_stage", {**defaults_for("redo_stage"), **filled},
+        adapter.build_cli_argv("redo_stage", {**defaults_for("redo_stage"), **filled,
+                                              adapter.option_field("redo"): adapter.STAGES[-2]},   # V3: resolved
                                {"previous_run": str(native / "resolved_run.json")}, tmp_path),
     ]
     for argv in lines:
@@ -297,6 +300,9 @@ def test_the_command_line_is_one_the_engine_declares(tmp_path: Path) -> None:
                 assert by_flag[flag]["type"] == "flag", flag
         assert len(used) == len(set(used)), used
     for option, entry in table()["run_options"].items():
+        if option == "settings":                    # V3 item A1: a choice of the plug, never on the command line
+            assert "flag" not in entry and entry["choices"] == [adapter.SETTINGS_SAME, adapter.SETTINGS_FORM]
+            continue
         assert entry["flag"] in cli_argument(option)["flags"], option
 
 

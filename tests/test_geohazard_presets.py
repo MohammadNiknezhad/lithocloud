@@ -839,6 +839,7 @@ def test_downstream_auto_and_the_batch_check_skip_legacy_hidden_fields(
 
     params = preset_params(LEGACY, batch_yes=True, adopt="", **hidden)
     config = adapter.build_config_overrides(params)             # no batch K-means refusal
+    params = {**params, "adopt": "selected_valid"}              # V3 item B3: batch mode at 03 needs adopt
     assert "downstream_source" not in config["joint_sets"]
     assert "methods" not in config["joint_sets"]
 
@@ -891,6 +892,8 @@ def test_an_empty_tag_takes_the_preset_name(tmp_path: Path, action: str) -> None
               else {"previous_run": str(_previous_run(tmp_path) / "resolved_run.json")})
 
     def tag_of(params: dict):
+        if action == "redo_stage":                  # V3: 'Auto' is resolved by plan_redo before the command line
+            params = {**params, adapter.option_field("redo"): adapter.STAGES[-2]}
         argv = adapter.build_cli_argv(action, params, inputs, tmp_path / "new_run")
         return argv[argv.index("--tag") + 1] if "--tag" in argv else None
 

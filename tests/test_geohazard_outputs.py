@@ -189,11 +189,11 @@ def _redo_main(tmp_path: Path, monkeypatch, *, resumed_has_06: bool) -> dict:
     pin_interface(monkeypatch, tmp_path)
     engine = fake_engine(monkeypatch)
     engine.leaves = fake_native
-    previous = _previous_run(tmp_path)
-    mark_done(previous, "05_stereonet")
-    if resumed_has_06:
-        mark_done(previous, "06_hazard")
-    params = preset_params("audited", "redo_stage", reference_xyz=REFERENCE, register_labeled_cloud=True)
+    earlier = preset_params("audited", reference_xyz=REFERENCE)
+    stages = adapter.STAGES if resumed_has_06 else adapter.STAGES[:-1]
+    previous = previous_studio_run(tmp_path, earlier, done=stages)          # V3: a run the redo plan can read
+    params = preset_params("audited", "redo_stage", reference_xyz=REFERENCE, register_labeled_cloud=True,
+                           redo="05_stereonet")
     (tmp_path / "params.json").write_text(json.dumps(params), encoding="utf-8")
     run_dir = tmp_path / "redo_run"
     run_dir.mkdir()

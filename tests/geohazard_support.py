@@ -5,7 +5,8 @@ test_geohazard_form / _generator / _config / _presets / _reference / _adapter /
 _progress. Session V2 (2026-11-23) removed _progress (progress.py is gone) and
 added _launch (the engine as its own process, the exit mapping, the
 stereonets action) and _outputs (the registration). What several of them need
-lives here, once.
+lives here, once. Session V3 (2026-11-23) added previous_studio_run (a
+previous job as the redo plan reads it) and _redo / _preflight test files.
 
 The engine's interface description (EI) is read from the sibling checkout
 ../geohazard-pipeline (docs/engine_interface.json, schema "engine-interface-1").
@@ -28,8 +29,8 @@ __all__ = [
     "CLOUD", "ENGINE_DIR", "FakeEngine", "INTERFACE_FILE", "OUTPUT_KEYS", "PIPELINE_DIR", "PRESETS_FILE",
     "REFERENCE", "REPO_ROOT", "RUN_ACTIONS", "SIBLING_CONFIG", "adapter", "cli_of", "defaults_for", "ei_key",
     "ei_keys", "fake_engine", "fake_native", "field_of", "generator", "interface", "mark_done",
-    "params_with_reference", "pin_interface", "preset_params", "sibling", "spec_for", "tick_field",
-    "write_fake_interface", "_pipeline_config_module", "_previous_run",
+    "params_with_reference", "pin_interface", "preset_params", "previous_studio_run", "sibling", "spec_for",
+    "tick_field", "write_fake_interface", "_pipeline_config_module", "_previous_run",
 ]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -175,12 +176,17 @@ def pin_interface(monkeypatch, folder: Path) -> Path:
 
 
 def _pipeline_config_module():
+    """The sibling's config module, imported without writing bytecode into the
+    read-only checkout (V3 review: whatever the runner's environment)."""
     repo = str(SIBLING_CONFIG.parents[1])
     sys.path.insert(0, repo)
+    keep = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     try:
         import geohazard_pipeline.config as config_module   # read-only import
     finally:
         sys.path.remove(repo)
+        sys.dont_write_bytecode = keep
     return config_module
 
 
@@ -200,6 +206,47 @@ def mark_done(native: Path, stage: str) -> None:
     """Give a fabricated native run a completed *stage* (its _DONE.json)."""
     (native / stage).mkdir(parents=True, exist_ok=True)
     (native / stage / "_DONE.json").write_text("{}", encoding="utf-8")
+
+
+def previous_studio_run(root: Path, params: "dict | None", *, done=None, name: str = "2026-11-20_10-00-00_audited",
+                        resume_from: "Path | None" = None, config: "dict | None" = None,
+                        record: str = "params.json", cloud: str = CLOUD, refreshed=()) -> Path:
+    """A previous job as the V3 redo plan reads it; returns its native folder.
+
+    <root>/studio_<name>/ holds the form the job ran with (*record*:
+    'params.json' as the shell writes it, 'form_values.json' as V3 writes it,
+    or None for none) and the native run folder <name>/: manifest.json
+    (input_file, resume_from), config_used.json (*config*, else what the
+    adapter builds from *params* - adapter.settings_config), a distinct
+    _DONE.json per stage of *done* (default: all six) and resolved_run.json,
+    whose stages pin, like the engine's card, the source run and done_hash of
+    every stage found on the resume chain (this folder first), with the
+    engine's resolution: 'completed' for a stage of this folder, 'consumed'
+    for a borrowed one, 'resolved_at_refresh' for those in *refreshed*
+    (run_manager.done / find_completed / _refresh_resolved_run)."""
+    studio = Path(root) / ("studio_" + name)
+    native = studio / name
+    native.mkdir(parents=True)
+    (native / "manifest.json").write_text(json.dumps(
+        {"input_file": cloud, "resume_from": str(resume_from) if resume_from else None}), encoding="utf-8")
+    used = config if config is not None else adapter.settings_config(params)
+    (native / "config_used.json").write_text(json.dumps(used), encoding="utf-8")
+    for stage in (adapter.STAGES if done is None else done):
+        (native / stage).mkdir(parents=True, exist_ok=True)
+        (native / stage / "_DONE.json").write_text(json.dumps({"stage": stage, "run": name}), encoding="utf-8")
+    stages = {}
+    chain = adapter.resume_chain(native)
+    for stage in adapter.STAGES:
+        source = next((node for node in chain if (node / stage / "_DONE.json").is_file()), None)
+        if source is not None:
+            resolution = "resolved_at_refresh" if stage in refreshed else \
+                "completed" if source == native else "consumed"
+            stages[stage] = {"source_run": str(source), "resolution": resolution,
+                             "done_hash": adapter._done_hash(source / stage / "_DONE.json")}
+    (native / "resolved_run.json").write_text(json.dumps({"stages": stages}), encoding="utf-8")
+    if record is not None and params is not None:
+        (studio / record).write_text(json.dumps(params), encoding="utf-8")
+    return native
 
 
 # -- the engine as its own process (V2) ---------------------------------------------- #

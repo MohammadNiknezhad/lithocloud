@@ -171,6 +171,7 @@ def spy(monkeypatch, tmp_path: Path):
     (tmp_path / "pipeline").mkdir()
     monkeypatch.setattr(adapter, "GEOHAZARD_REPO", tmp_path / "pipeline")
     monkeypatch.delenv("PYTHONIOENCODING", raising=False)      # the adapter must add it itself
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)   # ... and this one (V3 item D1)
     SpyProcess.seen, SpyProcess.waits = {}, []
     return SpyProcess
 
@@ -183,8 +184,10 @@ def test_the_engine_keeps_the_console_and_its_stderr_is_piped(spy, tmp_path: Pat
     assert seen["stderr"] is subprocess.PIPE
     assert seen["cwd"] == str(tmp_path / "pipeline")            # the pipeline root
     assert seen["env"]["PYTHONIOENCODING"] == "utf-8"
-    assert {name: value for name, value in seen["env"].items() if name != "PYTHONIOENCODING"} == {
-        name: value for name, value in __import__("os").environ.items() if name != "PYTHONIOENCODING"}
+    assert seen["env"]["PYTHONDONTWRITEBYTECODE"] == "1"           # V3 item D1
+    added = ("PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE")
+    assert {name: value for name, value in seen["env"].items() if name not in added} == {
+        name: value for name, value in __import__("os").environ.items() if name not in added}
     assert (code, interrupted) == (0, False)
     assert lines == ["first line", "[progress] 03 joint sets | elapsed 00:10", "l\u00e9gende"]
     assert capsys.readouterr().err == "first line\r\n[progress] 03 joint sets | elapsed 00:10\r\nl\u00e9gende\r\n"
@@ -196,6 +199,7 @@ def test_the_stereonets_tool_gets_stdout_and_stderr_on_one_pipe(spy, capsys, tmp
     assert "stdin" not in spy.seen
     assert spy.seen["cwd"] == str(tmp_path / "pipeline")       # the tool runs from the pipeline root too
     assert spy.seen["env"]["PYTHONIOENCODING"] == "utf-8"
+    assert spy.seen["env"]["PYTHONDONTWRITEBYTECODE"] == "1"     # V3 item D1: the tool writes no bytecode either
     assert lines[0] == "first line"
     assert "first line" in capsys.readouterr().out               # into LithoCloud's log
 

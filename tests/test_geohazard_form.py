@@ -101,7 +101,7 @@ def companion_fields() -> dict:
 def other_fields(action: str = "run") -> set:
     """The fields that are not config keys: the run options (the CLI ones and
     the plug's own tick boxes an output names in only_when) and the controls."""
-    options = ("to", "tag", "yes") + (("redo",) if action == "redo_stage" else ())
+    options = ("to", "tag", "yes") + (("settings", "redo") if action == "redo_stage" else ())
     plug_options = {spec["only_when"] for spec in adapter.OUTPUTS if "only_when" in spec}
     return ({adapter.option_field(name) for name in options} | plug_options
             | {control["field"] for control in adapter.CONTROLS})
@@ -159,7 +159,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.5.0"                 # V2: the engine as its own process (V1: 1.4.0)
+    assert engine.version == "1.6.0"                 # V3: continue / redo, pre-launch checks (V2: 1.5.0)
     assert engine.name == "Geohazard (structure & hazard layers)"                       # spec 1.11
     assert engine.action_ids == ("run", "redo_stage", "stereonets")
     assert engine.action("run").interactive and engine.action("redo_stage").interactive  # prompts need a console
@@ -168,6 +168,10 @@ def test_actions_are_interactive_console_runs(engine) -> None:
     assert "column mapping, north confirmation" not in engine.description
     assert "STOPS where a human decision is required" in engine.action("run").description
     assert "RUN CARD" in engine.action("redo_stage").description
+    assert engine.action("redo_stage").label == "Continue / redo a run"          # V3 item A7
+    for words in ("'Same as the continued run'", "'This form'", "Auto (the default) does what the changes need",
+                  "'Nothing to do'", "never later", "needs a new run"):
+        assert words in engine.action("redo_stage").description, words
     assert "RUN CARD" in engine.action("stereonets").description
 
 
@@ -223,18 +227,25 @@ def test_every_field_has_help(action: str) -> None:
 def test_run_and_redo_share_identical_fields() -> None:
     run = form("run")
     redo = form("redo_stage")
-    assert run.keys[0] == "to_stage" and redo.keys[0] == "redo"
-    assert run.keys == redo.keys[1:]
+    assert run.keys[0] == "to_stage" and redo.keys[:2] == ("settings", "redo")     # V3 item A1
+    assert run.keys == redo.keys[2:]
     for key in run.keys:
         a, b = run.field(key), redo.field(key)
         assert a == b, key                   # type, default, bounds, help, label, group, visibility
 
 
-def test_redo_adds_the_redo_choice_first() -> None:
+def test_redo_adds_the_settings_and_the_redo_choice_first() -> None:
+    """V3 items A1 and A2: 'Settings' (Same as the continued run / This form),
+    then 'Redo from stage' with Auto first and as the default."""
     spec = form("redo_stage")
-    assert spec.keys[0] == "redo"
-    assert spec.field("redo").choices == adapter.STAGES
-    assert spec.field("redo").group is None
+    assert spec.keys[:2] == (adapter.option_field("settings"), adapter.option_field("redo")) == ("settings", "redo")
+    settings, redo = spec.field("settings"), spec.field("redo")
+    assert settings.choices == (adapter.SETTINGS_SAME, adapter.SETTINGS_FORM) and settings.default == adapter.SETTINGS_SAME
+    assert settings.choice_labels == ("Same as the continued run", "This form")
+    assert "same as the run being continued" in settings.help
+    assert redo.choices == (adapter.REDO_AUTO,) + adapter.STAGES and redo.default == adapter.REDO_AUTO
+    assert redo.choice_labels[0] == "Auto (what my changes need)"
+    assert settings.group is None and redo.group is None
 
 
 # --------------------------------------------------------------------------- #
@@ -284,7 +295,7 @@ def test_groups_are_frequently_used_then_advanced_per_block_then_legacy(action: 
 @pytest.mark.parametrize("action", ACTIONS)
 def test_frequently_used_holds_exactly_the_spec_fields_in_order(action: str) -> None:
     frequent = tuple(field.key for field in form(action).fields_in(None))
-    expected = frequent_keys() if action == "run" else ("redo",) + frequent_keys()
+    expected = frequent_keys() if action == "run" else ("settings", "redo") + frequent_keys()
     assert frequent == expected
     assert len(frequent_keys()) == 34
 
@@ -295,7 +306,7 @@ def test_every_field_is_a_config_key_a_run_option_or_a_control(action: str) -> N
     config = set(paths_by_field())
     others = other_fields(action)
     assert others == ({"to_stage", "tag", "batch_yes", "register_labeled_cloud", "slope_face"}
-                      | ({"redo"} if action == "redo_stage" else set()))
+                      | ({"settings", "redo"} if action == "redo_stage" else set()))
     assert not config & others
     assert set(spec.keys) == config | others
     assert len(spec.keys) == len(set(spec.keys))
@@ -515,7 +526,8 @@ def test_run_options_come_from_the_ei_command_line() -> None:
     assert to.type == "choice" and to.choices == tuple(cli["to"]["choices"]) == stages
     assert to.default == cli["to"]["default"]
     redo = redo_form.field(adapter.option_field("redo"))
-    assert redo.type == "choice" and redo.choices == tuple(cli["redo"]["choices"]) == stages
+    assert redo.type == "choice" and redo.choices[1:] == tuple(cli["redo"]["choices"]) == stages
+    assert redo.choices[0] == adapter.REDO_AUTO                    # V3: resolved by the adapter, never sent
     batch = run.field(adapter.option_field("yes"))
     assert cli["yes"]["type"] == "flag"
     assert batch.type == "bool" and batch.default is bool(cli["yes"]["default"])

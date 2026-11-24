@@ -200,7 +200,7 @@ def test_engine_yaml_states_the_generator_rule(engine) -> None:
     assert "edit the overlay (form_overlay.json), never the generated JSON" in head
     assert all(name in head for name in generator.GENERATED)
     assert "engine_interface.json" in head and generator.INTERFACE_SCHEMA in head
-    assert engine.version == "1.5.0"
+    assert engine.version == "1.6.0"
     source = [line for line in text.splitlines() if line.startswith("# source:")]
     assert len(source) == 1 and "../geohazard-pipeline at 53e43ff" in source[0]
     assert "dd806ff" not in text                                              # the pin of plug 1.3.2 is gone
@@ -270,17 +270,25 @@ def test_a_refusal_found_in_the_last_step_writes_nothing(tmp_path: Path, inputs:
 
 @sibling
 def test_the_interface_and_the_named_example_configs_are_all_it_reads_from_the_pipeline(tmp_path: Path) -> None:
-    """--pipeline DIR: docs/engine_interface.json and the example configs the
-    overlay's presets name, read when the generator runs."""
+    """--pipeline DIR: docs/engine_interface.json, the example configs the
+    overlay's presets name and (V3) the two documents its preflight warnings
+    cite, read when the generator runs."""
     pipeline = tmp_path / "pipeline"
     (pipeline / "docs").mkdir(parents=True)
     shutil.copyfile(INTERFACE_FILE, pipeline / "docs" / "engine_interface.json")
     configs = sorted({spec["config"] for spec in OVERLAY["presets"]["list"].values()})
-    for name in configs:
+    docs = [OVERLAY["preflight"]["warnings"][name] for name in ("memory_doc", "far_doc")]
+    assert docs == ["docs/HOW_TO_RUN.md", "configs/README.md"]
+    for name in configs + docs:
         assert (PIPELINE_DIR / name).is_file(), name
-        (pipeline / name).parent.mkdir(exist_ok=True)
+        (pipeline / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(PIPELINE_DIR / name, pipeline / name)
     assert generator.generate(pipeline_dir=pipeline) == generator.generate()
+    for name in docs:
+        (pipeline / name).unlink()
+        with pytest.raises(generator.GeneratorError, match="cannot read the pipeline document " + name):
+            generator.generate(pipeline_dir=pipeline)
+        shutil.copyfile(PIPELINE_DIR / name, pipeline / name)
     (pipeline / configs[-1]).unlink()
     with pytest.raises(generator.GeneratorError, match="no such file"):
         generator.generate(pipeline_dir=pipeline)
@@ -304,16 +312,19 @@ def test_the_order_of_the_overlay_entries_does_not_change_the_files(inputs: Inpu
     assert inputs.build().files() == Inputs().build().files()
 
 
-def test_the_redo_form_is_the_run_form_plus_one_leading_field() -> None:
+def test_the_redo_form_is_the_run_form_plus_its_own_leading_fields() -> None:
+    """V3 item A1: 'Settings' first, then 'Redo from stage', then the run form."""
     run_text = (ENGINE_DIR / "params_run.json").read_bytes().decode("utf-8")
     redo_text = (ENGINE_DIR / "params_redo.json").read_bytes().decode("utf-8").replace("\r\n", "\n")
     run, redo = json.loads(run_text), json.loads(redo_text)
-    assert redo["fields"][1:] == run["fields"]
+    own = [name for name, option in OVERLAY["run_options"].items() if option.get("action") == "redo_stage"]
+    assert own == [adapter.option_field("settings"), adapter.option_field("redo")] == ["settings", "redo"]
+    assert redo["fields"][len(own):] == run["fields"]
     assert {name: value for name, value in redo.items() if name != "fields"} == {"version": run["version"]}
-    assert redo["fields"][0]["key"] == adapter.option_field("redo") == "redo"
-    assert all(field["key"] != "redo" for field in run["fields"])
-    # the same text but for that one field (CRLF aside)
-    assert json.dumps({**redo, "fields": redo["fields"][1:]}, indent=2, ensure_ascii=False) + "\n" == run_text
+    assert [field["key"] for field in redo["fields"][:len(own)]] == own
+    assert all(field["key"] not in own for field in run["fields"])
+    # the same text but for those fields (CRLF aside)
+    assert json.dumps({**redo, "fields": redo["fields"][len(own):]}, indent=2, ensure_ascii=False) + "\n" == run_text
     assert json.dumps(redo, indent=2, ensure_ascii=False) + "\n" == redo_text
 
 
@@ -323,30 +334,45 @@ def test_the_run_options_follow_the_command_line_of_the_interface() -> None:
     interface's cli.arguments; the overlay gives the label and the place."""
     builder = Inputs().build()
     arguments = {argument["name"]: argument for argument in interface()["cli"]["arguments"]}
-    redo = json.loads(builder.files()["params_redo.json"])["fields"][0]
-    plug_options = [name for name, option in OVERLAY["run_options"].items() if "cli" not in option]
+    redo_form = {field["key"]: field for field in json.loads(builder.files()["params_redo.json"])["fields"]}
+    plug_options = [name for name, option in OVERLAY["run_options"].items()
+                    if "cli" not in option and not option.get("action")]
     assert plug_options == ["register_labeled_cloud"]               # V2 item 5: the plug's own tick box
+    own_choices = [name for name, option in OVERLAY["run_options"].items() if "cli" not in option and option.get("action")]
+    assert own_choices == ["settings"]                              # V3 item A1: a choice of the redo form only
+    for name in own_choices:
+        option, field = OVERLAY["run_options"][name], redo_form[name]
+        assert (field["type"], field["choices"], field["default"]) == ("choice", option["choices"], option["default"])
+        assert field["choice_labels"] == [option["choice_labels"][choice] for choice in option["choices"]]
+        assert builder.table["run_options"][name] == {
+            "field": name, "choices": option["choices"], "default": option["default"]}
+        assert name not in {record["key"] for record in builder.ordered}     # not a field of the run form
     for name in plug_options:
         field = field_named(builder, name)
         assert (field["type"], field["default"]) == ("bool", False), name
         assert name not in {entry["field"] for entry in builder.table["run_options"].values()}
         assert [spec["key"] for spec in builder.table["outputs"] if spec.get("only_when") == name] == ["labeled_cloud"]
     for name, option in OVERLAY["run_options"].items():
-        if name in plug_options:
+        if "cli" not in option:
             continue
         argument = arguments[option["cli"]]
-        field = redo if option.get("action") else field_named(builder, name)
+        field = redo_form[name] if option.get("action") else field_named(builder, name)
         assert field["label"] == option["label"], name
         assert "{0}: {1}".format(argument["flags"][0], argument["help"]) in field["help"], name
-        assert builder.table["run_options"][option["cli"]] == {"field": name, "flag": argument["flags"][0]}
+        auto = [option["auto"]["value"]] if "auto" in option else []
+        assert builder.table["run_options"][option["cli"]] == dict(
+            {"field": name, "flag": argument["flags"][0]}, **({"auto": auto[0]} if auto else {}))
         if argument["choices"]:
-            assert (field["type"], field["choices"]) == ("choice", argument["choices"]), name
+            assert (field["type"], field["choices"]) == ("choice", auto + list(argument["choices"])), name
             assert field["default"] == option.get("default", argument["default"]), name
         elif argument["type"] == "flag":
             assert (field["type"], field["default"]) == ("bool", argument["default"]), name
         else:
             assert (field["type"], field["default"]) == ("str", ""), name
-    assert redo["choices"] == interface()["cli"]["stages"] == builder.table["stages"]
+    redo = redo_form[adapter.option_field("redo")]
+    assert redo["choices"][1:] == interface()["cli"]["stages"] == builder.table["stages"]
+    assert redo["choices"][0] == redo["default"] == adapter.REDO_AUTO            # V3: Auto, the default
+    assert redo["choice_labels"][0] == OVERLAY["run_options"]["redo"]["auto"]["label"] == "Auto (what my changes need)"
 
 
 @pytest.mark.parametrize("name", generator.GENERATED)
@@ -373,6 +399,11 @@ def test_the_no_break_spaces_of_a_label_reach_the_form_as_utf8() -> None:
         assert json.dumps(label, ensure_ascii=False).encode("utf-8") in (ENGINE_DIR / name).read_bytes(), name
 
 
+#: V3: a continuation without --redo that reuses 03, and decision 23 (a run that stops before 03)
+NEW_REFERENCE_SENTENCE = ("A continued run that reuses stage 03 (a redo from 04_edges o"
+                          "n, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets.")
+
+
 @pytest.mark.parametrize("action", ["run", "redo_stage"])
 def test_the_reference_help_says_when_it_is_not_required(action: str) -> None:
     """S1 (2026-11-21, engine rules S2 / S7g): the field's help carries the
@@ -391,7 +422,7 @@ def test_the_reference_help_says_when_it_is_not_required(action: str) -> None:
     # V2 item 0b: the V1 rewrite keeps its place behind the decided lead sentence
     assert field.help.startswith("Three numbers: E N Z of a point in the open air in front of the face (or dx "
                                  "dy dz for a direction), in the cloud's own coordinates. Separate them with "
-                                 "spaces or commas. A redo from 04_edges on that reuses stage 03 never reads it.")
+                                 "spaces or commas. " + NEW_REFERENCE_SENTENCE)
     assert (field.label, field.help) == (xyz["label"], xyz["help"])
 
 
@@ -907,7 +938,7 @@ def test_an_overlay_entry_that_is_not_an_object_is_refused(inputs: Inputs) -> No
 def test_an_unknown_or_missing_overlay_section_is_refused(inputs: Inputs) -> None:
     required = generator.OVERLAY_SECTIONS - {"schema", "interface_schema", "about"}
     assert required == {"defaults", "groups", "stage_of_block", "stage_rules", "presets", "run_options", "controls",
-                        "keys", "launch", "outputs"}
+                        "keys", "launch", "outputs", "preflight"}
     assert set(OVERLAY) == generator.OVERLAY_SECTIONS
     inputs.overlay["extras"] = {}
     inputs.refused("unknown section(s) ['extras']")
@@ -1063,7 +1094,8 @@ def test_a_control_writing_an_optional_number_the_interface_refuses_is_refused()
     assert radius["check"] == "opt_float" and radius["range"]["lo_closed"] is False
     for key in (count, radius):
         assert key["nullable"] and "visible_when" not in OVERLAY["keys"].get(key["path"], {})
-        assert all(config_value(config, key["path"]) is MISSING for config in Inputs().configs.values())
+        assert all(config_value(config, key["path"]) is MISSING
+                   for config in Inputs().configs.values() if isinstance(config, dict))
 
     def doctored(path, value) -> Inputs:
         inputs = Inputs()
@@ -1439,8 +1471,9 @@ def test_no_overlay_attribute_has_the_name_of_an_interface_attribute() -> None:
 
 def test_the_only_numbers_typed_in_the_overlay() -> None:
     """Orders, the bound overrides (each with its reason), what the
-    slope-face control and the exclusion widget write, and the three exit
-    codes of the launch (each one checked against EI cli.exit)."""
+    slope-face control and the exclusion widget write, the three exit codes
+    of the launch (each one checked against EI cli.exit) and the five
+    thresholds of the pre-flight warnings (V3 item C)."""
     stray = []
     for trail, value in leaves(OVERLAY):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -1456,6 +1489,9 @@ def test_the_only_numbers_typed_in_the_overlay() -> None:
             continue
         if trail[:2] == ("launch", "exit"):              # V2: checked against EI cli.exit by the generator
             continue
+        if trail[:2] == ("preflight", "warnings") and trail[2] in (
+                "far_factor", "text_rows", "near_zero_direction", "memory_points", "gmm_points"):
+            continue                                     # V3 item C: the brief's thresholds (positive, checked)
         stray.append((trail, value))
     assert stray == []
 
@@ -1684,10 +1720,11 @@ def test_everything_else_the_overlay_names_exists_in_the_interface() -> None:
     assert set(named_stages) <= set(stages) | set(generator.STAGE_MARKS)
 
     for name, option in OVERLAY["run_options"].items():
-        if "cli" not in option:                          # V2: the plug's own tick box
+        if "cli" not in option:                          # V2: the plug's own tick box; V3: 'Settings'
             continue
         assert option["cli"] in arguments, name
-        assert "default" not in option or option["default"] in arguments[option["cli"]]["choices"], name
+        auto = [option["auto"]["value"]] if "auto" in option else []      # V3: the redo option's Auto
+        assert "default" not in option or option["default"] in auto + arguments[option["cli"]]["choices"], name
 
     for path, entry in OVERLAY["keys"].items():
         choices = keys[path]["choices"] or []
@@ -1970,8 +2007,11 @@ REQUIRED_EXAMPLES = {
     "launch.operator_stops[*]": lambda o: o["launch"]["operator_stops"][0],
     "launch.progress_console": lambda o: o["launch"]["progress_console"],
     "launch.tools.*": lambda o: o["launch"]["tools"]["stereonets"],
+    "launch.plug_environment.*": lambda o: o["launch"]["plug_environment"]["PYTHONDONTWRITEBYTECODE"],
     "outputs": lambda o: o["outputs"],
     "outputs.keys.*": lambda o: o["outputs"]["keys"]["facets"],
+    "preflight": lambda o: o["preflight"],
+    "preflight.warnings": lambda o: o["preflight"]["warnings"],
 }
 REQUIRED_CASES = [(pattern, attribute) for pattern, attributes in generator.REQUIRED.items()
                   for attribute in attributes]
@@ -2045,7 +2085,9 @@ def test_the_launch_comes_from_the_interface() -> None:
     assert "python -m " + launch["module"] == ei["cli"]["command"]
     assert launch["flags"] == {name: arguments[name]["flags"][0] for name in ("config", "runs_dir", "resume")}
     assert launch["python_flags"] == ["-u"] and "'python -u'" in notes
-    assert launch["environment"] == {"PYTHONIOENCODING": "utf-8"} and "PYTHONIOENCODING" in notes
+    assert launch["environment"] == {"PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
+    assert "PYTHONIOENCODING" in notes and "PYTHONDONTWRITEBYTECODE" not in notes    # V3 item D1: the plug's own
+    assert set(OVERLAY["launch"]["plug_environment"]) == {"PYTHONDONTWRITEBYTECODE"}
     assert launch["exit"] == {"success": 0, "engine_stop": 1, "usage": 2}
     for code in launch["exit"].values():
         assert any(text.startswith("{0}:".format(code)) for text in ei["cli"]["exit"]), code

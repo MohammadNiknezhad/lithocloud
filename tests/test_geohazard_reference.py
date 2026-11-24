@@ -67,6 +67,9 @@ REORIENTED = {"own_normals": True, "policy": "pipeline"}
 STAGES = adapter.STAGES
 STAGES_TO_04 = STAGES[: STAGES.index("04_edges") + 1]
 STAGES_PAST_04 = STAGES[STAGES.index("04_edges") + 1:]
+#: V3, decision 23: a run that stops before 03 reads no reference / from 03 on
+STAGES_BEFORE_03 = STAGES[: STAGES.index("03_facets")]
+STAGES_03_TO_04 = STAGES[STAGES.index("03_facets"): STAGES.index("04_edges") + 1]
 #: a redo from one of these computes stage 03 again / reuses the previous run's
 REDO_TO_03 = STAGES[: STAGES.index("03_facets") + 1]
 REDO_FROM_04 = STAGES[STAGES.index("04_edges"):]
@@ -165,7 +168,9 @@ def test_the_reference_help_says_when_it_is_not_required(action: str) -> None:
     # 05.") and the older "Required unless the cloud has verified normals."
     # contradicted the 'pipeline' and Legacy branches.
     clauses = [
-        "A redo from 04_edges on that reuses stage 03 never reads it.",
+        # V3: a continuation that reuses 03 (with or without --redo), then decision 23
+        "A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) "
+        "never reads it, nor does a run that stops before 03_facets.",
         "Otherwise it is always required under the Legacy preset.",
         "Under the other presets it is required when the engine orients the normals (computed normals, "
         "or the cloud's normals with orientation 'pipeline');",
@@ -196,19 +201,19 @@ def test_a_filled_reference_is_written_as_before(preset: str, mode: str) -> None
 
 
 @default_mode_presets
-@pytest.mark.parametrize("to_stage", STAGES_TO_04 + STAGES_PAST_04)
+@pytest.mark.parametrize("to_stage", STAGES_03_TO_04 + STAGES_PAST_04)
 @pytest.mark.parametrize("waiver", [False, True])
 def test_an_empty_reference_is_refused_when_the_engine_computes_the_normals(
         preset: str, to_stage: str, waiver: bool) -> None:
-    """Engine rule S2. Neither stopping early nor the outward waiver helps: the
-    engine has nothing to orient the computed normals with."""
+    """Engine rule S2. Neither stopping at 03 or 04 nor the outward waiver
+    helps: the engine has nothing to orient the computed normals with."""
     params = form(preset, to=to_stage, waiver=waiver)
     assert params[FIELDS["xyz"]] == "" and params[FIELDS["own_normals"]] is False
     assert refusal(params) == S2_MESSAGE
 
 
 @default_mode_presets
-@pytest.mark.parametrize("to_stage", STAGES_TO_04 + STAGES_PAST_04)
+@pytest.mark.parametrize("to_stage", STAGES_03_TO_04 + STAGES_PAST_04)
 def test_an_empty_reference_is_refused_when_the_engine_reorients_the_clouds_normals(
         preset: str, to_stage: str) -> None:
     """Engine rule S2, second case: facets.input_normal_orientation 'pipeline'."""
@@ -216,8 +221,24 @@ def test_an_empty_reference_is_refused_when_the_engine_reorients_the_clouds_norm
     assert refusal(params) == S2_MESSAGE
 
 
+@pytest.mark.parametrize("preset", PRESETS)
+@pytest.mark.parametrize("to_stage", STAGES_BEFORE_03)
+@pytest.mark.parametrize("mode", adapter.REFERENCE_MODES)
+def test_decision_23_a_run_that_stops_before_03_needs_no_reference(preset: str, to_stage: str, mode: str) -> None:
+    """V3 item B2: no stage before 03 reads the reference - under every preset,
+    whoever orients the normals, waiver or not; it is left out (the engine's
+    null) and said once in the log."""
+    for normals in ({}, OWN_NORMALS, REORIENTED):
+        for waiver in (False, True):
+            params = form(preset, to=to_stage, mode=mode, waiver=waiver, **normals)
+            assert params[FIELDS["xyz"]] == ""
+            assert reference_of(params) == "omitted"
+            assert adapter.reference_decision(params) == (adapter.REFERENCE_NOT_READ, None)
+    assert "decision 23" in adapter.REFERENCE_NOT_READ_NOTE and "03_facets" in adapter.REFERENCE_NOT_READ_NOTE
+
+
 @default_mode_presets
-@pytest.mark.parametrize("to_stage", STAGES_TO_04)
+@pytest.mark.parametrize("to_stage", STAGES_03_TO_04)
 @pytest.mark.parametrize("mode", adapter.REFERENCE_MODES)
 def test_an_empty_reference_is_allowed_with_the_clouds_normals_up_to_04(
         preset: str, to_stage: str, mode: str) -> None:
@@ -327,9 +348,8 @@ def _launch(tmp_path: Path, monkeypatch, action: str, params: dict, capsys, *, p
     if action == "run":
         argv.append("--cloud=" + CLOUD)
     else:
-        if previous is None:
-            previous = _previous_run(tmp_path)
-            mark_done(previous, "03_facets")
+        if previous is None:                                    # V3: a complete run, its form recorded
+            previous = previous_studio_run(tmp_path, {**params, "preset": params.get("preset")})
         argv.append("--previous=" + str(previous / "resolved_run.json"))
     capsys.readouterr()
     code = adapter.main(argv)
@@ -356,7 +376,8 @@ def test_no_note_when_the_reference_is_given_or_stage_03_is_reused(
         action, params = "run", form(preset, xyz=REFERENCE, **OWN_NORMALS)
     else:
         action, params = "redo_stage", form(preset, "redo_stage", redo="05_stereonet")
-    code, out, run_dir, launched = _launch(tmp_path, monkeypatch, action, params, capsys)
+    previous = previous_studio_run(tmp_path, form(preset)) if action == "redo_stage" else None
+    code, out, run_dir, launched = _launch(tmp_path, monkeypatch, action, params, capsys, previous=previous)
     assert len(launched) == 1
     assert adapter.UNVERIFIED_REFERENCE_NOTE not in out
 
@@ -448,11 +469,14 @@ def test_a_redo_without_a_completed_03_follows_the_run_rule(preset: str, redo: s
 @default_mode_presets
 def test_main_refuses_a_redo_from_05_on_a_run_that_never_completed_03(
         tmp_path: Path, monkeypatch, capsys, preset: str) -> None:
-    previous = _previous_run(tmp_path)                          # stage folders, no 03_facets/_DONE.json
+    previous = previous_studio_run(tmp_path, form(preset, to="02_orientation"),     # stopped at 02 (V3)
+                                   done=STAGES[: STAGES.index("02_orientation") + 1])
     params = form(preset, "redo_stage", redo="05_stereonet")
     code, out, run_dir, launched = _launch(tmp_path, monkeypatch, "redo_stage", params, capsys, previous=previous)
     assert code == 2 and launched == []                         # stopped before launch, not after the 03 prompts
-    assert (run_dir / "adapter_error.txt").read_text(encoding="utf-8") == "ERROR: " + S2_MESSAGE + "\n"
+    # V3: the form came from the run being continued ('Same'), so the refusal says how to change it
+    assert (run_dir / "adapter_error.txt").read_text(encoding="utf-8") == (
+        "ERROR: " + S2_MESSAGE + adapter.SAME_HINT + "\n")
 
 
 @default_mode_presets
@@ -460,13 +484,10 @@ def test_main_reads_the_resume_chain_of_the_run_being_redone(
         tmp_path: Path, monkeypatch, capsys, preset: str) -> None:
     """The picked run is itself a redo run: it holds only the stages it
     recomputed, and its completed 03 is one run back on the chain."""
-    older = tmp_path / "older_studio_run" / "2026-08-19_09-00-00"
-    older.mkdir(parents=True)
-    (older / "manifest.json").write_text(json.dumps({"input_file": "x.las"}), encoding="utf-8")
-    mark_done(older, "03_facets")
-    previous = _previous_run(tmp_path)
-    (previous / "manifest.json").write_text(
-        json.dumps({"input_file": r"D:\clouds\cloud.las", "resume_from": str(older)}), encoding="utf-8")
+    older = previous_studio_run(tmp_path, form(preset), done=STAGES[: STAGES.index("04_edges") + 1],
+                                name="2026-08-19_09-00-00")
+    previous = previous_studio_run(tmp_path, form(preset), done=STAGES[STAGES.index("05_stereonet"):],
+                                   name="2026-08-20_10-00-00", resume_from=older)
 
     params = form(preset, "redo_stage", redo="05_stereonet")
     code, out, run_dir, launched = _launch(tmp_path, monkeypatch, "redo_stage", params, capsys, previous=previous)
