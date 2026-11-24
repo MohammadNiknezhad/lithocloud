@@ -40,13 +40,14 @@ actions:
       #       the shell offers only artifacts of this type in the picker
       - {key: cloud, type: pointcloud}
     outputs:
-      # Every declared output is registered as one artifact when the run
-      # succeeds ('multiple' is refused on outputs). Four optional keys
-      # (amendment A9, 2026-11-24) are shown beside the result, never
-      # interpreted:
-      #   label     shown in the result list instead of the key
+      # When the run succeeds, each output the engine lists in outputs.json is
+      # registered as one artifact ('multiple' is refused on outputs; see
+      # 'indexed' below for one artifact per scan). Four optional keys,
+      # amendment A9 (2026-11-24):
+      #   label     the text shown in the result list instead of the key
       #             (one line, at most 40 characters)
-      #   caption   how to read the result: a sentence or a short paragraph
+      #   caption   how to read the result, shown with it: a sentence or a
+      #             short paragraph (both texts are shown as written)
       #   first     true -> listed under its run's "Key results"
       #   optional  true -> the engine may not write it: no "declared output
       #             missing" warning when it is absent
@@ -75,6 +76,10 @@ actions:
     outputs:
       - {key: report, type: report}
       - {key: figure, type: figure}
+      # indexed: the engine may list any number of keys '<key><n>' in
+      # outputs.json (residuals1, residuals2, ...), each its own artifact; a
+      # label is then followed by each artifact's number ("Residuals 2").
+      - {key: residuals, type: table, indexed: true, label: Residuals}
 
   # -- an action that asks the user questions in a console ------------------
   - id: pick_points

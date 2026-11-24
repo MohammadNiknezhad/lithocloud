@@ -400,30 +400,36 @@ outputs:
 * `label` and `caption` are non-empty strings (surrounding whitespace is
   dropped, so a YAML folded block is fine); `label` is one line (no line
   break of any kind, U+2028 included) of at most 40 characters; `first` and
-  `optional` are booleans. `label`, `caption` and
-  `first` are refused on inputs. A refusal names the manifest, the action and
-  the output. Manifests without these keys are unchanged.
+  `optional` are booleans. `label`, `caption` and `first` are refused on
+  inputs. A refusal names the manifest, the action and the output. Manifests
+  without these keys are unchanged.
 * **`optional` on an output** (refused before A9) means the engine may not
   write it: a run without it gets no "declared output missing" warning (an
   indexed output: no "has no `<key><n>` entry" warning), and an action whose
   outputs are all optional may write no `outputs.json` at all. A required
   output warns exactly as before. Registration is otherwise unchanged, except
-  that an `outputs.json` value that is not a path or a list of paths is now a
-  warning naming the output; before, it stopped the run's recording and left
-  every queued job waiting.
+  that nothing in `outputs.json` can hold the job queue any more: a value
+  that is not a path or a list of paths is a warning naming the output
+  (before, a number, `true` or `null` stopped the run's recording and left
+  every queued job waiting; an object registered its keys as file names); an
+  indexed output's key must end in ASCII digits (`scan²` is an undeclared
+  key); a file that cannot be read, or anything else failing while the
+  outputs are registered, is a warning too.
 * **The list** (left zone) has one row per run, newest first (by the latest
   registration time of its results). The newest run is open when the list is
   first shown and when a new run arrives; a run the operator opened or closed
-  stays so across refreshes, and so does the selected result (a run closed
-  around the selected result takes the selection, so a refresh never reopens
-  it and Enter never opens a hidden result). Under a run,
+  stays so across refreshes, and so does the selected result. A run or a
+  heading closed around the selected result takes the selection, so a
+  refresh never reopens it and Enter never opens a hidden result. Under a
+  run,
   the results marked `first` come under a *Key results* heading and the
   others under *Other results*, each group in manifest order (an indexed
   output by its number); a run with no key result lists its results
   directly. A result shows its `label` - an indexed output's label followed
   by its number (`Transform 3`) - else its output key. Its tooltip starts
   with the caption, then `output: <key>` and the lineage as before, all shown
-  as written (a tooltip holding `<` is escaped, never rendered as markup). A
+  as written (a tooltip holding `<` or `&` is escaped, never rendered as
+  markup; so are the viewers' cell tooltips). A
   result whose output the engine's current manifest no longer declares, or
   whose engine is not installed, is listed after the others under its key.
   The context menu is unchanged: Show in Explorer, and Open in CloudCompare
@@ -442,16 +448,21 @@ outputs:
     two or more fields — read-only grid, first row as the header, the
     delimiter chosen from the first lines (comma, tab, semicolon or vertical
     bar), columns sortable (two cells compare as numbers only when both read
-    as numbers; no cell is ever changed), "empty table" for a 0-byte file,
-    at most 5,000 rows with "showing 5,000 of N rows" and *Open externally*;
-    UTF-8 unless a byte anywhere in the rows read is not, then the locale's
-    encoding for the whole file;
+    as numbers; no cell is ever changed; a cell longer than 1,000 characters
+    is cut on screen and says how long it is), "empty table" for a 0-byte
+    file, at most 5,000 rows with "showing 5,000 of N rows" and *Open
+    externally*; read as UTF-8 when the first 64 KB show it (a BOM, or UTF-8
+    text) - a stray bad byte then shows as U+FFFD - and, when the first 64 KB
+    are plain ASCII, in the locale's encoding from the first byte that is not
+    UTF-8;
   * `.json` / `.jsonl` — a collapsible tree (numbers exactly as the file
     writes them, strings in quotes; a cell longer than 1,000 characters is cut
     and says how long the value is) and a *Raw* tab, filled when it is shown;
     `.md`, `.log` and a `.txt` that is not a table (or that does not parse as
     one) — plain text; a file up to 5 MB is shown whole, a larger one by its
-    first 1 MB, as text, with *Open externally*;
+    first 1 MB, as text, with *Open externally*; in plain text and under Raw a
+    line longer than 10,000 characters is cut on screen and says how long it
+    is (a text box repaints a multi-megabyte line in seconds);
   * point clouds — every file of a `pointcloud` result, and any `.las` /
     `.laz` — are never read: name, size, *Open in CloudCompare*, *Show in
     Explorer*;
@@ -459,13 +470,15 @@ outputs:
 * Every file is read on a worker thread, so a long file never blocks the
   window, and an unreadable file shows one line saying why. Each viewer runs
   at most one worker thread: a newer file waits for the running read, which
-  is asked to stop and whose result is dropped. The limits live in
+  is asked to stop and whose result is dropped. *Open externally*, *Show in
+  Explorer* and *Open in CloudCompare* say why when they did nothing. The
+  limits live in
   `app/lithocloud/ui/viewers/_common.py`: 5,000 table rows and 16,000,000
   characters of table cells (also the longest single cell read), column
   widths measured from the header and the first 200 rows; text or JSON shown
-  whole up to 5 MB, above it the first 1 MB; 1,000 children per tree node and
-  1,000 characters per tree cell; Qt's own 256 MB image allocation limit
-  (about 67 million pixels).
+  whole up to 5 MB, above it the first 1 MB; 10,000 characters per line of
+  text; 1,000 children per tree node; 1,000 characters per grid or tree cell;
+  Qt's own 256 MB image allocation limit (about 67 million pixels).
 * The viewers are reusable widgets (`ui/viewers/`) so that the prompt panel
   (A7) can show evidence with them.
 

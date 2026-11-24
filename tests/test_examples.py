@@ -29,6 +29,7 @@ def test_the_example_shows_the_output_keys_of_amendment_a9(engine) -> None:
     outputs = engine.action("subsample").outputs
     assert outputs[0].label and outputs[0].caption and outputs[0].first
     assert outputs[1].label and outputs[1].optional
+    assert engine.action("compare").output("residuals").indexed   # 'indexed' shown too
 
 
 def test_the_example_params_file_validates(examples_dir: Path) -> None:
