@@ -84,6 +84,34 @@ An omitted reference is the engine's null.
 
 V2 (2026-11-23) removed progress.py (G3d): the engine has its own heartbeat.
 
+V3 (2026-11-23; spec sections 1.9 and 1.12, GA1 section 8): before the engine
+starts -
+* ``redo_stage`` ('Continue / redo a run') takes its settings from the run
+  being continued ('Same as the run being continued': that job's
+  form_values.json, else its params.json, checked against today's form) or
+  from its own form ('This form'); only the stage to stop at, the stage to
+  redo, the tag, 'Run unattended' and the plug's tick boxes come from the form
+  under 'Same'. Every key of the new config is compared, at its effective
+  value, with the config_used.json of the run that computed each stage to be
+  reused (R1, the per-key earliest stage of form_table.json 'floor' and its
+  stage rules); the run card's done hashes check that each reused stage was
+  built on the earlier stages this run will reuse (R3, strong form); 'Auto'
+  then continues, redoes from the earliest stage the changes need, or refuses
+  ('Nothing to do', 'These changes need a new run', a stereonets-only change -
+  R5); an explicit stage later than that is refused with the list;
+* the rules of the engine the form can break (form_table.json 'preflight':
+  X2 ... S6a), 'Run unattended' without the adoption and the set roles the
+  questions would decide (decision 24), and a LAS/LAZ cloud laspy cannot read
+  are refused (exit 2, adapter_error.txt);
+* warnings - a reference point far from or inside the cloud's bounding box, a
+  near-zero direction, a big cloud past 04_edges, GMM on a big cloud, the
+  Legacy preset - are printed as a block at the top of the console and kept in
+  preflight_warnings.txt; only the far reference point asks (an interactive
+  run): 'Continue anyway? [y/N]', N = cancelled.
+Every run and redo job writes form_values.json (the form values its config was
+built from). The engine gets PYTHONDONTWRITEBYTECODE=1 (nothing written into
+the pipeline folder).
+
 Stdlib only.
 """
 
@@ -91,11 +119,15 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import hashlib
 import importlib.util
+import itertools
 import json
+import locale
 import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import threading
@@ -384,6 +416,11 @@ UNVERIFIED_REFERENCE_NOTE = (
 REFERENCE_GIVEN = "given"            # orientation.reference is written
 REFERENCE_REUSED = "reused"          # a redo from 04 or later: stage 03 is reused, key omitted
 REFERENCE_UNVERIFIED = "unverified"  # the cloud's normals kept as they are, key omitted
+REFERENCE_NOT_READ = "not_read"      # the run stops before 03_facets (decision 23), key omitted
+#: the log line when the reference is left out because no stage of the run reads it
+REFERENCE_NOT_READ_NOTE = (
+    "reference: none given - the run stops before 03_facets, the first stage that reads it (decision 23)"
+)
 
 LEGACY_UP_MESSAGE = (
     "legacy_up is reproduction-only. Choose the 'Legacy reproduction (Aug 2026)' preset, or "
@@ -881,24 +918,36 @@ def stage_completed(native: "str | Path", stage: str) -> bool:
     (../geohazard-pipeline docs/engine_interface.json cli.semantics[2], [3];
     main.py: "reused when a completed copy exists, else computed in this
     run"). A folder or manifest that cannot be read ends the walk: not found."""
+    return any((node / stage / "_DONE.json").is_file() for node in resume_chain(native))
+
+
+def resume_chain(native: "str | Path") -> "list[Path]":
+    """The run folders a run resumed from *native* looks in, nearest first:
+    *native*, then each manifest.json ``resume_from`` (EI cli.semantics[3]).
+    A folder that is missing ends the walk before it, a manifest that cannot
+    be read after it."""
+    chain: list[Path] = []
     seen: set[str] = set()
-    node = Path(native)
-    while True:
-        key = str(node).lower()
+    node: "Path | None" = Path(native)
+    while node is not None:
+        key = os.path.normcase(os.path.abspath(str(node)))
         if key in seen or not node.is_dir():
-            return False
+            break
         seen.add(key)
-        if (node / stage / "_DONE.json").is_file():
-            return True
-        try:
-            with open(node / "manifest.json", "r", encoding="utf-8") as handle:
-                manifest = json.load(handle)
-        except (OSError, ValueError):
-            return False
+        chain.append(node)
+        manifest = _read_json(node / "manifest.json")
         following = manifest.get("resume_from") if isinstance(manifest, dict) else None
-        if not following:
-            return False
-        node = Path(str(following))
+        node = Path(str(following)) if following else None
+    return chain
+
+
+def _read_json(path: "str | Path"):
+    """The JSON document at *path*, or None when it cannot be read."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
 
 
 def reference_decision(params: dict, *, stage03_reused: bool = True) -> "tuple[str, dict | None]":
@@ -913,9 +962,12 @@ def reference_decision(params: dict, *, stage03_reused: bool = True) -> "tuple[s
     Returns ``(REFERENCE_GIVEN, {mode: [x, y, z]})`` when the field is filled
     (as before), or the key is OMITTED - the engine's default null - with:
 
-    * ``REFERENCE_REUSED``: a redo that starts at 04_edges or later, with a
-      completed stage 03 to reuse. That stage's record decides; nothing in
-      this invocation reads the reference.
+    * ``REFERENCE_REUSED``: a redo whose first computed stage is 04_edges or
+      later (V3: also a continuation without --redo; main() passes that
+      stage as 'redo'), with a completed stage 03 to reuse. That stage's
+      record decides; nothing in this invocation reads the reference.
+    * ``REFERENCE_NOT_READ``: the run stops before 03_facets (decision 23,
+      V3), under every preset: no stage it runs reads the reference.
     * ``REFERENCE_UNVERIFIED``: the cloud's own normals are used and kept as
       they are (facets.input_normal_orientation 'preserve'), and either the run
       stops at 04_edges or earlier, or 'Allow unverified outward' is ticked.
@@ -940,13 +992,15 @@ def reference_decision(params: dict, *, stage03_reused: bool = True) -> "tuple[s
     redo = params.get(option_field("redo"))
     if redo in STAGES and STAGES.index(redo) >= edges and stage03_reused:
         return REFERENCE_REUSED, None
+    to_stage = params.get(option_field("to"), STAGES[-1])
+    if to_stage in STAGES and STAGES.index(to_stage) < STAGES.index("03_facets"):
+        return REFERENCE_NOT_READ, None
     if is_legacy(params):
         raise AdapterError(EMPTY_REFERENCE_MESSAGE)
     own_normals = params.get(field_of(P_USE_INPUT_NORMALS), False) is True
     policy = str(params.get(field_of(P_INPUT_NORMAL_ORIENTATION), "preserve")).strip()
     if not own_normals or policy == "pipeline":
         raise AdapterError(EMPTY_REFERENCE_MESSAGE)
-    to_stage = params.get(option_field("to"), STAGES[-1])
     stops_by_04 = to_stage in STAGES and STAGES.index(to_stage) <= edges
     if stops_by_04 or params.get(field_of(P_ALLOW_UNVERIFIED_OUTWARD), False) is True:
         return REFERENCE_UNVERIFIED, None
@@ -1239,6 +1293,1079 @@ def _input_file_from(native_dir: Path) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Continue / redo a run (V3; spec section 1.9, GA1 section 8): whose settings,
+# the redo floor R1, the lineage R3, a stereonets-only change R5
+# --------------------------------------------------------------------------- #
+
+#: the shell's record of a job's form (lithocloud ui/job_runner.py PARAMS_NAME)
+PARAMS_NAME = "params.json"
+#: the form values a job's config was built from, written by this plug before
+#: every launch (V3, decided 2026-11-23): for a 'Same as the run being
+#: continued' redo they are the earlier run's, which the job's own params.json
+#: (the redo form as typed) does not hold
+FORM_VALUES_NAME = "form_values.json"
+#: the 'Settings' choices of the redo form (form_table.json run_options.settings)
+SETTINGS_SAME = "same"
+SETTINGS_FORM = "form"
+#: the redo form's 'Auto (what my changes need)' (run_options.redo.auto)
+REDO_AUTO = str(_RUN_OPTIONS.get("redo", {}).get("auto", "auto"))
+#: {EI path: the stage it feeds first, 'S-1' or 'none'} (form_table.json floor)
+FLOOR = dict(TABLE.get("floor", {}))
+#: [{path, in, stage, paths}]: while the key 'path' holds a value of 'in', the
+#: keys 'paths' feed 'stage' too (form_table.json stage_rules)
+STAGE_RULES = tuple(TABLE.get("stage_rules", ()))
+MARK_S1 = "S-1"            # read by the edge-free stereonets only (after a computed 04_edges)
+MARK_NONE = "none"         # never moves the floor (progress.*, assume_yes, the allow_* waivers)
+
+
+class PlanRefusal(AdapterError):
+    """A refusal of the redo plan itself (R1, R3, R5) - not of a form value."""
+
+SAME_MISSING_MESSAGE = (
+    "Settings 'Same as the run being continued': the run being continued has no record of the settings it "
+    "was started with ({folder} holds neither form_values.json nor params.json - a run LithoCloud did not "
+    "start). Choose 'This form' and fill the form."
+)
+SAME_OUTDATED_MESSAGE = (
+    "Settings 'Same as the run being continued': the settings recorded for the run being continued ({path}) "
+    "no longer fit this plug's form ({problem}) - a run made by an older plug. Choose 'This form' and fill "
+    "the form."
+)
+#: added to a refusal of the settings a 'Same' redo took from the earlier run
+SAME_HINT = (
+    " (Settings 'Same as the run being continued' took this from the run being continued; choose 'This "
+    "form' to change it.)"
+)
+NOTHING_TO_DO_MESSAGE = (
+    "Nothing to do: every stage up to {to} is complete and no setting changed. Choose a stage to redo."
+)
+NEW_RUN_MESSAGE = (
+    "These changes need a new run: what they need starts at 01_ingest, and a redo from 01_ingest would "
+    "still check the input against the run being continued and copy that run's later per-point columns "
+    "into its labeled clouds (EI outputs.rules[11]). Start a new run with 'Run pipeline'.\n{changes}"
+)
+TOO_LATE_MESSAGE = (
+    "Redo from {choice} is too late for these changes; each one needs the stage it names:\n{changes}\n"
+    "Choose Auto, or a stage up to {floor}."
+)
+STEREONETS_ONLY_MESSAGE = (
+    "Only edge-free stereonet settings changed, and no stage this run computes reads them: 04_edges is "
+    "reused, so the edge-free stereonets are not rebuilt.\n{changes}\n'Rebuild edge-free stereonets' on the "
+    "run being continued rebuilds them, but with that run's own stereonet settings, not these. To apply "
+    "these values choose 'Redo from stage' 04_edges (04_edges and the stereonets are computed again), or "
+    "set them back."
+)
+STEREONETS_NOT_REBUILT_NOTE = (
+    "note: 04_edges is reused (from {run}), so this run does not build the edge-free stereonets "
+    "(analysis/stereonets); once it has finished, 'Rebuild edge-free stereonets' on this run (its run card) "
+    "builds them with this run's stereonet settings, as the engine's own notice says."
+)
+STEREONETS_NOT_APPLIED_NOTE = (
+    "note: these edge-free stereonet settings changed and no stage of this run applies them (04_edges is "
+    "reused): {paths}; 'Rebuild edge-free stereonets' on this run applies them."
+)
+
+
+def this_form_fields() -> "tuple[str, ...]":
+    """The fields a 'Same as the run being continued' redo takes from its own
+    form (A1, decided 2026-11-23): the stage to stop at, the stage to redo, the
+    tag, 'Run unattended', the settings choice and the plug's own tick boxes
+    (the ones an output names in only_when: 'Register the labeled cloud')."""
+    names = [option_field(name) for name in ("to", "redo", "tag", "yes", "settings")]
+    names += sorted({spec["only_when"] for spec in OUTPUTS if spec.get("only_when")})
+    return tuple(names)
+
+
+def _form_fields(name: str) -> "dict[str, dict]":
+    """{field key: its spec} of one of this plug's generated params files."""
+    data = _read_json(Path(__file__).resolve().with_name(name))
+    fields = data.get("fields") if isinstance(data, dict) else None
+    if not isinstance(fields, list):
+        raise AdapterError("{0} cannot be read: regenerate it (python engines/geohazard/tools/gen_params.py)".format(name))
+    return {field["key"]: field for field in fields}
+
+
+def form_label(path: str) -> str:
+    """How the form names the key *path* (its field's label; a list's tick
+    labels), from params_run.json."""
+    fields = _form_fields("params_run.json")
+    entry = _BY_PATH.get(path, {})
+    keys = [entry["field"]] if "field" in entry else [field for field, _choice in entry.get("ticks", ())]
+    labels = [fields[key]["label"] for key in keys if key in fields]
+    return " / ".join(labels) if labels else path
+
+
+def _value_problem(field: dict, value) -> "str | None":
+    """Why *value* does not fit *field* - the shell's own check (lithocloud
+    core/params.py ParamField.check: no coercion but int -> float) - or None."""
+    name, kind = field["key"], field.get("type")
+    if kind == "bool":
+        return None if isinstance(value, bool) else "{0}: expected true/false, got {1!r}".format(name, value)
+    if kind == "str":
+        return None if isinstance(value, str) else "{0}: expected a text, got {1!r}".format(name, value)
+    if kind == "choice":
+        choices = list(field.get("choices") or [])
+        return None if value in choices else "{0}: {1!r} is not one of {2}".format(
+            name, value, ", ".join(repr(choice) for choice in choices))
+    if kind in ("int", "float"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or (
+                kind == "int" and not isinstance(value, int)):
+            return "{0}: expected {1}, got {2!r}".format(name, "a whole number" if kind == "int" else "a number", value)
+        if not math.isfinite(value):
+            return "{0}: {1!r} is not a finite number".format(name, value)
+        if field.get("min") is not None and value < field["min"]:
+            return "{0}: {1} is below the minimum {2}".format(name, value, field["min"])
+        if field.get("max") is not None and value > field["max"]:
+            return "{0}: {1} is above the maximum {2}".format(name, value, field["max"])
+        return None
+    return "{0}: a field of type {1!r}, which this plug does not have".format(name, kind)
+
+
+def earlier_form_values(native: Path) -> dict:
+    """A1 'Same as the run being continued': the form values the earlier job's
+    config was built from - <its studio run folder>/form_values.json (written
+    by this plug since V3), else its params.json (the shell's record) - checked
+    against today's form like the shell checks a form: no unknown field, every
+    field of the run form present, each value of its type and bounds, a known
+    preset. Raises AdapterError telling the operator to choose 'This form'."""
+    studio = Path(native).parent
+    path = next((studio / name for name in (FORM_VALUES_NAME, PARAMS_NAME) if (studio / name).is_file()), None)
+    if path is None:
+        raise AdapterError(SAME_MISSING_MESSAGE.format(folder=studio))
+    values = _read_json(path)
+    if not isinstance(values, dict):
+        raise AdapterError(SAME_OUTDATED_MESSAGE.format(path=path, problem="not a JSON object of form values"))
+    run_fields, redo_fields = _form_fields("params_run.json"), _form_fields("params_redo.json")
+    problems = []
+    unknown = sorted(set(values) - set(redo_fields) - {PRESET_KEY})
+    if unknown:
+        problems.append("unknown field(s): {0}".format(", ".join(unknown)))
+    missing = sorted(set(run_fields) - set(values))
+    if missing:
+        problems.append("missing field(s): {0}".format(", ".join(missing)))
+    problems += [problem for problem in (_value_problem(redo_fields[key], value)
+                                         for key, value in values.items() if key in redo_fields) if problem]
+    if PRESET_KEY in values and values[PRESET_KEY] not in PRESET_MODES:
+        problems.append("preset {0!r} is not a preset of this plug".format(values[PRESET_KEY]))
+    if problems:
+        shown = "; ".join(problems[:4]) + ("; and {0} more".format(len(problems) - 4) if len(problems) > 4 else "")
+        raise AdapterError(SAME_OUTDATED_MESSAGE.format(path=path, problem=shown))
+    return values
+
+
+def same_params(earlier: dict, form: dict) -> dict:
+    """The earlier run's form values with this form's stage, redo, tag, 'Run
+    unattended', settings and tick boxes (this_form_fields)."""
+    out = dict(earlier)
+    for name in this_form_fields():
+        if name in form:
+            out[name] = form[name]
+        else:
+            out.pop(name, None)
+    return out
+
+
+#: what effective() gives for a path that neither the config nor the interface
+#: description gives a value (a stand-in interface without defaults, as the
+#: tests write when the sibling is absent): never compared, never refused
+UNKNOWN = type("Unknown", (), {"__repr__": lambda self: "UNKNOWN"})()
+
+
+def interface_defaults(interface: dict) -> dict:
+    """{EI path: its default} for every key of the interface description that
+    states one."""
+    config = interface.get("config", {})
+    keys = [key for block in config.get("blocks", []) for key in block.get("keys", [])]
+    return {key["path"]: key["default"] for key in keys + list(config.get("top_level", [])) if "default" in key}
+
+
+def effective(config: dict, path: str, defaults: dict):
+    """The value *config* gives *path*, else its EI default (an absent key
+    keeps its default: EI config.notes[4]; config_used.json leaves some keys
+    out at their defaults: outputs.rules[3]), else UNKNOWN."""
+    section, _dot, key = path.rpartition(".")
+    node = config.get(section) if section else config
+    if isinstance(node, dict) and key in node:
+        return node[key]
+    return defaults.get(path, UNKNOWN)
+
+
+def same_value(left, right) -> bool:
+    """JSON values compared as the loader reads them: an int equals the same
+    float, a list the same tuple; true is not 1."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return float(left) == float(right)
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(same_value(a, b) for a, b in zip(left, right))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return set(left) == set(right) and all(same_value(left[name], right[name]) for name in left)
+    return left == right
+
+
+def _order(mark: str) -> int:
+    return STAGES.index(mark) if mark in STAGES else len(STAGES) + (0 if mark == MARK_S1 else 1)
+
+
+def floor_stage(path: str, config: dict, defaults: dict) -> str:
+    """The stage *path* feeds first under *config* (R1): its form_table.json
+    floor, lowered by every stage rule whose condition holds (under fit_on
+    clean the edge-detection, convexity and five stereonets keys feed 03; with
+    set probability / direct toppling three stereonets keys feed 05 - unless
+    kinematics.legacy_mode, under which 05 runs neither screen: the rule's
+    'unless', from EI applies.switch)."""
+    mark = FLOOR.get(path, MARK_NONE)
+    if mark == MARK_NONE:
+        return mark
+
+    def holds(condition):
+        return condition is not None and any(
+            same_value(effective(config, condition["path"], defaults), value) for value in condition["in"])
+
+    for rule in STAGE_RULES:
+        if path in rule["paths"] and holds(rule) and not holds(rule.get("unless")):
+            mark = min(mark, rule["stage"], key=_order)
+    return mark
+
+
+def stage_sources(chain: "list[Path]", stages) -> "dict[str, Path]":
+    """{stage: the run folder whose completed copy a resumed run reuses}: the
+    first folder of *chain* holding <stage>/_DONE.json (EI cli.semantics[3])."""
+    sources = {}
+    for stage in stages:
+        for node in chain:
+            if (node / stage / "_DONE.json").is_file():
+                sources[stage] = node
+                break
+    return sources
+
+
+def _done_hash(path: Path) -> "str | None":
+    """blake2b-128 of a _DONE.json's bytes: the engine's own done_hash
+    (run_manager._hash_file, recorded in resolved_run.json stages.<st>)."""
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.blake2b(handle.read(), digest_size=16).hexdigest()
+    except OSError:
+        return None
+
+
+#: the run-card resolutions that pin the done_hash a stage was built on (the
+#: engine's run_manager: 'consumed' when a borrowed stage is first read,
+#: 'completed' when the run computed it; 'resolved_at_refresh' is only what a
+#: later re-walk of the chain found)
+PINNED_RESOLUTIONS = ("consumed", "completed")
+
+
+def lineage_floor(chain: "list[Path]", sources: "dict[str, Path]", stages) -> "dict | None":
+    """R3 (GA1 8.4): the first stage this run must compute because the
+    reusable stages do not hang together, as {stage, reason}, or None.
+
+    * a hole: a stage that is not complete, followed by one that is - the
+      engine would compute the first and reuse the second on the old upstream;
+    * the strong form, from the records alone: a reused stage's source run
+      pins, in its resolved_run.json, the done_hash of each earlier stage -
+      'consumed' for one it borrowed, 'completed' for one it computed itself
+      (run_manager: find_completed / done; 'resolved_at_refresh' is only what
+      a later re-walk found); when the _DONE.json this run would reuse for
+      that earlier stage has another hash, the stage was built on another
+      upstream;
+    * for a pair the card pins nothing for (no readable card, an older card),
+      the weak form: a stage reused from a run farther along the chain than
+      the source of an earlier stage.
+    """
+    stages = list(stages)
+    missing = next((stage for stage in stages if stage not in sources), None)
+    if missing is not None:
+        later = [stage for stage in stages[stages.index(missing) + 1:] if stage in sources]
+        if later:
+            return {"stage": missing, "reason": "{0} is not complete on the chain, but {1} is: {1} would be "
+                    "reused on another {0}".format(missing, ", ".join(later))}
+        stages = stages[:stages.index(missing)]
+    hashes: dict = {}
+    for index, stage in enumerate(stages):
+        source = sources[stage]
+        card = _read_json(source / "resolved_run.json")
+        recorded = card.get("stages") if isinstance(card, dict) and isinstance(card.get("stages"), dict) else None
+        for earlier in stages[:index]:
+            entry = recorded.get(earlier) if recorded is not None else None
+            if isinstance(entry, dict) and entry.get("resolution") in PINNED_RESOLUTIONS and entry.get("done_hash"):
+                if earlier not in hashes:
+                    hashes[earlier] = _done_hash(sources[earlier] / earlier / "_DONE.json")
+                if hashes[earlier] != entry["done_hash"]:
+                    return {"stage": stage, "reason": "{0} (from {1}) was built on another {2} than the one this "
+                            "run would reuse (from {3}): its run card pins {2} as done_hash {4}, the chain now "
+                            "has {5}".format(stage, source.name, earlier, sources[earlier].name,
+                                             entry["done_hash"], hashes[earlier])}
+            elif chain.index(sources[earlier]) < chain.index(source):
+                why = "that run has no readable run card" if recorded is None else \
+                    "its run card pins no done_hash of {0}".format(earlier)
+                return {"stage": stage, "reason": "{0} comes from {1}, farther along the resume chain than "
+                        "{2} (from {3}); {4}, so it counts as built on another {2}".format(
+                            stage, source.name, earlier, sources[earlier].name, why)}
+    return None
+
+
+def _short(value) -> str:
+    text = json.dumps(value, ensure_ascii=True)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def settings_changes(config: dict, sources: "dict[str, Path]", reusable, defaults: dict, *,
+                     skip=(), continued: "Path | None" = None) -> "list[dict]":
+    """R1 (GA1 8.4 a): every key whose effective value in *config* differs
+    from the config_used.json of the run that computed a reusable stage that
+    reads it, as {path, old, new, stage, run}: 'stage' is the first reusable
+    stage from the key's earliest stage on whose run had another value -
+    normally its earliest stage itself. orientation.reference is compared with
+    the run that computed 03_facets only, its one reader (GA1 8.1, not in 8.2:
+    a redo that reuses 03 leaves an empty reference out). A key only the
+    edge-free stereonets read is 'S-1' and compared, while 04_edges is
+    reused, with the run being continued (*continued*): its settings are what
+    'Rebuild edge-free stereonets' on it uses (GA1 8.5) and what R5 speaks of.
+    A source run whose config_used.json cannot be read counts as a change at
+    its first reusable stage (path None)."""
+    reusable = list(reusable)
+    configs: dict = {}
+    changes: list = []
+    unreadable = set()
+    # with the edge-free stereonets off no S-1 runs, so no old stereonet result can meet a new value
+    stereonets_off = effective(config, P_STEREONETS_ENABLED, defaults) is False
+    for stage in reusable:
+        run = sources[stage]
+        if run not in configs:
+            configs[run] = _read_json(run / "config_used.json")
+        if not isinstance(configs[run], dict) and run not in unreadable:
+            unreadable.add(run)
+            changes.append({"path": None, "old": None, "new": None, "stage": stage, "run": run})
+    for path in FLOOR:
+        if path in skip:
+            continue
+        mark = floor_stage(path, config, defaults)
+        if mark == MARK_NONE or (mark == MARK_S1 and stereonets_off):
+            continue
+        new = effective(config, path, defaults)
+        if mark == MARK_S1:
+            if "04_edges" not in reusable or continued is None:
+                continue
+            if continued not in configs:
+                configs[continued] = _read_json(continued / "config_used.json")
+            pairs = [("04_edges", continued)]
+        elif path == P_REFERENCE:
+            pairs = [(mark, sources[mark])] if mark in reusable else []
+        else:
+            pairs = [(stage, sources[stage]) for stage in reusable if STAGES.index(stage) >= STAGES.index(mark)]
+        for stage, run in pairs:
+            old_config = configs[run]
+            if not isinstance(old_config, dict):
+                continue
+            old = effective(old_config, path, defaults)
+            if UNKNOWN in (old, new):
+                continue                        # no default to stand for an absent key: not compared
+            if not same_value(old, new):
+                changes.append({"path": path, "old": old, "new": new, "stage": mark if mark == MARK_S1 else stage,
+                                "run": run})
+                break
+    return changes
+
+
+def change_lines(changes, lineage=None) -> str:
+    """The changes (and a lineage break) as the log and the refusals list them."""
+    lines = []
+    for change in changes:
+        if change["path"] is None:
+            lines.append("  - {0} of {1}: its config_used.json cannot be read, so its settings cannot be "
+                         "compared".format(change["stage"], change["run"].name))
+        elif change["stage"] == MARK_S1:
+            lines.append("  - {0}: {1} -> {2} (read only by the edge-free stereonets; the value of the run being "
+                         "continued, {3})".format(change["path"], _short(change["old"]), _short(change["new"]),
+                                                  change["run"].name))
+        else:
+            lines.append("  - {0}: {1} -> {2} (needs {3}; the run that computed it: {4})".format(
+                change["path"], _short(change["old"]), _short(change["new"]), change["stage"], change["run"].name))
+    if lineage:
+        lines.append("  - lineage: {0} (needs {1})".format(lineage["reason"], lineage["stage"]))
+    return "\n".join(lines)
+
+
+def plan_redo(native: Path, config: dict, params: dict, interface: dict, *, skip=()) -> dict:
+    """What a 'Continue / redo a run' job passes to the engine (R1, R3, R5).
+
+    *config* is the config of the form values to compare (settings_config),
+    *params* those form values (their 'to' and 'redo' decide). Returns
+    {redo: the --redo stage or None (continue), start: the first stage the
+    engine computes, floor, lineage, changes, reused: {stage: run folder},
+    to, choice}; raises AdapterError for 'Nothing to do', a change that feeds
+    01_ingest (a new run), an explicit stage later than the floor, and a change
+    only the edge-free stereonets read while 04_edges is reused (R5)."""
+    to = params.get(option_field("to"), STAGES[-1])
+    choice = str(params.get(option_field("redo"), REDO_AUTO))
+    if choice != REDO_AUTO and choice not in STAGES:
+        raise AdapterError("{0}: expected Auto or a stage, got {1!r}".format(option_field("redo"), choice))
+    stages = list(STAGES[:STAGES.index(to) + 1])
+    chain = resume_chain(native)
+    sources = stage_sources(chain, stages)
+    defaults = interface_defaults(interface)
+    lineage = lineage_floor(chain, sources, stages)
+    cut = STAGES.index(lineage["stage"]) if lineage else len(STAGES)
+    reusable = [stage for stage in stages if stage in sources and STAGES.index(stage) < cut]
+    changes = settings_changes(config, sources, reusable, defaults, skip=skip, continued=Path(native))
+    needs = [change["stage"] for change in changes if change["stage"] in STAGES]
+    if lineage:
+        needs.append(lineage["stage"])
+    floor = min(needs, key=STAGES.index) if needs else None
+    stereonets_only = [change for change in changes if change["stage"] == MARK_S1]
+    if floor == STAGES[0]:
+        raise PlanRefusal(NEW_RUN_MESSAGE.format(changes=change_lines(
+            [change for change in changes if change["stage"] == STAGES[0]],
+            lineage if lineage and lineage["stage"] == STAGES[0] else None)))
+    if choice == REDO_AUTO:
+        if floor is not None:
+            redo = start = floor
+        else:
+            missing = [stage for stage in stages if stage not in sources]
+            if stereonets_only:
+                raise PlanRefusal(STEREONETS_ONLY_MESSAGE.format(changes=change_lines(stereonets_only)))
+            if not missing:
+                raise PlanRefusal(NOTHING_TO_DO_MESSAGE.format(to=to))
+            redo, start = None, missing[0]          # the first stage still to compute
+    else:
+        if floor is not None and STAGES.index(choice) > STAGES.index(floor):
+            late = [change for change in changes if change["stage"] in STAGES
+                    and STAGES.index(change["stage"]) < STAGES.index(choice)]
+            late_lineage = lineage if lineage and STAGES.index(lineage["stage"]) < STAGES.index(choice) else None
+            raise PlanRefusal(TOO_LATE_MESSAGE.format(choice=choice, changes=change_lines(late, late_lineage),
+                                                       floor=floor))
+        if floor is None and stereonets_only and STAGES.index(choice) > STAGES.index("04_edges"):
+            raise PlanRefusal(STEREONETS_ONLY_MESSAGE.format(changes=change_lines(stereonets_only)))
+        redo = start = choice
+    # the engine reuses every completed stage before --redo (every one up to --to
+    # without it) and computes the rest (EI cli.semantics[2])
+    limit = STAGES.index(redo) if redo else len(STAGES)
+    reused = {stage: sources[stage] for stage in stages if stage in sources and STAGES.index(stage) < limit}
+    computes = [stage for stage in stages if stage not in reused]
+    start = computes[0] if computes else start
+    return {"redo": redo, "start": start, "floor": floor, "lineage": lineage, "changes": changes,
+            "reused": reused, "computes": computes, "to": to, "choice": choice, "native": Path(native),
+            "stereonets_on": effective(config, P_STEREONETS_ENABLED, defaults) is not False}
+
+
+def settings_config(params: dict) -> dict:
+    """The config R1 compares: these form values built as for a run that
+    reuses 01-05, so that nothing depends on the redo stage still to be
+    decided (an empty reference is left out, as a redo that reuses 03 leaves
+    it; plan_redo skips it then: an empty reference is not a change)."""
+    return build_config_overrides({**params, option_field("redo"): STAGES[-1]}, stage03_reused=True)
+
+
+def reference_skip(params: dict) -> "tuple[str, ...]":
+    """R1 does not compare orientation.reference when its field is empty: a
+    redo that reuses 03 never reads it, and one that computes 03 needs it
+    filled (the S1 rule refuses it there)."""
+    _mode_field, xyz_field = _reference_fields()
+    empty = _reference_mode(params) not in REFERENCE_TOKENS and not str(params.get(xyz_field, "")).strip()
+    return (P_REFERENCE,) if empty else ()
+
+
+def plan_lines(plan: dict, settings_from: str) -> "list[str]":
+    """A6: what the log says before the engine starts - the run being
+    continued, whose settings, every reused stage and its run, each change
+    with the stage it needs, the decision, and the edge-free stereonets notes."""
+    lines = ["continue / redo: the run being continued is {0}".format(plan["native"]),
+             "settings: {0}".format(settings_from)]
+    if plan["reused"]:
+        groups: list = []
+        for stage, run in plan["reused"].items():
+            if groups and groups[-1][1] == run:
+                groups[-1][0].append(stage)
+            else:
+                groups.append(([stage], run))
+        lines.append("reused, not computed again: " + "; ".join(
+            "{0} from {1}".format(", ".join(stages), run) for stages, run in groups))
+    else:
+        lines.append("reused, not computed again: nothing")
+    stereonets_only = [change for change in plan["changes"] if change["stage"] == MARK_S1]
+    listed = [change for change in plan["changes"] if change["stage"] != MARK_S1]
+    if "04_edges" not in plan["reused"]:
+        listed += stereonets_only                   # 04 is computed: S-1 runs after it with these values
+    if listed or plan["lineage"]:
+        lines.append("changed since the run being continued:")
+        lines.extend(change_lines(listed, plan["lineage"]).splitlines())
+    else:
+        lines.append("changed since the run being continued: no setting")
+    computed = plan["computes"]
+    if plan["choice"] == REDO_AUTO and plan["redo"] is None:
+        lines.append("Auto: nothing to redo - continuing without --redo; computed: {0}".format(", ".join(computed)))
+    elif plan["choice"] == REDO_AUTO:
+        lines.append("Auto: --redo {0} (the earliest stage the changes need); computed: {1}".format(
+            plan["redo"], ", ".join(computed)))
+    else:
+        lines.append("--redo {0} (chosen); computed: {1}".format(plan["redo"], ", ".join(computed) or "nothing"))
+    if "04_edges" in plan["reused"] and plan["stereonets_on"]:
+        lines.append(STEREONETS_NOT_REBUILT_NOTE.format(run=plan["reused"]["04_edges"]))
+        if stereonets_only:
+            lines.append(STEREONETS_NOT_APPLIED_NOTE.format(paths=", ".join(change["path"] for change in stereonets_only)))
+    return lines
+
+
+def not_reused_lines(native: "Path | None") -> "list[str]":
+    """A6: the engine's own 'NOT reusing' decisions of this run (manifest.json
+    decisions, topic stage_not_reused - EI cli.semantics[10]), echoed after it."""
+    manifest = _read_json(Path(native) / "manifest.json") if native else None
+    lines = []
+    for decision in (manifest.get("decisions") or []) if isinstance(manifest, dict) else []:
+        if isinstance(decision, dict) and decision.get("topic") == "stage_not_reused":
+            detail = decision.get("detail") if isinstance(decision.get("detail"), dict) else {}
+            lines.append("engine: did NOT reuse {0} from {1}: {2} - it was computed again".format(
+                detail.get("stage", "?"), detail.get("source_dir", "?"), detail.get("reason", "?")))
+    return lines
+
+
+# --------------------------------------------------------------------------- #
+# Pre-launch refusals (V3 item B; spec section 1.12)
+# --------------------------------------------------------------------------- #
+
+#: the rules the form can break, the rules it cannot reach, the warnings
+#: (form_table.json 'preflight', generated from EI and the overlay)
+PREFLIGHT = dict(TABLE.get("preflight", {}))
+#: the EI paths the checks below name (a test proves each exists in EI and in
+#: its rule's keys)
+P_MAX_NEIGHBORS = "facets.max_neighbors"
+P_RG_KNN = "facets.rg_knn"
+P_NEIGHBOR_CEILING = "facets.max_neighbors_ceiling"
+P_EM_MIN = "joint_sets.em_min_starts"
+P_EM_MAX = "joint_sets.em_max_starts"
+P_K_MIN = "joint_sets.k_min"
+P_K_MAX = "joint_sets.k_max"
+P_INIT_MIN = "joint_sets.kmeans_n_init_min"
+P_INIT_MAX = "joint_sets.kmeans_n_init_max"
+P_CRITERIA = "joint_sets.criteria"
+P_ESTIMATOR = "convexity.estimator"
+P_ESTIMATOR_WAIVER = "convexity.allow_unaudited_estimator"
+P_DECLARED = "kinematics.declared_joint_families"
+P_FACE_FAMILIES = "kinematics.face_surface_families"
+P_ALL_SETS_ARE_JOINTS = "kinematics.all_sets_are_joints"
+P_COMMENT_PREFIXES = "ingest.comment_prefixes"
+P_SNIFF_LINES = "ingest.sniff_lines"
+P_STEREONETS_ENABLED = "stereonets.enabled"
+NAMED_PATHS = NAMED_PATHS + (
+    P_MAX_NEIGHBORS, P_RG_KNN, P_NEIGHBOR_CEILING, P_EM_MIN, P_EM_MAX, P_K_MIN, P_K_MAX, P_INIT_MIN, P_INIT_MAX,
+    P_CRITERIA, P_ESTIMATOR, P_ESTIMATOR_WAIVER, P_DECLARED, P_FACE_FAMILIES, P_ALL_SETS_ARE_JOINTS,
+    P_COMMENT_PREFIXES, P_SNIFF_LINES, P_STEREONETS_ENABLED,
+)
+CHECK_PATHS = {
+    "X2": (P_MAX_NEIGHBORS, P_RG_KNN), "X3": (P_MAX_NEIGHBORS, P_NEIGHBOR_CEILING),
+    "X6": (P_EM_MAX, P_EM_MIN), "X12": (P_K_MIN, P_K_MAX), "X14": (P_INIT_MAX, P_INIT_MIN),
+    "X15": (P_ADOPT, P_METHODS), "X16": (P_ADOPT, P_DOWNSTREAM_SOURCE), "X17": (P_ADOPT, P_CRITERIA),
+    "X18": (P_ADOPT, P_K_MODE), "X25": (P_ESTIMATOR, P_ESTIMATOR_WAIVER), "S3a": (P_ADOPT, P_DOWNSTREAM_SOURCE),
+    "S6a": (P_FACE_FAMILIES, P_DECLARED),
+}
+#: the values the checks name: the Watson adopt form, the unaudited estimator
+WATSON_ADOPT = "selected_valid"
+WATSON = "watson"
+GMM = "gmm"
+UNAUDITED_ESTIMATOR = "facet_centroid"
+FIXED_K_MODE = "fixed"
+NAMED_CHOICES = {**NAMED_CHOICES, P_DOWNSTREAM_SOURCE: (WATSON,), P_METHODS: NAMED_CHOICES[P_METHODS] + (GMM,),
+                 P_ESTIMATOR: (UNAUDITED_ESTIMATOR,)}
+
+UNATTENDED_MESSAGE = (
+    "'{field}' is refused: the form does not hold what the questions would decide (decision 24).\n{reasons}\n"
+    "Fill them in, or untick '{field}' and answer the questions in the console."
+)
+ADOPT_MISSING = (
+    "  - '{adopt}' is empty: this run computes stage 03, and an unattended run whose joint sets are not "
+    "resolved automatically stops there (engine rule S3d)."
+)
+ROLES_MISSING = (
+    "  - '{joints}' is not ticked and no '{declared}' or '{faces}' row is given: this run computes stage 05, "
+    "where nobody would be asked about the face-parallel candidate sets, so they would stay unresolved, "
+    "outside every primary test."
+)
+LAS_SUFFIXES = (".las", ".laz")       # EI environment.notes[4]: .las and .laz, any case, are read with laspy
+LAZ_SUFFIX = ".laz"
+LAZ_BACKENDS = ("lazrs", "laszip")    # EI environment.notes[3]: a LAZ backend for laspy
+LASPY_MISSING_MESSAGE = (
+    "The cloud {name} is a LAS/LAZ file, but laspy is not installed in this environment: the engine would "
+    "stop with {quote} (EI environment.optional). Install laspy in the rockslope environment{other}."
+)
+LAZ_BACKEND_MESSAGE = (
+    "The cloud {name} is a .laz file, but laspy has no LAZ backend in this environment (neither lazrs nor "
+    "laszip is installed): reading it would fail with laspy's own error (EI environment.notes[3]: the "
+    "package never imports or checks one). Install lazrs (environment.yml lists laspy[lazrs]) or laszip{other}."
+)
+#: the other way out, for a fresh run only (a redo re-reads the earlier run's cloud, whose identity it checks)
+LASPY_OTHER = ", or give the cloud as a text file"
+LAZ_OTHER = ", or convert the cloud to .las"
+
+
+def adopt_form(adopt) -> "str | None":
+    """Which form of joint_sets.adopt the loader accepts *adopt* as (its
+    adopt_parts and value check): 'watson' ('selected_valid' or exactly
+    {"K": N}), 'method_k' (exactly {"method", "K"}), 'method_criterion'
+    (exactly {"method", "criterion"}) - a listed method / criterion, K a whole
+    number >= 1 - or None: a shape the loader refuses with its own message, to
+    which no adopt rule applies."""
+    if adopt == WATSON_ADOPT:
+        return "watson"
+    if not isinstance(adopt, dict):
+        return None
+    keys = set(adopt)
+
+    def count(value):
+        return _is_whole(value) and value >= 1
+
+    method_ok = isinstance(adopt.get("method"), str) and adopt.get("method") in tick_fields(P_METHODS).values()
+    if keys == {"K"} and count(adopt["K"]):
+        return "watson"
+    if keys == {"method", "K"} and method_ok and count(adopt["K"]):
+        return "method_k"
+    if keys == {"method", "criterion"} and method_ok and adopt["criterion"] in tick_fields(P_CRITERIA).values():
+        return "method_criterion"
+    return None
+
+
+def _rule(rule_id: str) -> dict:
+    try:
+        return PREFLIGHT["refusals"][rule_id]
+    except KeyError:
+        raise AdapterError(
+            "form_table.json has no preflight rule {0}: regenerate it (python "
+            "engines/geohazard/tools/gen_params.py)".format(rule_id)) from None
+
+
+def _is_whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def config_refusals(config: dict, defaults: dict, *, computes=()) -> "list[dict]":
+    """B1: [{text, kind}] for each rule of the engine the form can break
+    (form_table.json preflight.refusals; kind = the EI rule id), read on the
+    effective config (a key left out counts at its EI default). A loader rule
+    (X...) is checked always - the loader reads the whole file; a stage rule
+    (S3a: 03, S6a: 05) only when *computes* holds its stage. Each text names
+    the form's fields and their values, then EI's own rule text."""
+    out: list = []
+
+    def value(path):
+        return effective(config, path, defaults)
+
+    def refuse(rule_id, plain):
+        rule = _rule(rule_id)
+        if rule.get("stage") and rule["stage"] not in computes:
+            return
+        out.append({"kind": rule_id, "text": "{0} (engine rule {1}: {2})".format(plain, rule_id, rule["rule"])})
+
+    def label(rule_id, path):
+        return _rule(rule_id)["labels"].get(path, path)
+
+    def known(*values):
+        return all(item is not UNKNOWN for item in values)
+
+    cap, knn, ceiling = value(P_MAX_NEIGHBORS), value(P_RG_KNN), value(P_NEIGHBOR_CEILING)
+    if _is_whole(cap) and _is_whole(knn) and cap < knn + 1:
+        refuse("X2", "{0} is {1}, below {2} + 1 = {3}".format(
+            label("X2", P_MAX_NEIGHBORS), cap, label("X2", P_RG_KNN), knn + 1))
+    if _is_whole(cap) and _is_whole(ceiling) and cap > ceiling:
+        refuse("X3", "{0} is {1}, above {2} ({3})".format(
+            label("X3", P_MAX_NEIGHBORS), cap, label("X3", P_NEIGHBOR_CEILING), ceiling))
+    for rule_id, high, low in (("X6", P_EM_MAX, P_EM_MIN), ("X14", P_INIT_MAX, P_INIT_MIN)):
+        if _is_whole(value(high)) and _is_whole(value(low)) and value(high) < value(low):
+            refuse(rule_id, "{0} ({1}) is below {2} ({3})".format(
+                label(rule_id, high), value(high), label(rule_id, low), value(low)))
+    if _is_whole(value(P_K_MIN)) and _is_whole(value(P_K_MAX)) and value(P_K_MIN) > value(P_K_MAX):
+        refuse("X12", "{0} ({1}) is above {2} ({3})".format(
+            label("X12", P_K_MIN), value(P_K_MIN), label("X12", P_K_MAX), value(P_K_MAX)))
+    adopt = value(P_ADOPT)
+    methods = value(P_METHODS)
+    downstream = value(P_DOWNSTREAM_SOURCE)
+    form = adopt_form(adopt)
+    if form in ("method_k", "method_criterion") and known(methods, downstream):
+        methods = list(methods or [])
+        if adopt["method"] not in methods:
+            refuse("X15", "{0} names the method {1!r}, which is not among the methods the run fits ({2})".format(
+                label("X15", P_ADOPT), adopt["method"], ", ".join(methods)))
+        elif adopt["method"] != downstream:
+            refuse("X16", "{0} names the method {1!r}, but {2} is {3!r}".format(
+                label("X16", P_ADOPT), adopt["method"], label("X16", P_DOWNSTREAM_SOURCE), downstream))
+    if form == "method_criterion" and known(value(P_CRITERIA)):
+        criteria = list(value(P_CRITERIA) or [])
+        if adopt["criterion"] not in criteria:
+            refuse("X17", "{0} names the criterion {1!r}, which is not among the criteria the run computes "
+                   "({2})".format(label("X17", P_ADOPT), adopt["criterion"], ", ".join(criteria)))
+        if value(P_K_MODE) == FIXED_K_MODE:
+            refuse("X18", "{0} names a criterion, but {1} is {2!r}".format(
+                label("X18", P_ADOPT), label("X18", P_K_MODE), FIXED_K_MODE))
+    if value(P_ESTIMATOR) == UNAUDITED_ESTIMATOR and known(value(P_ESTIMATOR_WAIVER)) \
+            and value(P_ESTIMATOR_WAIVER) is not True:
+        refuse("X25", "{0} is {1!r} and {2} is not ticked".format(
+            label("X25", P_ESTIMATOR), UNAUDITED_ESTIMATOR, label("X25", P_ESTIMATOR_WAIVER)))
+    if form == "watson" and known(downstream) and downstream != WATSON:
+        refuse("S3a", "{0} is a Watson form ({1}), but {2} is {3!r}: stage 03 would stop".format(
+            label("S3a", P_ADOPT), _short(adopt), label("S3a", P_DOWNSTREAM_SOURCE), downstream))
+    def ids(path):
+        entries = value(path)
+        return {entry.get("id") for entry in entries if isinstance(entry, dict)} - {None} \
+            if isinstance(entries, (list, tuple)) else set()
+
+    both = sorted(ids(P_FACE_FAMILIES) & ids(P_DECLARED))
+    if both:
+        refuse("S6a", "set id(s) {0} are in both {1} and {2}: stage 05 would stop".format(
+            ", ".join(map(str, both)), label("S6a", P_DECLARED), label("S6a", P_FACE_FAMILIES)))
+    return out
+
+
+def unattended_refusal(params: dict, config: dict, defaults: dict, *, computes=()) -> "dict | None":
+    """B3 (decision 24; scope decided 2026-11-23): 'Run unattended' (--yes)
+    needs what the questions it skips would decide - the joint-set adoption
+    when this run computes 03, and all-sets-are-joints or a family declaration
+    when it computes 05 under a default-mode preset (Legacy has no role
+    question). {text, kind: 'unattended'} or None. The batch K-means check of
+    build_config_overrides stays."""
+    if params.get(option_field("yes"), False) is not True:
+        return None
+    reasons = []
+    if "03_facets" in computes and effective(config, P_ADOPT, defaults) is None:
+        reasons.append(ADOPT_MISSING.format(adopt=form_label(P_ADOPT)))
+    roles = [effective(config, path, defaults) for path in (P_ALL_SETS_ARE_JOINTS, P_DECLARED, P_FACE_FAMILIES)]
+    if "05_stereonet" in computes and not is_legacy(params) and UNKNOWN not in roles and not (
+            roles[0] is True or roles[1] or roles[2]):
+        reasons.append(ROLES_MISSING.format(joints=form_label(P_ALL_SETS_ARE_JOINTS),
+                                            declared=form_label(P_DECLARED), faces=form_label(P_FACE_FAMILIES)))
+    if not reasons:
+        return None
+    field = _form_fields("params_run.json").get(option_field("yes"), {}).get("label", option_field("yes"))
+    return {"kind": "unattended", "text": UNATTENDED_MESSAGE.format(field=field, reasons="\n".join(reasons))}
+
+
+def _module_available(name: str) -> bool:
+    """Whether *name* can be imported by this interpreter - the engine's own
+    (sys.executable) - without importing it."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def input_refusals(cloud: str, interface: dict, *, fresh: bool = True) -> "list[dict]":
+    """B4: a LAS/LAZ cloud the engine cannot read here - laspy missing (its own
+    message, EI environment.optional), or a .laz without a LAZ backend (EI
+    environment.notes[3]). Only 01_ingest reads the cloud (the caller asks only
+    then); *fresh* (a run, not a redo) adds the other way out."""
+    suffix = Path(str(cloud)).suffix.lower()
+    if suffix not in LAS_SUFFIXES:
+        return []
+    name = Path(str(cloud)).name
+    if not _module_available("laspy"):
+        used_for = next((str(item.get("used_for", "")) for item in interface.get("environment", {}).get("optional", [])
+                         if isinstance(item, dict) and item.get("module") == "laspy"), "")
+        quote = re.search(r"RuntimeError ('[^']+')", used_for)
+        return [{"kind": "laspy", "text": LASPY_MISSING_MESSAGE.format(
+            name=name, quote=quote.group(1) if quote else "a RuntimeError", other=LASPY_OTHER if fresh else "")}]
+    if suffix == LAZ_SUFFIX and not any(_module_available(backend) for backend in LAZ_BACKENDS):
+        return [{"kind": "laz_backend", "text": LAZ_BACKEND_MESSAGE.format(name=name, other=LAZ_OTHER if fresh else "")}]
+    return []
+
+
+# --------------------------------------------------------------------------- #
+# Pre-flight warnings (V3 item C): never refusals
+# --------------------------------------------------------------------------- #
+
+PREFLIGHT_WARNINGS_NAME = "preflight_warnings.txt"
+WARNINGS_HEADER = "==== PRE-FLIGHT WARNINGS (geohazard adapter) - they do not stop the run ===="
+WARNINGS_FOOTER = "=" * len(WARNINGS_HEADER)
+FAR_QUESTION = "Continue anyway? [y/N] "
+FAR_CANCELLED = (
+    "stopped before the engine started: the reference point lies more than {factor:g} times the cloud's "
+    "extent away from it, and the pre-flight question was not answered y"
+)
+FAR_WARNING = (
+    "Reference point {point} lies {gap} m from the cloud's bounding box ({source}), more than {factor:g} "
+    "times the cloud's extent ({extent} m, the box diagonal). Check that it is in the cloud's own "
+    "coordinates. The pipeline's {doc}: \"{sentence}\""
+)
+INSIDE_WARNING = (
+    "Reference point {point} lies inside the cloud's bounding box ({source}). It should be a point in the "
+    "open air in front of the face (the scanner or UAV position), in the cloud's own coordinates: check it."
+)
+NEAR_ZERO_WARNING = (
+    "Reference direction {vector} is almost the zero vector (length {length:.3g}). It should point away "
+    "from the rock: check it."
+)
+GMM_WARNING = (
+    "'{gmm}' is ticked and the cloud has {points}: GMM fits every K twice, hours on a wall. Consider "
+    "leaving it out for this cloud."
+)
+PRESET_WARNING = "Preset '{label}': {warning}"
+
+
+#: the engine's delimiter candidates, in its order (s0_ingest DELIMITER_NAMES; None = whitespace)
+DELIMITERS = (",", ";", "\t", None)
+
+
+def _fields(line: str, delimiter: "str | None") -> "list[str]":
+    """The fields of a line as the engine splits it (line.split(delimiter):
+    empty fields kept, a leading empty tab field too; None = runs of blanks)."""
+    return line.split(delimiter)
+
+
+def _is_number(token: str) -> bool:
+    try:
+        float(token)
+        return True
+    except ValueError:
+        return False
+
+
+def _sniff(lines: "list[str]") -> "tuple[str | None, bool]":
+    """(delimiter, has_header) of a text cloud from its first content lines,
+    as the engine's s0_ingest.sniff_text decides them: each candidate scored on
+    the lines after the first by consistency x modal field count (a mode of 1
+    field scores -1), the first best in candidate order wins; a header is a
+    first line whose non-empty fields are not all numbers."""
+    best, best_score = ",", -1.0
+    for candidate in DELIMITERS:
+        counts = [len(line.split(candidate)) for line in lines[1:] or lines]
+        mode = max(set(counts), key=counts.count)
+        score = counts.count(mode) / len(counts) * mode if mode > 1 else -1.0
+        if score > best_score:
+            best, best_score = candidate, score
+    first = lines[0].split(best)
+    return best, not all(_is_number(token) for token in first if token.strip() != "")
+
+
+def _las_summary(path: str) -> "dict | None":
+    """Bounds and point count from a LAS/LAZ public header (the header is not
+    compressed in a .laz): min/max X Y Z at byte 179, the point count at 107
+    (uint32) or, from LAS 1.4, at 247 (uint64)."""
+    with open(path, "rb") as handle:
+        head = handle.read(375)
+    if len(head) < 227 or head[:4] != b"LASF":
+        return None
+    count = struct.unpack_from("<I", head, 107)[0]
+    if (head[24], head[25]) >= (1, 4) and len(head) >= 255 and struct.unpack_from("<H", head, 94)[0] >= 255:
+        count = struct.unpack_from("<Q", head, 247)[0] or count
+    high_x, low_x, high_y, low_y, high_z, low_z = struct.unpack_from("<6d", head, 179)
+    return {"low": [low_x, low_y, low_z], "high": [high_x, high_y, high_z], "points": int(count),
+            "estimated": False, "source": "the LAS header"}
+
+
+#: what _text_summary reads at most beyond the rows it wants: lines that do not
+#: parse, and bytes (a cloud with no usable row is not read to its end)
+TEXT_EXTRA_LINES = 10000
+TEXT_MAX_BYTES = 64 * 1024 * 1024
+_LINE_ENDS = re.compile(rb"(\r\n|\r|\n)")
+
+
+def _raw_lines(handle, chunk: int = 1 << 20):
+    """(line bytes, bytes consumed with its line end) of a binary stream, in
+    1 MB pieces: \n, \r\n and a lone \r end a line (the engine opens text
+    with universal newlines), and no line is held whole beyond a piece."""
+    rest = b""
+    while True:
+        block = handle.read(chunk)
+        if not block:
+            if rest:
+                yield rest, len(rest)
+            return
+        parts = _LINE_ENDS.split(rest + block)
+        rest = parts.pop()
+        for line, end in zip(parts[0::2], parts[1::2]):
+            yield line, len(line) + len(end)
+        if len(rest) > chunk:                       # a line longer than a piece: give it up as one line
+            yield rest, len(rest)
+            rest = b""
+
+
+def _norm_name(token: str) -> str:
+    """A header name as the engine normalises it (s0_ingest._norm_name: quotes
+    and leading '/' stripped, only [0-9A-Za-z_] kept, lower case)."""
+    return re.sub(r"[^0-9a-zA-Z_]", "", re.sub(r"^/+", "", token.strip().strip('"').strip("'"))).lower()
+
+
+def _is_skipped(text: str, prefixes) -> bool:
+    """A blank line, or a comment as the engine reads one (the left-stripped
+    line starts with a prefix, and never with '//')."""
+    left = text.lstrip()
+    return not left or (any(left.startswith(prefix) for prefix in prefixes if prefix) and not left.startswith("//"))
+
+
+def _text_summary(path: str, rows: int, prefixes, sniff_lines: int = 50) -> "dict | None":
+    """Bounds of the first *rows* data rows of a delimited text cloud and the
+    point count, estimated from the file size when the file is longer.
+
+    The delimiter and the header are the engine's (_sniff, on the first
+    *sniff_lines* content lines - ingest.sniff_lines). The columns are the
+    engine's when they can be told without its synonym list (which EI does not
+    give): no header -> the first three (the engine's own fallback); a header
+    naming x, y and z once each (as the engine normalises names, e.g.
+    CloudCompare's '//X', 'Point ID' -> 'pointid') -> those columns; any other
+    header -> no bounds (low / high None: no reference warning), the count
+    only. Read as the engine reads it (s0_ingest.load_text): decoded with the
+    locale encoding (open() without an encoding), a row used only when it has
+    as many fields as the first line (else wrong_column_count), its values cut
+    at the first '#' (numpy genfromtxt's default comments). At most *rows* +
+    TEXT_EXTRA_LINES lines and TEXT_MAX_BYTES are read."""
+    size = os.path.getsize(path)
+    low, high = [math.inf] * 3, [-math.inf] * 3
+    tally = {"consumed": 0, "skipped": 0}
+    encoding = locale.getpreferredencoding(False)
+    with open(path, "rb") as handle:
+        stream = _raw_lines(handle)
+
+        def content():
+            """(text, bytes) of the content lines, decoded as the engine's open() decodes them."""
+            for raw, length in stream:
+                tally["consumed"] += length
+                text = raw.decode(encoding, "replace")
+                if _is_skipped(text, prefixes):
+                    tally["skipped"] += length
+                    continue
+                yield text, length
+
+        lines = content()
+        buffered = []
+        for item in lines:
+            buffered.append(item)
+            if len(buffered) >= max(1, sniff_lines):
+                break
+        if not buffered:
+            return None
+        delimiter, has_header = _sniff([text for text, _length in buffered])
+        width = len(_fields(buffered[0][0], delimiter))     # the engine's n_cols = len(headers)
+        if has_header:
+            names = [_norm_name(token) for token in _fields(buffered[0][0], delimiter)]
+            columns = [names.index(axis) for axis in "xyz"] if all(names.count(axis) == 1 for axis in "xyz") else []
+            tally["skipped"] += buffered.pop(0)[1]
+        else:
+            columns = [0, 1, 2]
+        count = used = unparsed = 0
+        exhausted = True
+        for text, length in itertools.chain(buffered, lines):
+            values = None
+            if len(_fields(text, delimiter)) == width:      # else the engine drops it (wrong_column_count)
+                tokens = _fields(text.split("#", 1)[0], delimiter)
+                try:
+                    values = [float(tokens[index]) for index in columns] if columns else [0.0]   # counted only
+                except (IndexError, ValueError):
+                    pass
+            if values is None or not all(math.isfinite(value) for value in values):
+                unparsed += 1
+                if unparsed > TEXT_EXTRA_LINES or tally["consumed"] > TEXT_MAX_BYTES:
+                    exhausted = False
+                    break
+                continue
+            if columns:
+                low = [min(a, b) for a, b in zip(low, values)]
+                high = [max(a, b) for a, b in zip(high, values)]
+            count += 1
+            used += length
+            if count >= rows or tally["consumed"] > TEXT_MAX_BYTES:
+                exhausted = tally["consumed"] >= size     # the pieces read ahead are not the end of the file
+                break
+    if count == 0:
+        return None
+    points = count if exhausted else int(round((size - tally["skipped"]) / (used / count)))
+    source = "every row" if exhausted else "the first {0:,} rows".format(count)
+    if not columns:
+        low = high = None                           # a header without x / y / z: no bounds
+    return {"low": low, "high": high, "points": points, "estimated": not exhausted, "source": source}
+
+
+def cloud_summary(cloud: str, prefixes=("#",), sniff_lines=50) -> "dict | None":
+    """{low, high, points, estimated, source} of the input cloud, or None when
+    it cannot be read here (no warning then). *prefixes* and *sniff_lines* are
+    the run's ingest.comment_prefixes and ingest.sniff_lines."""
+    warnings = PREFLIGHT.get("warnings", {})
+    prefixes = tuple(item for item in prefixes if isinstance(item, str)) if isinstance(prefixes, (list, tuple)) \
+        else ("#",)
+    try:
+        if Path(str(cloud)).suffix.lower() in LAS_SUFFIXES:
+            return _las_summary(str(cloud))
+        lines = sniff_lines if _is_whole(sniff_lines) and sniff_lines >= 1 else 50
+        return _text_summary(str(cloud), int(warnings.get("text_rows", 10000)), prefixes, lines)
+    except (OSError, ValueError, struct.error, MemoryError):
+        return None                                 # warnings only: never stops the run
+
+
+def _points_phrase(summary: dict) -> str:
+    if summary["estimated"]:
+        return "About {0:,} points (estimated from the file size)".format(summary["points"])
+    return "{0:,} points".format(summary["points"])
+
+
+def preflight_warnings(params: dict, config: dict, summary: "dict | None", *, computes=()) -> "list[dict]":
+    """C1-C3: [{text, kind}], never refusals (kinds: reference_far,
+    reference_inside, direction_near_zero, memory, gmm, legacy_preset). The
+    reference is checked as written into *config*; the cloud through
+    *summary* (cloud_summary). Session V9 hands this list to the shell's
+    pre-flight dialog unchanged."""
+    spec = PREFLIGHT.get("warnings", {})
+    out: list = []
+    reference = config.get("orientation", {}).get(P_REFERENCE.rpartition(".")[2])
+    if isinstance(reference, dict) and len(reference) == 1:
+        mode, vector = next(iter(reference.items()))
+        shown = "({0})".format(", ".join(number_text(value) for value in vector))
+        if mode == "direction":
+            length = math.sqrt(sum(value * value for value in vector))
+            if length < spec["near_zero_direction"]:
+                out.append({"kind": "direction_near_zero", "text": NEAR_ZERO_WARNING.format(vector=shown, length=length)})
+        elif summary is not None and summary["low"] is not None:
+            low, high = summary["low"], summary["high"]
+            gap = math.sqrt(sum(max(lo - value, 0.0, value - hi) ** 2 for value, lo, hi in zip(vector, low, high)))
+            extent = math.sqrt(sum((hi - lo) ** 2 for lo, hi in zip(low, high)))
+            if extent > 0 and gap > spec["far_factor"] * extent:
+                out.append({"kind": "reference_far", "text": FAR_WARNING.format(
+                    point=shown, gap="{0:,.0f}".format(gap), source=summary["source"], factor=spec["far_factor"],
+                    extent="{0:,.1f}".format(extent), doc=spec["far_source"], sentence=spec["far_sentence"])})
+            elif gap == 0.0:
+                out.append({"kind": "reference_inside", "text": INSIDE_WARNING.format(point=shown, source=summary["source"])})
+    if summary is not None and summary["points"] > spec["memory_points"] and any(
+            STAGES.index(stage) > STAGES.index(spec["memory_after"]) for stage in computes):
+        out.append({"kind": "memory", "text": spec["memory_text"].format(points=_points_phrase(summary))})
+    methods = config.get("joint_sets", {}).get(P_METHODS.rpartition(".")[2]) or []
+    if summary is not None and summary["points"] > spec["gmm_points"] and "03_facets" in computes and GMM in methods:
+        phrase = _points_phrase(summary)
+        out.append({"kind": "gmm", "text": GMM_WARNING.format(gmm=_gmm_label(), points=phrase[0].lower() + phrase[1:])})
+    if is_legacy(params):
+        name = preset_of(params)
+        out.append({"kind": "legacy_preset", "text": PRESET_WARNING.format(
+            label=PREFLIGHT.get("preset_labels", {}).get(name, name),
+            warning=PREFLIGHT.get("preset_warnings", {}).get(name, ""))})
+    return out
+
+
+def _gmm_label() -> str:
+    fields = _form_fields("params_run.json")
+    key = next((field for field, choice in _entry(P_METHODS)["ticks"] if choice == GMM), None)
+    return fields.get(key, {}).get("label", GMM)
+
+
+def warnings_block(warnings: "list[dict]") -> "list[str]":
+    """The clearly marked block printed at the top of the console and saved."""
+    return [WARNINGS_HEADER] + ["* " + item["text"] for item in warnings] + [WARNINGS_FOOTER]
+
+
+def _stdin_is_terminal() -> bool:
+    try:
+        return bool(sys.stdin is not None and sys.stdin.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def ask_continue() -> bool:
+    """The one pre-flight question (C1, the far reference point): y goes on,
+    anything else - Enter, N, the end of input, Ctrl+C - stops."""
+    try:
+        answer = input(FAR_QUESTION)
+    except (EOFError, KeyboardInterrupt):
+        print(flush=True)
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
+# --------------------------------------------------------------------------- #
 # Starting the engine (V2: its own process; spec section 1.5)
 # --------------------------------------------------------------------------- #
 
@@ -1286,7 +2413,11 @@ def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path
         native = _native_run_dir_of(inputs.get("previous_run", ""))
         input_path = _input_file_from(native)
         resume = str(native)
-        redo = p[option_field("redo")]
+        redo = p.get(option_field("redo"))
+        if redo is not None and redo not in STAGES:
+            raise AdapterError(
+                "redo_stage: {0!r} is not a stage; 'Auto' is resolved by plan_redo before the command line "
+                "is built".format(redo))
 
     else:
         raise AdapterError("unknown action {0!r}".format(action))
@@ -1837,41 +2968,44 @@ def main(argv: "list[str] | None" = None) -> int:
         params = json.load(handle)
     inputs = {"cloud": args.cloud, "previous_run": args.previous}
 
-    # S1: a redo reuses stage 03 only when the run being redone has a completed
-    # one on its chain - otherwise the engine computes 03 and needs the reference
-    stage03_reused = True
-    resumed = None
-    if args.action == "redo_stage" and args.previous:
-        try:
-            resumed = _native_run_dir_of(args.previous)
-            stage03_reused = stage_completed(resumed, "03_facets")
-        except AdapterError:
-            pass                # build_cli_argv names the unusable previous run below
-
     try:
         # V1: the runtime gate - the engine's interface description is read
         # before anything is built; a missing file or another schema stops here
         interface = load_interface()
-        config = build_config_overrides(params, stage03_reused=stage03_reused)
-        config = console_progress(config, _stderr_is_terminal())
-        check_config_against_interface(config, interface)
-        cli_argv = build_cli_argv(args.action, params, inputs, run_dir)
-        command = engine_command(cli_argv)
+        job = prepare_job(args.action, params, inputs, run_dir, interface)
     except AdapterError as exc:
         return _adapter_error(run_dir, exc)
+    used, config, command, plan = job["params"], job["config"], job["command"], job["plan"]
 
     with open(run_dir / CONFIG_NAME, "w", encoding="utf-8") as handle:
         json.dump(config, handle, indent=2, ensure_ascii=True)   # the engine reads it in the locale encoding
+    with open(run_dir / FORM_VALUES_NAME, "w", encoding="utf-8") as handle:
+        json.dump(job["form"], handle, indent=2, ensure_ascii=False)   # V3: what 'Same' reads later
 
-    if is_live(field_of(P_DOWNSTREAM_SOURCE), params):       # hidden under a legacy preset
-        source, was_auto = resolve_downstream_source(params)
+    if plan is not None:
+        for line in plan_lines(plan, job["settings_from"]):
+            print(line, flush=True)
+    if job["warnings"]:
+        block = warnings_block(job["warnings"])
+        with open(run_dir / PREFLIGHT_WARNINGS_NAME, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(block) + "\n")
+        for line in block:
+            print(line, flush=True)
+        far = any(item["kind"] == "reference_far" for item in job["warnings"])
+        if far and used.get(option_field("yes"), False) is not True and _stdin_is_terminal() and not ask_continue():
+            return write_outcome(run_dir, "cancelled", FAR_CANCELLED.format(
+                factor=PREFLIGHT.get("warnings", {}).get("far_factor", 10)))
+
+    if is_live(field_of(P_DOWNSTREAM_SOURCE), used):         # hidden under a legacy preset
+        source, was_auto = resolve_downstream_source(used)
         if was_auto:
             print("downstream source: {0} (auto: first ticked method)".format(source), flush=True)
-    if (
-        _reference_mode(params) not in REFERENCE_TOKENS
-        and reference_decision(params, stage03_reused=stage03_reused)[0] == REFERENCE_UNVERIFIED
-    ):
-        print(UNVERIFIED_REFERENCE_NOTE, flush=True)        # S1: left out on purpose
+    if _reference_mode(used) not in REFERENCE_TOKENS:
+        outcome = reference_decision(used, stage03_reused=job["stage03_reused"])[0]
+        if outcome == REFERENCE_UNVERIFIED:
+            print(UNVERIFIED_REFERENCE_NOTE, flush=True)    # S1: left out on purpose
+        elif outcome == REFERENCE_NOT_READ:
+            print(REFERENCE_NOT_READ_NOTE, flush=True)      # decision 23
     print("engine: " + subprocess.list2cmdline(command), flush=True)
     try:
         code, lines, interrupted = run_engine(command)
@@ -1879,12 +3013,70 @@ def main(argv: "list[str] | None" = None) -> int:
         write_engine_version(run_dir, interface)
         return _adapter_error(run_dir, AdapterError("could not start the engine - {0}".format(exc)))
     write_engine_version(run_dir, interface)   # provenance, whatever the outcome
+    if plan is not None:
+        for line in not_reused_lines(find_native_run_dir(run_dir)):
+            print(line, flush=True)                         # A6: the engine's NOT reusing notices
     outcome, text = engine_outcome(code, lines, interrupted=interrupted)
     if outcome != "done":
         return write_outcome(run_dir, outcome, text)
 
-    _write_outputs(run_dir, collect_outputs(run_dir, params, resumed=resumed))
+    _write_outputs(run_dir, collect_outputs(run_dir, used, resumed=job["resumed"]))
     return 0
+
+
+def prepare_job(action: str, params: dict, inputs: dict, run_dir: Path, interface: dict) -> dict:
+    """Everything decided before the engine starts (V3): whose settings (A1),
+    the redo plan (R1-R5), the config (R2: always the whole config, rebuilt
+    from form values), the pre-launch refusals (B1-B4, all listed in one
+    AdapterError) and the warnings (C). Returns {form, params, config,
+    command, plan, warnings, resumed, stage03_reused, settings_from}."""
+    defaults = interface_defaults(interface)
+    form, plan, resumed, settings_from = dict(params), None, None, ""
+    same = False
+    if action == "redo_stage":
+        resumed = _native_run_dir_of(inputs.get("previous_run", ""))
+        same = str(params.get(option_field("settings"), SETTINGS_SAME)) == SETTINGS_SAME
+        if same:
+            earlier = earlier_form_values(resumed)
+            form = same_params(earlier, params)
+            settings_from = "same as the run being continued ({0})".format(
+                next(resumed.parent / name for name in (FORM_VALUES_NAME, PARAMS_NAME)
+                     if (resumed.parent / name).is_file()))
+        else:
+            settings_from = "this form"
+    try:
+        if action == "redo_stage":
+            plan = plan_redo(resumed, settings_config(form), form, interface, skip=reference_skip(form))
+            used = {**form, option_field("redo"): plan["start"]}   # the first computed stage: what the rules read
+            stage03_reused = "03_facets" in plan["reused"]
+            computes = plan["computes"]
+        else:
+            used, stage03_reused = form, True
+            computes = STAGES[:STAGES.index(form.get(option_field("to"), STAGES[-1])) + 1]
+        config = build_config_overrides(used, stage03_reused=stage03_reused)
+    except PlanRefusal:
+        raise
+    except AdapterError as exc:
+        raise AdapterError(str(exc) + (SAME_HINT if same else "")) from None
+    refusals = config_refusals(config, defaults, computes=computes)
+    unattended = unattended_refusal(used, config, defaults, computes=computes)
+    if unattended:
+        refusals.append(unattended)
+    texts = [item["text"] for item in refusals]
+    if texts and same:
+        texts[-1] += SAME_HINT                     # the form refusals came from the earlier run's values
+    cli_argv = build_cli_argv(action, {**used, option_field("redo"): plan["redo"]} if plan else used, inputs, run_dir)
+    if STAGES[0] in computes:                      # only 01_ingest reads the cloud (EI environment.notes[4])
+        texts += [item["text"] for item in input_refusals(cli_argv[0], interface, fresh=action == "run")]
+    if texts:
+        raise AdapterError("\n".join(texts))
+    config = console_progress(config, _stderr_is_terminal())
+    check_config_against_interface(config, interface)
+    summary = cloud_summary(cli_argv[0], effective(config, P_COMMENT_PREFIXES, defaults),
+                            effective(config, P_SNIFF_LINES, defaults))
+    return {"form": form, "params": used, "config": config, "command": engine_command(cli_argv), "plan": plan,
+            "warnings": preflight_warnings(used, config, summary, computes=computes), "resumed": resumed,
+            "stage03_reused": stage03_reused, "settings_from": settings_from}
 
 
 if __name__ == "__main__":
