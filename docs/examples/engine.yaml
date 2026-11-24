@@ -40,10 +40,22 @@ actions:
       #       the shell offers only artifacts of this type in the picker
       - {key: cloud, type: pointcloud}
     outputs:
-      # Outputs may not be 'multiple' or 'optional': every declared output is
-      # registered as exactly one artifact when the run succeeds.
-      - {key: subsampled, type: pointcloud}
-      - {key: stats, type: table}
+      # Every declared output is registered as one artifact when the run
+      # succeeds ('multiple' is refused on outputs). Four optional keys
+      # (amendment A9, 2026-11-24) are shown beside the result, never
+      # interpreted:
+      #   label     shown in the result list instead of the key
+      #             (one line, at most 40 characters)
+      #   caption   how to read the result: a sentence or a short paragraph
+      #   first     true -> listed under its run's "Key results"
+      #   optional  true -> the engine may not write it: no "declared output
+      #             missing" warning when it is absent
+      - key: subsampled
+        type: pointcloud
+        label: Subsampled cloud
+        caption: The input cloud with one point per occupied voxel.
+        first: true
+      - {key: stats, type: table, label: Voxel statistics, optional: true}
     # Path to this action's params JSON, relative to the engine folder.
     # Omit the field entirely for an action that takes no parameters.
     params: params_example.json

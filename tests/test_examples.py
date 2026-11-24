@@ -24,6 +24,13 @@ def test_the_example_manifest_validates(engine) -> None:
     assert engine.action_ids == ("subsample", "compare", "pick_points")
 
 
+def test_the_example_shows_the_output_keys_of_amendment_a9(engine) -> None:
+    """The reference documents label / caption / first / optional on outputs."""
+    outputs = engine.action("subsample").outputs
+    assert outputs[0].label and outputs[0].caption and outputs[0].first
+    assert outputs[1].label and outputs[1].optional
+
+
 def test_the_example_params_file_validates(examples_dir: Path) -> None:
     spec = load_params(examples_dir / "params_example.json")
     assert spec.keys == (

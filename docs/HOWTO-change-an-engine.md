@@ -96,7 +96,8 @@ The shell's own `_demo` engine has a two-preset example
 ## Naming and explaining your results (amendment A9, 2026-11-24)
 
 Double-clicking a result opens it in the studio's *Results* tab (figures,
-tables, JSON records and text; point clouds go to CloudCompare). Four
+tables, JSON records and text; a point cloud is never loaded - it gets a card
+with its size, *Open in CloudCompare* and *Show in Explorer*). Four
 optional keys on an output in `engine.yaml` decide how it is listed and what
 the operator reads beside it. They live in box 2 (the plug); the shell shows
 them as written and never reads meaning into them.
@@ -117,7 +118,9 @@ them as written and never reads meaning into them.
 ```
 
 - **`label`** — the result's name in the list and at the top of the view.
-  One line, at most 40 characters. Without it the output key is shown.
+  One line, at most 40 characters. Without it the output key is shown. An
+  `indexed` output's label is followed by each result's number
+  (`Transform 1`, `Transform 2`).
 - **`caption`** — how to read the result: a sentence or a short paragraph.
   It is shown above the result and as the first lines of its tooltip. A YAML
   folded block (`>`) is fine.

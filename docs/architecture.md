@@ -398,28 +398,37 @@ outputs:
 **Rules.**
 
 * `label` and `caption` are non-empty strings (surrounding whitespace is
-  dropped, so a YAML folded block is fine); `label` is one line of at most 40
-  characters; `first` and `optional` are booleans. `label`, `caption` and
+  dropped, so a YAML folded block is fine); `label` is one line (no line
+  break of any kind, U+2028 included) of at most 40 characters; `first` and
+  `optional` are booleans. `label`, `caption` and
   `first` are refused on inputs. A refusal names the manifest, the action and
   the output. Manifests without these keys are unchanged.
 * **`optional` on an output** (refused before A9) means the engine may not
   write it: a run without it gets no "declared output missing" warning (an
   indexed output: no "has no `<key><n>` entry" warning), and an action whose
   outputs are all optional may write no `outputs.json` at all. A required
-  output warns exactly as before; registration is otherwise unchanged.
+  output warns exactly as before. Registration is otherwise unchanged, except
+  that an `outputs.json` value that is not a path or a list of paths is now a
+  warning naming the output; before, it stopped the run's recording and left
+  every queued job waiting.
 * **The list** (left zone) has one row per run, newest first (by the latest
   registration time of its results). The newest run is open when the list is
   first shown and when a new run arrives; a run the operator opened or closed
-  stays so across refreshes, and so does the selected result. Under a run,
+  stays so across refreshes, and so does the selected result (a run closed
+  around the selected result takes the selection, so a refresh never reopens
+  it and Enter never opens a hidden result). Under a run,
   the results marked `first` come under a *Key results* heading and the
   others under *Other results*, each group in manifest order (an indexed
   output by its number); a run with no key result lists its results
-  directly. A result shows its `label`, else its output key. Its tooltip
-  starts with the caption, then `output: <key>` and the lineage as before. A
+  directly. A result shows its `label` - an indexed output's label followed
+  by its number (`Transform 3`) - else its output key. Its tooltip starts
+  with the caption, then `output: <key>` and the lineage as before, all shown
+  as written (a tooltip holding `<` is escaped, never rendered as markup). A
   result whose output the engine's current manifest no longer declares, or
   whose engine is not installed, is listed after the others under its key.
   The context menu is unchanged: Show in Explorer, and Open in CloudCompare
-  for a point cloud. This replaces session 2's grouping by type.
+  for a point cloud; both say why when the file is gone or CloudCompare
+  cannot start. This replaces session 2's grouping by type.
 * **Opening a result** (double-click, or Enter) switches the middle zone to
   the *Results* tab. It shows the label; `Run <run folder> (<engine>
   <version>, action <id>)`; the caption, only while the engine's manifest
@@ -435,19 +444,28 @@ outputs:
     bar), columns sortable (two cells compare as numbers only when both read
     as numbers; no cell is ever changed), "empty table" for a 0-byte file,
     at most 5,000 rows with "showing 5,000 of N rows" and *Open externally*;
+    UTF-8 unless a byte anywhere in the rows read is not, then the locale's
+    encoding for the whole file;
   * `.json` / `.jsonl` — a collapsible tree (numbers exactly as the file
-    writes them, strings in quotes) and a *Raw* tab; `.md`, `.log` and a
-    `.txt` that is not a table — plain text; above 5 MB only the first 5 MB,
-    as text, with *Open externally*;
+    writes them, strings in quotes; a cell longer than 1,000 characters is cut
+    and says how long the value is) and a *Raw* tab, filled when it is shown;
+    `.md`, `.log` and a `.txt` that is not a table (or that does not parse as
+    one) — plain text; a file up to 5 MB is shown whole, a larger one by its
+    first 1 MB, as text, with *Open externally*;
   * point clouds — every file of a `pointcloud` result, and any `.las` /
     `.laz` — are never read: name, size, *Open in CloudCompare*, *Show in
     Explorer*;
   * anything else — name, size, *Show in Explorer*.
 * Every file is read on a worker thread, so a long file never blocks the
-  window, and an unreadable file shows one line saying why. The limits live
-  in `app/lithocloud/ui/viewers/_common.py`: 5,000 table rows and 16 MB of
-  table cells; 5 MB of text or JSON; 1,000 children per tree node; Qt's own
-  256 MB image allocation limit (about 67 million pixels).
+  window, and an unreadable file shows one line saying why. Each viewer runs
+  at most one worker thread: a newer file waits for the running read, which
+  is asked to stop and whose result is dropped. The limits live in
+  `app/lithocloud/ui/viewers/_common.py`: 5,000 table rows and 16,000,000
+  characters of table cells (also the longest single cell read), column
+  widths measured from the header and the first 200 rows; text or JSON shown
+  whole up to 5 MB, above it the first 1 MB; 1,000 children per tree node and
+  1,000 characters per tree cell; Qt's own 256 MB image allocation limit
+  (about 67 million pixels).
 * The viewers are reusable widgets (`ui/viewers/`) so that the prompt panel
   (A7) can show evidence with them.
 
