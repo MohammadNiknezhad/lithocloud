@@ -7,10 +7,12 @@ import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "REPLACE_RETRY_WAITS",
     "atomic_write_json",
     "read_json",
     "safe_token",
@@ -18,6 +20,27 @@ __all__ = [
 ]
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+#: On Windows ``os.replace`` can fail with PermissionError for a moment while
+#: another process holds the target (an antivirus scan, the search indexer,
+#: a reader; seen once in the V4 suite). It is tried again after each of these
+#: pauses - 5 retries, 1.55 s at most - and then the first error is raised.
+#: Any other error is raised at once.
+REPLACE_RETRY_WAITS: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4, 0.8)
+
+
+def _replace_with_retry(source: str, target: Path) -> None:
+    first: PermissionError | None = None
+    for wait in (*REPLACE_RETRY_WAITS, None):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError as exc:
+            if first is None:
+                first = exc
+            if wait is None:
+                raise first
+            time.sleep(wait)
 
 
 def utc_now_iso() -> str:
@@ -44,7 +67,9 @@ def atomic_write_json(path: Path, payload: Any) -> Path:
     """Write JSON via a temp file + replace, so a crash never truncates *path*.
 
     Run manifests are written repeatedly while a job is alive; a half-written
-    ``manifest.json`` would make the run unreadable forever.
+    ``manifest.json`` would make the run unreadable forever. A momentary
+    PermissionError from the replace is retried (``REPLACE_RETRY_WAITS``); the
+    temporary file is removed whatever happens.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -57,7 +82,7 @@ def atomic_write_json(path: Path, payload: Any) -> Path:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp_name, path)
+        _replace_with_retry(tmp_name, path)
     except BaseException:
         try:
             os.unlink(tmp_name)
