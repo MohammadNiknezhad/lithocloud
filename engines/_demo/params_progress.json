@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "fields": [
+    {
+      "key": "seconds",
+      "label": "Total run time (s)",
+      "type": "float",
+      "default": 8.0,
+      "min": 0.0,
+      "max": 600.0,
+      "help": "How long the four stages take together, so the progress display can be watched."
+    }
+  ]
+}

@@ -13,7 +13,9 @@ Called by the studio as (see engine.yaml):
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
+import os
 import struct
 import sys
 import time
@@ -207,9 +209,84 @@ def action_results(run_dir: Path, params: dict, previous: str) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# 'progress' (amendment A8, 2026-11-24): a status file the studio polls.
+# --------------------------------------------------------------------------- #
+
+
+def write_status(path: Path, record: dict) -> None:
+    """Replace the whole file at once (temp file + os.replace). On Windows a
+    reader holding the file makes os.replace fail for a moment: retry a few
+    times, then skip this write - the next one brings the file up to date."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(record, handle)
+    for _attempt in range(10):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.02)
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+
+
+def action_progress(run_dir: Path, params: dict, previous: str) -> int:
+    seconds = float(params.get("seconds", 8.0))
+    folder = run_dir / "progress"
+    folder.mkdir(exist_ok=True)
+    path = folder / "status.json"
+    started = time.monotonic()
+
+    def status(state, stage, task=None, method=None, fraction=None, done=None, total=None, detail=None):
+        write_status(path, {
+            "schema": "demo-progress-1",
+            "state": state,
+            "stage": stage,
+            "task": task,
+            "method": method,
+            "fraction": fraction,
+            "done": done,
+            "total": total,
+            "detail": detail,
+            "elapsed_s": round(time.monotonic() - started, 1),
+            "updated": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        })
+
+    status("running", "prepare", "reading the settings", fraction=0.0, done=0, total=1)
+    print("demo (progress): prepare", flush=True)
+    time.sleep(seconds * 0.1)
+
+    rows = 20
+    for done in range(rows + 1):
+        status("running", "count", "counting rows", fraction=done / rows, done=done, total=rows,
+               detail="row {0} of {1}".format(done, rows))
+        time.sleep(seconds * 0.4 / rows)
+    print("demo (progress): counted {0} rows".format(rows), flush=True)
+
+    starts = 12
+    for start in range(1, starts + 1):
+        status("running", "search", "searching", method="multi-start", fraction=None, done=start,
+               total=None, detail="start {0} of max 50".format(start))
+        time.sleep(seconds * 0.4 / starts)
+    print("demo (progress): search done after {0} starts".format(starts), flush=True)
+
+    status("running", "write", "writing the summary", fraction=0.5, done=1, total=2)
+    summary = run_dir / "summary.csv"
+    with open(summary, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("stage,steps\nprepare,1\ncount,{0}\nsearch,{1}\nwrite,1\n".format(rows, starts))
+    time.sleep(seconds * 0.1)
+    write_outputs(run_dir, {"summary": ["summary.csv"]})
+    status("finished", "write", "writing the summary", fraction=1.0, done=2, total=2)
+    print("demo (progress): finished", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["run", "ask", "results"])
+    parser.add_argument("action", choices=["run", "ask", "results", "progress"])
     parser.add_argument("--params", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--previous", default="")
@@ -222,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
         return action_run(run_dir, params, args.previous)
     if args.action == "results":
         return action_results(run_dir, params, args.previous)
+    if args.action == "progress":
+        return action_progress(run_dir, params, args.previous)
     return action_ask(run_dir, params, args.previous)
 
 

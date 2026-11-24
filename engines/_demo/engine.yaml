@@ -91,6 +91,35 @@ actions:
         label: Optional extra (never written)
         optional: true
     params: params_run.json
+  - id: progress
+    label: Show progress through four stages
+    description: >
+      Writes a progress file through four stages - a step with a known total,
+      a step whose total is unknown (a busy bar), then a terminal state -
+      slowly enough to watch the job panel's progress display (A8).
+    interactive: false
+    outputs:
+      - {key: summary, type: table, label: Progress summary}
+    params: params_progress.json
+    # A8 (2026-11-24): the display slots mapped to the keys this engine's
+    # file uses; the other demo actions declare no block.
+    progress:
+      file: "progress/*.json"
+      schema: demo-progress-1
+      poll_ms: 250
+      fields:
+        state: state
+        stage: stage
+        step: task
+        sub: method
+        fraction: fraction
+        done: done
+        total: total
+        detail: detail
+        elapsed_s: elapsed_s
+        updated: updated
+      terminal: [finished, failed]
+      stages: [prepare, count, search, write]
 run:
   # --previous={...} (embedded style) so an omitted optional input leaves no
   # dangling flag: the engine receives --previous= and treats empty as absent.

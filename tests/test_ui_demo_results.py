@@ -68,7 +68,7 @@ def test_the_manifest_names_and_explains_the_results(demo) -> None:
     assert action.output("model").label is None and action.output("model").caption is None
     assert action.output("extra").optional
     assert demo.action("run").output("stats").label == "Statistics table"
-    assert [a.id for a in demo.actions] == ["run", "ask", "results"]
+    assert [a.id for a in demo.actions][:3] == ["run", "ask", "results"]   # 'progress' follows (A8)
 
 
 def test_the_run_registers_five_results_and_no_warning(finished) -> None:
