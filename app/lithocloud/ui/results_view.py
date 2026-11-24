@@ -79,7 +79,8 @@ class ResultsView(QWidget):
         self._body.setStretchFactor(0, 0)
         self._body.setStretchFactor(1, 1)
         self._body.setSizes([180, 620])
-        self._body.setCollapsible(0, False)  # a drag never hides the list for good
+        self._body.setCollapsible(0, False)  # a drag never hides the list ...
+        self._body.setCollapsible(1, False)  # ... nor the viewer
         # the operator's own drag of the file list wins over the automatic
         # width for the rest of the session (review NEW-LIST-2)
         self._list_dragged = False

@@ -68,7 +68,7 @@ TEXT_MAX_BYTES = 5 * 1024 * 1024
 #: ... above it only its first TEXT_HEAD_BYTES are shown, as text (filling a
 #: text box with megabytes blocks the window - review VIEWERS-2).
 TEXT_HEAD_BYTES = 1024 * 1024
-#: A tree node lists at most this many children; the rest are under Raw.
+#: A tree node lists at most this many children; Open externally shows the rest.
 TREE_MAX_CHILDREN = 1_000
 #: A tree or grid cell shows at most this many characters of a value, then
 #: says how long it is (Qt measures a cell's whole text on every paint).

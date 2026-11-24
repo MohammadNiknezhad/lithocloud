@@ -154,7 +154,7 @@ def test_every_viewer_path_on_the_demo_files(qtbot, finished, demo, view: Result
             return real(*args, **kwargs)
         return wrapper
 
-    with pytest.MonkeyPatch.context() as patcher:   # every Python way of opening a file
+    with pytest.MonkeyPatch.context() as patcher:   # the usual ways of reading a file
         import numpy
         for owner, name in ((builtins, "open"), (io, "open"), (os, "open"),
                             (Path, "open"), (Path, "read_bytes"), (Path, "read_text"),

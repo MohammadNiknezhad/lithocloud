@@ -375,11 +375,16 @@ def test_the_figure_is_fitted_again_when_the_window_is_resized(qtbot, tmp_path: 
 
 
 def test_the_pixel_size_is_drawn_beside_the_buttons(qtbot, tmp_path: Path) -> None:
-    """Review REG3-1: an 'Ignored' size label got no width at all."""
+    """Review REG3-1: an 'Ignored' size label got no width at all. Round 4:
+    when it is squeezed it ends in '...', never in a cut number."""
     viewer = shown(qtbot, FigureViewer(), 900, 500)
     load_and_wait(qtbot, viewer, make_png(tmp_path / "f.png", 1920, 1080))
     assert viewer.size_label.text() == "1920 x 1080 px"
     assert viewer.size_label.width() >= viewer.size_label.sizeHint().width()
+    assert viewer.size_label.shown_text() == "1920 x 1080 px"
+    viewer.size_label.resize(viewer.size_label.sizeHint().width() // 2, viewer.size_label.height())
+    squeezed = viewer.size_label.shown_text()
+    assert squeezed.endswith("\u2026") and squeezed != "1920 x 1080 px"
 
 
 def test_a_jpg_is_shown(qtbot, tmp_path: Path) -> None:
@@ -581,6 +586,34 @@ def test_ctrl_c_copies_whole_values_not_the_cut_text(qtbot, tmp_path: Path) -> N
     assert QApplication.clipboard().text() == wkt
     view.selectAll()
     assert viewer.copy_selection() == "7\t" + wkt
+
+
+def test_a_multi_cell_copy_pastes_into_a_spreadsheet(qtbot, tmp_path: Path) -> None:
+    """Round 4: values with tabs or line breaks are quoted; cells left out
+    of a rectangle stay empty; an empty cell is copied as empty."""
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "c.csv", 'a,b\n"x\ty","line1\nline2"\nz,\n'))
+    model, selection = viewer.view.model(), viewer.view.selectionModel()
+    flags = selection.SelectionFlag.Select
+    for row, column in ((0, 0), (0, 1), (1, 0)):
+        selection.select(model.index(row, column), flags)
+    assert viewer.copy_selection() == '"x\ty"\t"line1\nline2"\nz\t'
+    selection.clearSelection()
+    QApplication.clipboard().setText("old")
+    viewer.view.setCurrentIndex(model.index(1, 1))
+    selection.clearSelection()
+    assert viewer.copy_selection() == ""
+    assert QApplication.clipboard().text() == ""
+
+
+def test_ctrl_c_in_the_json_tree_copies_the_whole_value(qtbot, tmp_path: Path) -> None:
+    viewer = shown(qtbot, RecordViewer())
+    blob = "B" * 3_000
+    load_and_wait(qtbot, viewer, write(tmp_path / "b.json", json.dumps({"blob": blob})))
+    viewer.tree.setCurrentItem(viewer.tree.topLevelItem(0))
+    viewer.tree.setFocus()
+    QTest.keyClick(viewer.tree, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == json.dumps(blob)
 
 
 def test_a_short_cell_has_its_tooltip_too(qtbot, tmp_path: Path) -> None:

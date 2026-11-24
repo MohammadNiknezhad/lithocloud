@@ -334,6 +334,12 @@ class _TableModel(QAbstractTableModel):
 # --------------------------------------------------------------------------- #
 
 
+def _tsv_field(value: str) -> str:
+    if any(ch in value for ch in "\t\n\r\""):
+        return '"' + value.replace('"', '""') + '"'
+    return value
+
+
 class _CopyWholeValues(QObject):
     """Ctrl+C on the grid copies the cells' whole values."""
 
@@ -456,19 +462,31 @@ class TableViewer(QWidget):
         model = self.view.model()
         return [model.headerData(c, Qt.Orientation.Horizontal) for c in range(model.columnCount())]
 
-    def copy_selection(self) -> str:
-        """Put the selected cells' whole values on the clipboard - a tab
-        between cells, a line break between rows - and return the text."""
-        indexes = sorted(self.view.selectedIndexes(), key=lambda i: (i.row(), i.column()))
+    def copy_selection(self) -> str | None:
+        """Put the selected cells' whole values on the clipboard and return
+        the text: one cell as it is; several as tab-separated rows over their
+        bounding rectangle (cells left out are empty), a value holding a tab,
+        a line break or a quote quoted, as spreadsheets paste it."""
+        indexes = self.view.selectedIndexes()
         if not indexes:
             current = self.view.currentIndex()
             indexes = [current] if current.isValid() else []
-        rows: dict[int, list[str]] = {}
-        for index in indexes:
-            rows.setdefault(index.row(), []).append(self._model.full_cell(index.row(), index.column()))
-        text = "\n".join("\t".join(cells) for _row, cells in sorted(rows.items()))
-        if text:
-            QGuiApplication.clipboard().setText(text)
+        if not indexes:
+            return None
+        if len(indexes) == 1:
+            text = self._model.full_cell(indexes[0].row(), indexes[0].column())
+        else:
+            cells = {(i.row(), i.column()) for i in indexes}
+            rows = range(min(r for r, _c in cells), max(r for r, _c in cells) + 1)
+            columns = range(min(c for _r, c in cells), max(c for _r, c in cells) + 1)
+            text = "\n".join(
+                "\t".join(
+                    _tsv_field(self._model.full_cell(r, c)) if (r, c) in cells else ""
+                    for c in columns
+                )
+                for r in rows
+            )
+        QGuiApplication.clipboard().setText(text)
         return text
 
     def open_externally(self) -> bool:

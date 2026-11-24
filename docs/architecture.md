@@ -451,15 +451,20 @@ outputs:
     bar), columns sortable (two cells compare as numbers only when both read
     as numbers; no cell is ever changed; a cell longer than 1,000 characters
     is cut on screen and says how long it is; Ctrl+C copies the selected
-    cells' whole values), "empty table" for a 0-byte file, at most 5,000 rows
+    cells' whole values, several cells as tab-separated rows), "empty table"
+    for a 0-byte file, at most 5,000 rows
     with "showing 5,000 of N rows" and *Open externally*; read as UTF-8 when
-    the file starts with a BOM or its first 64 KB hold UTF-8 text - a stray
-    bad byte then shows as U+FFFD - and, when the first 64 KB are plain
-    ASCII, read again whole in the locale's encoding if a byte that is not
-    UTF-8 turns up later;
+    the file starts with a BOM (a stray bad byte then shows as U+FFFD) or
+    when its first 64 KB decode as UTF-8 and hold non-ASCII text (a stray
+    bad byte after them shows as U+FFFD); first 64 KB that do not decode as
+    UTF-8 mean the locale's encoding; first 64 KB of plain ASCII are read as
+    UTF-8 and read again whole in the locale's encoding if a byte that is
+    not UTF-8 turns up later;
   * `.json` / `.jsonl` — a collapsible tree (numbers exactly as the file
     writes them, strings in quotes; a cell longer than 1,000 characters is cut
-    and says how long the value is) and a *Raw* tab, filled when it is shown;
+    and says how long the value is; Ctrl+C copies the row's whole value; the
+    width the operator gives the Key column is kept) and a *Raw* tab, filled
+    when it is shown;
     `.md`, `.log` and a `.txt` that is not a table — plain text; a file up
     to 5 MB is shown whole, a larger one by its
     first 1 MB, as text, with *Open externally*; in plain text and under Raw a

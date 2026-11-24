@@ -33,6 +33,7 @@ KEY_RESULTS = "Key results"
 OTHER_RESULTS = "Other results"
 MISSING_FILE = file_actions.MISSING_FILE_TEXT
 CLOUDCOMPARE_FAILED = file_actions.CLOUDCOMPARE_FAILED_TEXT
+EXPLORER_FAILED = "Explorer could not be started."
 _ROLE = Qt.ItemDataRole.UserRole
 # plain_tooltip (viewers/_common.py): a caption is the engine's text, shown as
 # written, never as markup (reviews RESULTSVIEW-4, REG-CORRECTNESS-10)
@@ -297,8 +298,10 @@ class ArtifactTree(QWidget):
 
     def _show_in_explorer(self, artifact: Artifact) -> None:
         path = self._first_path(artifact)
-        if path is None or not file_actions.show_in_explorer(path):
+        if path is None or not path.exists():
             QMessageBox.warning(self, "Missing file", MISSING_FILE)
+        elif not file_actions.show_in_explorer(path):
+            QMessageBox.warning(self, "Explorer", EXPLORER_FAILED)
 
     def _open_in_cloudcompare(self, artifact: Artifact) -> None:
         """Never silent (review RESULTSVIEW-2): a missing file or a start

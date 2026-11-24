@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QFontDatabase, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -359,6 +359,18 @@ class TextViewer(QWidget):
 # --------------------------------------------------------------------------- #
 
 
+class _CopyTreeValue(QObject):
+    def __init__(self, viewer: "RecordViewer") -> None:
+        super().__init__(viewer)
+        self._viewer = viewer
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Copy):
+            self._viewer.copy_value()
+            return True
+        return False
+
+
 class RecordViewer(QWidget):
     """A JSON / JSON-lines file as a collapsible tree, with the text under
     Raw. Children are built when their node is first expanded, at most
@@ -367,6 +379,8 @@ class RecordViewer(QWidget):
     loaded = Signal()
 
     _NODE_ROLE = Qt.ItemDataRole.UserRole
+    #: a value cut in its cell keeps its whole text here, for Ctrl+C
+    _FULL_ROLE = Qt.ItemDataRole.UserRole + 1
     _PLACEHOLDER = "..."
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -394,6 +408,9 @@ class RecordViewer(QWidget):
         self.tree.itemExpanded.connect(self._on_expanded)
         self.tree.setMinimumWidth(0)
         self.tree.header().sectionResized.connect(self._on_key_column_resized)
+        # Ctrl+C copies the current row's whole value, never the cut text
+        self._copy_filter = _CopyTreeValue(self)
+        self.tree.installEventFilter(self._copy_filter)
         self.tree_message = QLabel("", self)
         self.tree_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tree_message.setWordWrap(True)
@@ -464,6 +481,15 @@ class RecordViewer(QWidget):
 
     def raw_filled(self) -> bool:
         return self._raw_filled
+
+    def copy_value(self) -> str | None:
+        """Put the current row's whole value on the clipboard and return it."""
+        item = self.tree.currentItem()
+        if item is None:
+            return None
+        text = item.data(1, self._FULL_ROLE) or item.text(1)
+        QGuiApplication.clipboard().setText(text)
+        return text
 
     def path(self) -> Path | None:
         return self._path
@@ -552,6 +578,8 @@ class RecordViewer(QWidget):
         for key, value in entries:
             text = display_value(value)
             item = QTreeWidgetItem([cell_text(key), cell_text(text)])
+            if item.text(1) != text:
+                item.setData(1, self._FULL_ROLE, text)
             if len(text) > 80:
                 item.setToolTip(1, plain_tooltip(text[:2000]))
             if isinstance(value, ReadFailed):

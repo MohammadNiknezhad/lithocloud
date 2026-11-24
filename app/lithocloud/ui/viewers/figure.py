@@ -45,6 +45,24 @@ def read_image(
     return image
 
 
+class _ElidedLabel(QLabel):
+    """A one-line label that may shrink and then ends in '...', so a cut
+    pixel size is never read as the whole one (review round 4)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumWidth(1)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        painter.drawText(self.rect(), int(self.alignment()), text)
+
+    def shown_text(self) -> str:
+        return self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+
+
 class _ZoomView(QGraphicsView):
     """The picture: wheel = zoom about the cursor, drag = pan."""
 
@@ -161,9 +179,8 @@ class FigureViewer(QWidget):
         self.actual_button.setText("100 %")
         self.actual_button.setToolTip("Show the figure at its own size")
         self.zoom_label = QLabel("", self)
-        self.size_label = QLabel("", self)
+        self.size_label = _ElidedLabel(self)  # may shrink, then ends in '...'
         self.size_label.setStyleSheet("color: gray;")
-        self.size_label.setMinimumWidth(1)  # shown when there is room, may shrink to nothing
         self.open_button = QPushButton("Open externally", self)
         self.open_button.setToolTip("Open the file with the program Windows uses for it")
 

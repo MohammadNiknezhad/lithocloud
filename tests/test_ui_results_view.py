@@ -339,6 +339,11 @@ def test_open_in_cloudcompare_says_why_it_did_nothing(qtbot, tree: ArtifactTree,
     (workspace / "runs" / "2026-11-24_0910_lab_survey" / "cloud.xyz").unlink()
     tree._open_in_cloudcompare(cloud)
     assert warnings == [CLOUDCOMPARE_FAILED, MISSING_FILE]
+    warnings.clear()
+    monkeypatch.setattr(file_actions, "show_in_explorer", lambda path: False)
+    table = tree.item_for("2026-11-24_0910_lab_survey__table").data(0, Qt.ItemDataRole.UserRole)
+    tree._show_in_explorer(table)
+    assert warnings == [artifact_tree.EXPLORER_FAILED]
 
 
 def test_a_caption_with_markup_is_shown_as_written_in_the_tooltip(qtbot, tmp_path: Path) -> None:
@@ -537,8 +542,8 @@ def test_double_click_opens_the_results_tab_with_the_first_file_selected(qtbot, 
     qtbot.waitUntil(lambda: view.file_list.width() >= min(wanted, 320) - 2, timeout=TIMEOUT_MS)
 
 
-def test_a_drag_never_hides_the_file_list(qtbot, view) -> None:
-    assert not view._body.isCollapsible(0)
+def test_a_drag_never_hides_the_file_list_or_the_viewer(qtbot, view) -> None:
+    assert not view._body.isCollapsible(0) and not view._body.isCollapsible(1)
 
 
 def test_the_operators_drag_of_the_file_list_is_kept(qtbot, view, engines, workspace) -> None:
