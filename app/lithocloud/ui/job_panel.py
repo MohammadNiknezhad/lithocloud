@@ -1,4 +1,10 @@
-"""Third zone: live log, status + elapsed time, Cancel, and the job history."""
+"""Third zone: live log, status + elapsed time, Cancel, and the job history.
+
+Amendment A8 (2026-11-24): for a job whose action declares a ``progress:``
+block, a progress display (``progress_display.py``) sits under the status
+line while the job runs; when the job ends it goes away and its last state
+stays readable in the history row's tooltip for the rest of the session.
+"""
 
 from __future__ import annotations
 
@@ -17,9 +23,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from lithocloud.core import RunRecord, list_runs
+from lithocloud.core import ProgressSpec, RunRecord, list_runs
+
+from .progress_display import ProgressDisplay
 
 _MAX_LOG_BLOCKS = 20_000  # keep memory bounded on chatty engines
+#: the history tooltip's line for the last progress state (A8)
+LAST_PROGRESS_PREFIX = "last progress: "
 
 
 class JobPanel(QWidget):
@@ -46,10 +56,17 @@ class JobPanel(QWidget):
         status_row.addWidget(self._status, stretch=1)
         status_row.addWidget(self._cancel)
 
+        # A8: shown only while a job with a progress block runs
+        self._progress = ProgressDisplay(self)
+        self._current_name: str | None = None
+        #: run folder name -> its last progress state, this session only
+        self._last_progress: dict[str, str] = {}
+
         live = QWidget(self)
         live_layout = QVBoxLayout(live)
         live_layout.setContentsMargins(0, 0, 0, 0)
         live_layout.addLayout(status_row)
+        live_layout.addWidget(self._progress)
         live_layout.addWidget(self._log)
 
         # --- history tab ---
@@ -70,17 +87,40 @@ class JobPanel(QWidget):
 
     # -- live job ------------------------------------------------------------ #
 
-    def job_started(self, name: str, queued: int) -> None:
+    @property
+    def progress_display(self) -> ProgressDisplay:
+        """The A8 display (its ``set_waiting`` is the hook for a driven mode)."""
+        return self._progress
+
+    def job_started(
+        self,
+        name: str,
+        queued: int,
+        *,
+        run_dir: Path | None = None,
+        progress: ProgressSpec | None = None,
+    ) -> None:
         self._elapsed.restart()
         self._ticker.start()
         self._cancel.setEnabled(True)
         self._set_status(name, queued)
         self._tabs.setCurrentIndex(0)
+        self._current_name = name
+        if progress is not None and run_dir is not None:
+            self._progress.start(run_dir, progress)   # works for both launch paths
 
     def job_finished(self) -> None:
         self._ticker.stop()
         self._cancel.setEnabled(False)
         self._status.setText("idle")
+        summary = self._progress.stop()
+        if summary and self._current_name:
+            self._last_progress[self._current_name] = summary
+        self._current_name = None
+
+    def last_progress(self, name: str) -> str | None:
+        """The last progress state shown for run *name* this session."""
+        return self._last_progress.get(name)
 
     def append_log(self, line: str) -> None:
         self._log.appendPlainText(line)
@@ -109,7 +149,15 @@ class JobPanel(QWidget):
     def refresh_history(self, workspace: Path) -> None:
         self._history.clear()
         for record in reversed(list_runs(workspace)):  # newest first
-            self._history.addTopLevelItem(self._history_item(record))
+            item = self._history_item(record)
+            last = self._last_progress.get(record.name)
+            if last:
+                tip = LAST_PROGRESS_PREFIX + last
+                if record.problem:
+                    tip = record.problem + "\n" + tip
+                for column in range(item.columnCount()):
+                    item.setToolTip(column, tip)
+            self._history.addTopLevelItem(item)
         for column in range(self._history.columnCount()):
             self._history.resizeColumnToContents(column)
 

@@ -152,7 +152,13 @@ class MainWindow(QMainWindow):
         self.runner.submit(request)
 
     def _on_job_started(self, job) -> None:
-        self.job_panel.job_started(job.run_dir.name, self.runner.queued)
+        # A8: the action's progress block, if any, starts the progress display
+        self.job_panel.job_started(
+            job.run_dir.name,
+            self.runner.queued,
+            run_dir=job.run_dir,
+            progress=job.request.action.progress,
+        )
 
     def _on_job_finished(self, _job, _exit_code: int, _ok: bool) -> None:
         self.job_panel.job_finished()
