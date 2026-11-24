@@ -15,6 +15,7 @@ project    create / load ``project.json``
 form_state the last state of each action's form, per project (A5)
 results    an artifact's output slot, label and caption; runs with their
            key results first (A9)
+progress   an action's progress block and the reader of the engine's file (A8)
 """
 
 from .artifacts import (
@@ -75,6 +76,15 @@ from .presets import (
     parse_presets,
 )
 from .project import Project, ProjectError, create_project, load_project, save_project
+from .progress import (
+    PROGRESS_SLOTS,
+    ProgressError,
+    ProgressReader,
+    ProgressSnapshot,
+    ProgressSpec,
+    find_progress_file,
+    read_snapshot,
+)
 from .results import (
     ResultEntry,
     RunGroup,
@@ -168,6 +178,14 @@ __all__ = [
     "restore_preset",
     "restore_values",
     "usable_input_entries",
+    # progress (A8)
+    "PROGRESS_SLOTS",
+    "ProgressError",
+    "ProgressReader",
+    "ProgressSnapshot",
+    "ProgressSpec",
+    "find_progress_file",
+    "read_snapshot",
     # results (A9)
     "ResultEntry",
     "RunGroup",

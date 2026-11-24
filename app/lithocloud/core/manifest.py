@@ -19,6 +19,10 @@ in ``docs/examples/``::
         params: str                   # relative path to a params JSON (optional)
         presets: str                  # relative path to a presets JSON (optional,
                                       # needs params; amendment A4, 2026-11-09)
+        progress: {file, schema, poll_ms?, fields, terminal, stages?}
+                                      # optional: progress from a file the
+                                      # engine writes (amendment A8,
+                                      # 2026-11-24; core/progress.py)
     run:
       command: str          # template; see FIXED_PLACEHOLDERS
       cwd: str              # relative to the engine folder
@@ -34,6 +38,8 @@ from typing import Any, Mapping, Sequence, Union
 
 import jsonschema
 import yaml
+
+from .progress import ProgressError, ProgressSpec
 
 __all__ = [
     "ARTIFACT_TYPES",
@@ -159,6 +165,10 @@ ENGINE_SCHEMA: dict[str, Any] = {
                     # A4 (2026-11-09): optional presets file for the action's
                     # params, relative to the engine folder like 'params'.
                     "presets": {"type": "string", "minLength": 1},
+                    # A8 (2026-11-24): progress from a file the engine
+                    # writes; its rules are in core/progress.py, which names
+                    # the action and the key in each refusal.
+                    "progress": {"type": "object"},
                 },
             },
         },
@@ -254,9 +264,13 @@ class Action:
     description: str = ""
     #: relative path of the action's presets JSON (amendment A4), or None
     presets: str | None = None
+    #: the action's progress file (amendment A8), or None: no progress display
+    progress: ProgressSpec | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "Action":
+        """Raises :class:`ProgressError` for a bad ``progress:`` block
+        (load_manifest names the file and the action)."""
         return cls(
             id=data["id"],
             label=data["label"],
@@ -266,6 +280,9 @@ class Action:
             params=data.get("params"),
             description=data.get("description", ""),
             presets=data.get("presets"),
+            progress=(
+                ProgressSpec.from_dict(data["progress"]) if "progress" in data else None
+            ),
         )
 
     def input(self, key: str) -> IOSpec:
@@ -403,11 +420,20 @@ def load_manifest(path: PathLike) -> Engine:
             "{0}: at {1}: {2}{3}".format(path, where, exc.message, hint)
         ) from exc
 
+    actions: list[Action] = []
+    for item in raw["actions"]:
+        try:
+            actions.append(Action.from_dict(item))
+        except ProgressError as exc:
+            raise ManifestError(
+                "{0}: action {1!r}: progress: {2}".format(path, item.get("id"), exc)
+            ) from exc
+
     engine = Engine(
         id=raw["id"],
         name=raw["name"],
         version=raw["version"],
-        actions=tuple(Action.from_dict(item) for item in raw["actions"]),
+        actions=tuple(actions),
         run=RunSpec(command=raw["run"]["command"], cwd=raw["run"].get("cwd", ".")),
         path=path.parent.resolve(),
         manifest_path=path.resolve(),
