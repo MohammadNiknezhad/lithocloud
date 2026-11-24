@@ -66,6 +66,16 @@ actions:
     params: params_example.json
     # Optional (amendment A4): named presets of the params above; needs `params`.
     # presets: presets_<action>.json
+    # Optional (amendment A8): a status file the engine rewrites while it
+    # runs; the job panel shows it (bar, "stage i of n", step, detail). The
+    # file never decides the result. See docs/architecture.md section 20.
+    # progress:
+    #   file: "*/progress.json"       # glob relative to the run folder
+    #   schema: progress-1            # the file's "schema" must equal this
+    #   poll_ms: 1000                 # 250..5000
+    #   fields: {state: state, stage: stage, step: task, fraction: fraction}
+    #   terminal: [finished, failed]  # polling stops at these states
+    #   stages: [voxelise, write]     # optional: "stage i of n"
 
   # -- several inputs, one of them optional, one multi-valued ---------------
   - id: compare

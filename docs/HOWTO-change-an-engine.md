@@ -144,3 +144,59 @@ lists them, first file selected.
 
 The shell's own `_demo` engine shows every case (`engines/_demo/engine.yaml`,
 action `results`); the rules are in `app/lithocloud/core/manifest.py`.
+
+## Showing progress (amendment A8, 2026-11-24)
+
+An engine that knows how far it is can say so: it rewrites a small JSON file
+in its run folder, and the job panel shows it while the job runs - a bar,
+"stage i of n", the step and its detail, the elapsed time. Declare the file
+under the action in `engine.yaml`:
+
+```yaml
+    progress:
+      file: "*/progress.json"      # glob relative to the run folder; newest wins
+      schema: progress-1           # the file's "schema" must equal this
+      poll_ms: 1000                # 250..5000
+      fields: {state: state, stage: stage, step: task, fraction: fraction,
+               done: done, total: total, detail: detail, elapsed_s: elapsed_s}
+      terminal: [finished, failed]
+      stages: [ingest, orientation, facets]
+```
+
+and have the engine replace the whole file at each change (write a
+temporary file, then `os.replace`), for example:
+
+```json
+{"schema": "progress-1", "state": "running", "stage": "facets",
+ "task": "region growing", "fraction": 0.42, "done": 17050, "total": 40537,
+ "detail": "42 % of points assigned", "elapsed_s": 61.8}
+```
+
+Only `state` is required; a key the block does not map is never read. A
+`fraction` of `null` gives a busy bar (an adaptive loop with no total). The
+file never decides the result - the exit code does - and a missing or
+half-written file just keeps the last display. On Windows `os.replace` can
+fail for a moment while the studio reads the file: retry briefly or skip
+that write. The `_demo` engine's `progress` action is a working example.
+
+## Marking a field as required (amendment A13, 2026-11-24)
+
+In the params file (version 2), a field the run cannot do without gets
+`"required": true`: its label turns red with " *", an empty field gets a red
+border, and Run does not start while it is empty ("Fill first: ..."). A field
+that most runs need but some may leave empty gets `"required": "confirm"`
+and, ideally, a `"required_note"` - one sentence on why it is needed and when
+it may stay empty; Run then asks once ("<label> is empty. <note>", Fill it /
+Run anyway).
+
+```json
+{"key": "site", "label": "Site name", "type": "str", "default": "", "required": true},
+{"key": "tag", "label": "Run tag", "type": "str", "default": "", "required": "confirm",
+ "required_note": "It names this run's summary; leave it empty for a quick test."}
+```
+
+Only fields that can be empty may be required: `str` and the list types
+(`edge_list`, `xyz_list`, `indexed_xyz_list`); a number, a tick box or a
+choice always holds a value and is refused. A field hidden by
+`visible_when` is never required. The engine's own checks still run - the
+shell only stops the obvious omissions.

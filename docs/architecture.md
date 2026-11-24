@@ -489,9 +489,138 @@ outputs:
   Qt's own 256 MB image allocation limit (about 67 million pixels).
 * The viewers are reusable widgets (`ui/viewers/`) so that the prompt panel
   (A7) can show evidence with them.
+* Room for the view (session V5, 2026-11-24): showing the *Results* tab gives
+  the middle zone two thirds of the window's width, the list and the jobs
+  zone sharing the rest as they did; showing *Engine* again brings its sizes
+  back. Each tab keeps the sizes it had when it was left, so a size dragged by
+  hand comes back with its tab for the rest of the session.
 
 Code: `core/manifest.py` (schema and checks), `core/results.py` (output slot,
 label, grouping), `ui/job_runner.py` (the warning), `ui/artifact_tree.py`,
 `ui/results_view.py`, `ui/viewers/`, `ui/file_actions.py`,
 `ui/main_window.py`. The `_demo` engine's `results` action exercises every
 path above without a real engine.
+
+## 20. Amendment A8 (2026-11-24) — progress from a file the engine writes
+
+**Problem found in use.** A running job showed only its log and an elapsed
+clock. An engine that knows where it is - which stage, which step, how far -
+had no way to say so except log lines, and an engine run in its own console
+window shows the studio nothing at all.
+
+**Decision (Mohammad, 2026-11-24; spec `docs/specs/engine-geohazard-v2.md`
+§2.3, contract `docs/specs/geohazard-gap-analysis-d338a77.md` §10.3, session
+V5).** An engine may write a small status file into its run folder; the
+manifest says where it is and which of its keys fill the shell's display
+slots. The shell shows the values as written and never decides anything
+from them.
+
+**Schema.** Per action, beside `params` and `presets`:
+
+```yaml
+progress:
+  file: "*/progress.json"     # glob relative to the run folder ('**' allowed);
+                              # the newest matching file wins
+  schema: progress-1          # the file's "schema" value must equal this
+  poll_ms: 1000               # 250..5000, default 1000
+  fields:                     # display slot -> key in the file
+    state: state              # the only required slot
+    stage: stage
+    step: task
+    sub: method               # shown after the step text
+    fraction: fraction        # a number 0..1; null or absent -> busy bar
+    done: done
+    total: total
+    detail: detail
+    elapsed_s: elapsed_s
+    updated: updated
+  terminal: [finished, failed]   # state values after which polling stops
+  stages: [ingest, facets]       # optional: "stage i of n"
+```
+
+**Rules.**
+
+* `file` is a non-empty glob inside the run folder (no absolute path, no
+  `..`); `schema` a non-empty text or a whole number; `poll_ms` a whole number
+  from 250 to 5000; `fields` maps known slots to non-empty keys and must map
+  `state`; `terminal` a list of texts (may be empty); `stages`, when given, a
+  non-empty list of distinct texts. A refusal names the manifest, the action
+  and the key. An action without the block behaves as before.
+* **Reading** (`core/progress.py`, no Qt): on each tick the newest matching
+  file is read whole and closed at once. A missing, partial, unreadable, too
+  large (over 1 MB) or wrong-schema file, or one without a state, keeps the
+  last good reading; nothing ever raises. Before any good reading nothing is
+  shown. The file never decides a result: the exit code alone still decides
+  DONE / FAILED / CANCELLED.
+* **Polling** starts when the job starts and stops at a terminal state or
+  when the job ends, whichever comes first (one last reading is taken at the
+  end). It works for both launch paths, the console window and the
+  background process.
+* **The display** (job panel, under the status line): the state and, with
+  the stage text as written, "stage i of n" when the stage is one of
+  `stages`; the step text and `sub`; the detail; a bar from `fraction` - a
+  busy bar when it is null, absent, or not a number from 0 to 1 - with
+  "done / total" beside it when both are numbers; "elapsed m:ss" from
+  `elapsed_s` and the `updated` text. Remaining time is never estimated and
+  no value is reworded; a long text ends in "..." with the whole text in its
+  tooltip. When the job ends the display goes away, and its last state stays
+  readable in the history row's tooltip ("last progress: ...") for the rest
+  of the session.
+* `set_waiting(text | None)` on the display replaces the bar with a text -
+  the hook for a later driven mode while a question waits.
+
+Code: `core/progress.py`, `core/manifest.py`, `ui/progress_display.py`,
+`ui/job_panel.py`, `ui/main_window.py`. The `_demo` engine's `progress`
+action writes such a file through four stages.
+
+## 21. Amendment A13 (2026-11-24) — required fields
+
+**Problem found in use, and decision (Mohammad, 2026-11-24).** Some fields
+must hold something before a run makes sense, and an operator could not see
+which until the engine failed. Required fields are now visible at a glance,
+and Run checks them first.
+
+**Schema.** Params schema v2, additive (a v1 file cannot use the keys):
+
+```json
+{"key": "site", "label": "Site name", "type": "str", "default": "", "required": true}
+{"key": "tag", "label": "Run tag", "type": "str", "default": "", "required": "confirm",
+ "required_note": "It names this run's summary; leave it empty for a quick test."}
+```
+
+**Rules.**
+
+* `required` is `true` (must be filled: Run does not start while it is
+  empty), `"confirm"` (should be filled: Run asks once) or `false`.
+  `required_note` goes with `"confirm"` only: one non-empty sentence saying
+  why the field is needed and when it may stay empty.
+* `required` is allowed on the types whose value can be empty: `str` (empty
+  = blank after trimming) and the list types `edge_list`, `xyz_list`,
+  `indexed_xyz_list` (empty = no row). It is refused on `bool`, `choice`,
+  `float` and `int`, whose widgets always hold a value. Every refusal names
+  the field. A hidden field - `visible_when` false, or inside a hidden chain
+  - is never required. Input slots keep their own rule.
+* **The form.** A required field's label (both kinds) is drawn in the brand's
+  red shade `#9C001E` and ends with " *". While the field is empty its editor
+  (a list field's table) has a 1 px border in the brand red `#DE002B`, and its
+  tooltip starts with "Needed." (true) or "Needed for most runs."
+  (confirm) and the note; both go as soon as the field is filled. A
+  collapsed group holding an empty required field shows " *" after its
+  title. The colours come from `ui/palette.py`, which holds BRAND.md's
+  values (a test fails if they ever differ). The label wrapping of A2 is
+  unchanged.
+* **Run**, after the existing checks (an unchosen input, a params error):
+  an empty `true` field stops the run - one line beside the Run button reads
+  "Fill first: <label>" (several labels joined by commas, at most three,
+  then "+ n more"), the first such field's group opens and the field gets the
+  focus; otherwise an empty `"confirm"` field opens one dialog listing all
+  of them, "<label> is empty. <required_note>", with **Fill it** (the
+  default, and what closing does: no run, the first field opened and
+  focused) and **Run anyway** (the run starts; the engine's own checks still
+  apply). It is asked once per press of Run, never during the run.
+* It works with presets (A4) and the remembered form (A5) - a restored empty
+  required field is marked like any other - and nothing about it is written
+  into `params.json` or the run record.
+
+Code: `core/params.py`, `ui/param_form.py`, `ui/engine_panel.py`,
+`ui/palette.py`. The `_demo` engine's `progress` action shows all four cases.
