@@ -8,7 +8,10 @@ are INI files for every test.
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -27,8 +30,14 @@ from lithocloud.core import (
     write_provenance,
     write_run_manifest,
 )
-from lithocloud.ui import file_actions, settings
-from lithocloud.ui.artifact_tree import KEY_RESULTS, OTHER_RESULTS, ArtifactTree
+from lithocloud.ui import artifact_tree, file_actions, settings
+from lithocloud.ui.artifact_tree import (
+    CLOUDCOMPARE_FAILED,
+    KEY_RESULTS,
+    MISSING_FILE,
+    OTHER_RESULTS,
+    ArtifactTree,
+)
 from lithocloud.ui.main_window import MainWindow
 from lithocloud.ui.results_view import PLACEHOLDER_TEXT, ResultsView
 
@@ -139,6 +148,24 @@ def double_click(widget, item) -> None:
         QApplication.sendEvent(viewport, QMouseEvent(kind, point, viewport.mapToGlobal(point), left, buttons, keys))
 
 
+def spy_on_reads(monkeypatch) -> list[str]:
+    """Record every Python-level way of opening a file (see test_ui_viewers)."""
+    opened: list[str] = []
+
+    def spy(real):
+        def wrapper(*args, **kwargs):
+            opened.append(str(args[0]))
+            return real(*args, **kwargs)
+        return wrapper
+
+    monkeypatch.setattr(builtins, "open", spy(builtins.open))
+    monkeypatch.setattr(io, "open", spy(io.open))
+    monkeypatch.setattr(os, "open", spy(os.open))
+    for name in ("open", "read_bytes", "read_text"):
+        monkeypatch.setattr(Path, name, spy(getattr(Path, name)))
+    return opened
+
+
 def run_item(tree: ArtifactTree, index: int):
     return tree.tree_widget().topLevelItem(index)
 
@@ -232,6 +259,27 @@ def test_open_runs_and_the_selection_survive_a_refresh(tree: ArtifactTree, works
     assert tree.selected_artifact().artifact_id == "2026-11-20_0800_lab_survey__table"
 
 
+def test_a_run_closed_around_the_selection_stays_closed(qtbot, tree: ArtifactTree, workspace: Path) -> None:
+    """Review BOUNDARIES-1: restoring the selection used to reopen the run."""
+    widget = tree.tree_widget()
+    newest = run_item(tree, 0)
+    widget.setCurrentItem(tree.item_for("2026-11-24_0910_lab_survey__table"))
+    newest.setExpanded(False)                            # the operator closes it
+    assert widget.currentItem() is newest                # the run takes the selection
+    assert tree.selected_artifact() is None
+    opened: list = []
+    tree.artifact_activated.connect(opened.append)
+    widget.setFocus()
+    QTest.keyClick(widget, Qt.Key.Key_Return)
+    assert opened == []                                  # Enter opens no hidden result
+
+    tree.set_artifacts(scan_project(workspace))          # a refresh, or a finished job
+    assert not run_item(tree, 0).isExpanded()
+    make_run(workspace, "2026-11-26_0700_lab_survey", "2026-11-26T07:10:00Z")
+    tree.set_artifacts(scan_project(workspace))
+    assert [run_item(tree, i).isExpanded() for i in range(2)] == [True, False]
+
+
 def test_double_click_and_enter_open_a_result(qtbot, tree: ArtifactTree) -> None:
     widget = tree.tree_widget()
     item = tree.item_for("2026-11-24_0910_lab_survey__table")
@@ -251,6 +299,35 @@ def test_double_click_and_enter_open_a_result(qtbot, tree: ArtifactTree) -> None
     heading = run_item(tree, 0).child(0)
     double_click(widget, heading)
     assert len(opened) == 2                              # a heading opens nothing
+
+
+def test_open_in_cloudcompare_says_why_it_did_nothing(qtbot, tree: ArtifactTree, monkeypatch, workspace) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(artifact_tree.QMessageBox, "warning",
+                        lambda parent, title, text: warnings.append(text))
+    monkeypatch.setattr(file_actions, "open_in_cloudcompare", lambda path: False)
+    cloud = tree.item_for("2026-11-24_0910_lab_survey__cloud").data(0, Qt.ItemDataRole.UserRole)
+    tree._open_in_cloudcompare(cloud)
+    (workspace / "runs" / "2026-11-24_0910_lab_survey" / "cloud.xyz").unlink()
+    tree._open_in_cloudcompare(cloud)
+    assert warnings == [CLOUDCOMPARE_FAILED, MISSING_FILE]
+
+
+def test_a_caption_with_markup_is_shown_as_written_in_the_tooltip(qtbot, tmp_path: Path) -> None:
+    """Review RESULTSVIEW-4: Qt renders a tooltip that looks like HTML."""
+    text = LAB_YAML.replace("caption: One row per set.", 'caption: "<b>F</b> < 1 is unstable."')
+    engines = [load_manifest(write_manifest(tmp_path / "markup" / "engines" / "lab", text))]
+    ws = tmp_path / "ws_markup"
+    make_run(ws, "2026-11-24_0910_lab_survey", "2026-11-24T09:15:00Z", keys=("table", "plain"))
+    widget = ArtifactTree()
+    qtbot.addWidget(widget)
+    widget.set_engines(engines)
+    widget.set_artifacts(scan_project(ws))
+    tip = widget.item_for("2026-11-24_0910_lab_survey__table").toolTip(0)
+    assert "&lt;b&gt;F&lt;/b&gt; &lt; 1 is unstable." in tip and "<b>F</b>" not in tip
+    assert "<br>output: table<br>" in tip
+    plain = widget.item_for("2026-11-24_0910_lab_survey__plain").toolTip(0)
+    assert plain.startswith("output: plain\n")              # no markup: left as plain text
 
 
 def test_the_context_menu_keeps_its_actions(qtbot, tree: ArtifactTree, monkeypatch) -> None:
@@ -293,7 +370,7 @@ def test_a_result_opens_with_label_run_caption_and_its_first_file(qtbot, view, e
     entry = entry_for(engines, workspace, "2026-11-24_0910_lab_survey__figures")
     open_and_wait(qtbot, view, entry)
     assert view.title_text() == "Stereonets"
-    assert view.run_text() == "Run 2026-11-24_0910_lab_survey  (lab 1.0, action survey)"
+    assert view.run_text() == "Run 2026-11-24_0910_lab_survey (lab 1.0, action survey)"
     assert view.caption_text() == "Lower hemisphere, equal area.\nOne panel per set."
     assert view.file_list_shown()
     assert view.file_names() == ["figures/panels.png", "figures/planes.png"]
@@ -324,10 +401,21 @@ def test_a_result_without_label_or_caption_shows_its_key(qtbot, view, engines, w
     assert view.caption_text() == ""
 
 
-def test_a_pointcloud_result_is_not_loaded(qtbot, view, engines, workspace) -> None:
-    open_and_wait(qtbot, view, entry_for(engines, workspace, "2026-11-24_0910_lab_survey__cloud"))
+def test_a_pointcloud_result_is_not_loaded(qtbot, view, engines, workspace, monkeypatch) -> None:
+    entry = entry_for(engines, workspace, "2026-11-24_0910_lab_survey__cloud")
+    opened = spy_on_reads(monkeypatch)
+    open_and_wait(qtbot, view, entry)
     assert view.file_viewer.kind() == "pointcloud"
     assert view.file_viewer.viewer("table") is None
+    cloud = str(workspace / "runs" / "2026-11-24_0910_lab_survey" / "cloud.xyz")
+    assert not [p for p in opened if p.endswith("cloud.xyz")], opened
+    assert cloud not in opened
+
+
+def test_the_file_list_is_sized_to_its_names(qtbot, view, engines, workspace) -> None:
+    open_and_wait(qtbot, view, entry_for(engines, workspace, "2026-11-24_0910_lab_survey__figures"))
+    width = view.file_list.width()
+    assert width >= view.file_list.sizeHintForColumn(0) or width == 320
 
 
 def test_a_missing_file_is_marked_and_explained_in_one_line(qtbot, view, engines, workspace) -> None:

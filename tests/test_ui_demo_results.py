@@ -6,6 +6,9 @@ writes. Every viewer path is then exercised on its files.
 
 from __future__ import annotations
 
+import builtins
+import io
+import os
 from pathlib import Path
 
 import pytest
@@ -143,7 +146,20 @@ def test_every_viewer_path_on_the_demo_files(qtbot, finished, demo, view: Result
     select(qtbot, view, 2)
     assert view.file_viewer.kind() == "text"
 
-    open_entry(qtbot, view, demo, workspace, "cloud")
+    opened: list[str] = []
+
+    def spy(real):
+        def wrapper(*args, **kwargs):
+            opened.append(str(args[0]))
+            return real(*args, **kwargs)
+        return wrapper
+
+    with pytest.MonkeyPatch.context() as patcher:   # every Python way of opening a file
+        for owner, name in ((builtins, "open"), (io, "open"), (os, "open"),
+                            (Path, "open"), (Path, "read_bytes"), (Path, "read_text")):
+            patcher.setattr(owner, name, spy(getattr(owner, name)))
+        open_entry(qtbot, view, demo, workspace, "cloud")
+    assert not [p for p in opened if p.endswith("points.xyz")], opened
     assert view.file_viewer.kind() == "pointcloud"
     assert view.caption_text() == "Never loaded into the studio; open it in CloudCompare."
 

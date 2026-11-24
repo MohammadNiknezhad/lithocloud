@@ -83,7 +83,29 @@ def test_no_spec_when_the_manifest_no_longer_declares_it(engines, artifact) -> N
 def test_the_title_is_the_label_or_the_key(engines) -> None:
     assert result_entry(art("r1", "table"), engines).title == "Joint sets"
     assert result_entry(art("r1", "plain"), engines).title == "plain"
-    assert result_entry(art("r1", "scan2"), engines).title == "Per scan"
+
+
+def test_an_indexed_label_carries_the_number(engines) -> None:
+    """Review RESULTSVIEW-1: 'Per scan' three times could not be told apart."""
+    titles = [result_entry(art("r1", key), engines).title for key in ("scan1", "scan2", "scan10")]
+    assert titles == ["Per scan 1", "Per scan 2", "Per scan 10"]
+
+
+def test_key_results_keep_the_manifest_order_not_the_key_order(tmp_path: Path) -> None:
+    """Review TESTS-4: in the other fixtures manifest order is also key order."""
+    text = (
+        'id: lab\nname: Lab\nversion: "1.0"\n'
+        "actions:\n  - id: survey\n    label: Survey\n    outputs:\n"
+        "      - {key: zeta, type: table, first: true}\n"
+        "      - {key: mid, type: table}\n"
+        "      - {key: alpha, type: table, first: true}\n"
+        "      - {key: beta, type: table}\n"
+        'run:\n  command: "{python} x.py {action} {run_dir}"\n'
+    )
+    engines = [load_manifest(write_manifest(tmp_path / "engines" / "lab", text))]
+    (group,) = group_by_run([art("r1", k) for k in ("alpha", "beta", "mid", "zeta")], engines)
+    assert [e.key for e in group.key_results] == ["zeta", "alpha"]
+    assert [e.key for e in group.other_results] == ["mid", "beta"]
 
 
 def test_runs_come_newest_first(engines) -> None:

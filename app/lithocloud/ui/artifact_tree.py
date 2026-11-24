@@ -12,6 +12,8 @@ point cloud, Open in CloudCompare.
 
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QPalette
 from PySide6.QtWidgets import (
@@ -30,7 +32,22 @@ from . import file_actions
 
 KEY_RESULTS = "Key results"
 OTHER_RESULTS = "Other results"
+MISSING_FILE = "The artifact's file is not on disk."
+CLOUDCOMPARE_FAILED = (
+    "CloudCompare could not be started - check its path in File > Settings."
+)
 _ROLE = Qt.ItemDataRole.UserRole
+
+
+def plain_tooltip(text: str) -> str:
+    """A tooltip shown as written. Qt renders a tooltip as rich text when it
+    looks like markup, so text holding '<' is escaped (review RESULTSVIEW-4:
+    a caption is the engine's text, never interpreted)."""
+    if "<" not in text:
+        return text
+    return "<p style='white-space:pre-wrap'>{0}</p>".format(
+        html.escape(text).replace("\n", "<br>")
+    )
 
 
 def _params_summary(artifact: Artifact, limit: int = 4) -> str:
@@ -175,7 +192,7 @@ class ArtifactTree(QWidget):
             for index, group in enumerate(groups):
                 run_item = QTreeWidgetItem([group.run_name])
                 run_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                run_item.setToolTip(0, run_tooltip(group))
+                run_item.setToolTip(0, plain_tooltip(run_tooltip(group)))
                 self._tree.addTopLevelItem(run_item)
                 if group.key_results:
                     self._add_heading(run_item, KEY_RESULTS, group.key_results)
@@ -190,13 +207,16 @@ class ArtifactTree(QWidget):
                 run_item.setExpanded(group.run_name in self._expanded_runs or fresh)
                 if fresh:
                     self._expanded_runs.add(group.run_name)
+            # the selection comes back only where it can be seen: restoring a
+            # result inside a closed run would open the run (Qt scrolls to
+            # the current item) - review BOUNDARIES-1
+            if selected is not None:
+                item = self.item_for(selected.artifact_id)
+                if item is not None and self._shown(item):
+                    self._tree.setCurrentItem(item)
         finally:
             self._rebuilding = False
         self._known_runs = known | {group.run_name for group in groups}
-        if selected is not None:
-            item = self.item_for(selected.artifact_id)
-            if item is not None:
-                self._tree.setCurrentItem(item)
 
     def _add_heading(self, run_item: QTreeWidgetItem, text: str, entries) -> None:
         heading = QTreeWidgetItem([text])
@@ -211,7 +231,7 @@ class ArtifactTree(QWidget):
 
     def _result_item(self, entry: ResultEntry) -> QTreeWidgetItem:
         item = QTreeWidgetItem([entry.title])
-        item.setToolTip(0, result_tooltip(entry))
+        item.setToolTip(0, plain_tooltip(result_tooltip(entry)))
         item.setData(0, _ROLE, entry.artifact)
         if not entry.artifact.exists:
             item.setForeground(0, QBrush(self.palette().color(QPalette.ColorRole.PlaceholderText)))
@@ -227,13 +247,33 @@ class ArtifactTree(QWidget):
                 return found
         return None
 
+    @staticmethod
+    def _run_of(item: QTreeWidgetItem) -> QTreeWidgetItem:
+        while item.parent() is not None:
+            item = item.parent()
+        return item
+
+    @staticmethod
+    def _shown(item: QTreeWidgetItem) -> bool:
+        parent = item.parent()
+        while parent is not None:
+            if not parent.isExpanded():
+                return False
+            parent = parent.parent()
+        return True
+
     def _remember(self, item: QTreeWidgetItem, expanded: bool) -> None:
         if item.parent() is not None or self._rebuilding:
             return  # only a run row, and only the operator's own clicks
         if expanded:
             self._expanded_runs.add(item.text(0))
-        else:
-            self._expanded_runs.discard(item.text(0))
+            return
+        self._expanded_runs.discard(item.text(0))
+        # a closed run takes the selection of a result inside it, so Enter
+        # cannot open a hidden result and a refresh does not reopen the run
+        current = self._tree.currentItem()
+        if current is not None and current is not item and self._run_of(current) is item:
+            self._tree.setCurrentItem(item)
 
     def _on_activated(self, item: QTreeWidgetItem, _column: int) -> None:
         data = item.data(0, _ROLE)
@@ -257,9 +297,13 @@ class ArtifactTree(QWidget):
     def _show_in_explorer(self, artifact: Artifact) -> None:
         path = self._first_path(artifact)
         if path is None or not file_actions.show_in_explorer(path):
-            QMessageBox.warning(self, "Missing file", "The artifact's file is not on disk.")
+            QMessageBox.warning(self, "Missing file", MISSING_FILE)
 
     def _open_in_cloudcompare(self, artifact: Artifact) -> None:
+        """Never silent (review RESULTSVIEW-2): a missing file or a start
+        that fails is said in a message."""
         path = self._first_path(artifact)
-        if path is not None:
-            file_actions.open_in_cloudcompare(path)
+        if path is None or not path.exists():
+            QMessageBox.warning(self, "Missing file", MISSING_FILE)
+        elif not file_actions.open_in_cloudcompare(path):
+            QMessageBox.warning(self, "CloudCompare", CLOUDCOMPARE_FAILED)

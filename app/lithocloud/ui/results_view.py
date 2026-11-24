@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -31,6 +32,8 @@ __all__ = ["PLACEHOLDER_TEXT", "ResultsView"]
 
 PLACEHOLDER_TEXT = "Double-click a result in the list on the left (or select it and press Enter) to open it here."
 _PATH_ROLE = Qt.ItemDataRole.UserRole
+#: the file list is sized to its names, within these bounds (pixels)
+_LIST_MIN, _LIST_MAX = 110, 320
 
 
 class ResultsView(QWidget):
@@ -47,11 +50,15 @@ class ResultsView(QWidget):
         self.title_label.setFont(title_font)
         self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         self.title_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.title_label.setWordWrap(True)
 
         self.run_label = QLabel("", self)
         self.run_label.setTextFormat(Qt.TextFormat.PlainText)
         self.run_label.setStyleSheet("color: gray;")
         self.run_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.run_label.setWordWrap(True)
+        # a long run folder name must not widen the window's middle zone
+        self.run_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self.caption_label = QLabel("", self)
         self.caption_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -102,7 +109,7 @@ class ResultsView(QWidget):
         self.title_label.setToolTip("output key: {0}".format(entry.key))
         detail = "{0} {1}".format(artifact.engine or "?", artifact.engine_version).strip()
         self.run_label.setText(
-            "Run {0}  ({1}, action {2})".format(run_name(artifact), detail, artifact.action or "?")
+            "Run {0} ({1}, action {2})".format(run_name(artifact), detail, artifact.action or "?")
         )
         caption = entry.caption
         self.caption_label.setText(caption or "")
@@ -123,6 +130,8 @@ class ResultsView(QWidget):
         self.file_list.blockSignals(False)
         self.file_list.setVisible(self.file_list.count() > 1)
         self._stack.setCurrentWidget(self._content)
+        if self.file_list.count() > 1:
+            self._size_file_list()  # once the page is shown and laid out
 
         if self.file_list.count():
             # select the first file and show it - directly, so it is shown
@@ -169,6 +178,16 @@ class ResultsView(QWidget):
 
     def select_file(self, row: int) -> None:
         self.file_list.setCurrentRow(row)
+
+    def _size_file_list(self) -> None:
+        """Wide enough for the file names, within bounds; the viewer keeps
+        the rest of the width."""
+        wanted = self.file_list.sizeHintForColumn(0) + 2 * self.file_list.frameWidth() + 12
+        wanted = max(_LIST_MIN, min(_LIST_MAX, wanted))
+        self._content.layout().activate()
+        total = sum(self._body.sizes()) or self._body.width()
+        if total > wanted:
+            self._body.setSizes([wanted, total - wanted])
 
     # -- internals ---------------------------------------------------------- #
 

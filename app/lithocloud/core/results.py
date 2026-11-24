@@ -89,8 +89,12 @@ class ResultEntry:
 
     @property
     def title(self) -> str:
-        """The label when the manifest gives one, else the output key."""
+        """The label when the manifest gives one, else the output key. An
+        indexed output's label is followed by its number ('Transform 3'), so
+        its results stay apart (review RESULTSVIEW-1)."""
         if self.spec is not None and self.spec.label:
+            if self.spec.indexed:
+                return "{0} {1}".format(self.spec.label, self.order[1])
             return self.spec.label
         return self.key
 
