@@ -18,7 +18,7 @@ from typing import Any
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -59,7 +60,16 @@ from lithocloud.core import (
 from .engine_cards import ENGINE_ROLE, ICON_PATH_ROLE, configure_card_view
 from .input_files import ExternalFile, dialog_filter, is_expected_extension
 from .job_runner import JobRequest
+from . import palette
+from .elided_label import ElidedLabel
 from .param_form import ParamForm
+
+#: Amendment A13 (2026-11-24): the line beside Run when a required field is
+#: empty - at most this many labels, then "+ n more"
+FILL_FIRST = "Fill first: "
+FILL_FIRST_LABELS = 3
+FILL_IT = "Fill it"
+RUN_ANYWAY = "Run anyway"
 
 _NONE_LABEL = "(none)"
 
@@ -545,12 +555,21 @@ class EnginePanel(QWidget):
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setWidget(self._detail_host)
+        self._scroll = scroll
 
         self._status = QLabel("", self)
         self._status.setWordWrap(True)
 
         self._run_button = QPushButton("Run", self)
         self._run_button.clicked.connect(self._on_run)
+        # A13: "Fill first: ..." beside Run, while a required field is empty
+        self._fill_line = ElidedLabel("", self)
+        self._fill_line.setStyleSheet("color: {0};".format(palette.REQUIRED_LABEL))
+        self._fill_line.setVisible(False)
+        run_row = QHBoxLayout()
+        run_row.setContentsMargins(0, 0, 0, 0)
+        run_row.addWidget(self._fill_line, 3)
+        run_row.addWidget(self._run_button, 2)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -560,7 +579,7 @@ class EnginePanel(QWidget):
         layout.addWidget(self._action_combo)
         layout.addWidget(scroll, stretch=2)
         layout.addWidget(self._status)
-        layout.addWidget(self._run_button)
+        layout.addLayout(run_row)
 
         self._refresh_run_enabled()
 
@@ -714,6 +733,7 @@ class EnginePanel(QWidget):
         shown from its remembered state - the default preset / the params
         defaults only when it has none.
         """
+        self._set_fill_line([])
         new_key = self._current_key()
         same_key = new_key is not None and new_key == self._shown_key
         # a detail that cannot be remembered (a broken params or presets file)
@@ -1146,9 +1166,67 @@ class EnginePanel(QWidget):
 
     def _on_form_edited(self, _key: str) -> None:
         """Any field edited by the operator after a preset was applied."""
+        if self._fill_line.isVisible() and self._form is not None:
+            self._set_fill_line(self._form.empty_required())   # A13: keep it true
         if self._presets is None or self._preset_modified or self._preset_combo is None:
             return
         self._show_preset_status(str(self._preset_combo.currentData()), True)
+
+    # -- required fields (amendment A13) ---------------------------------------- #
+
+    def fill_line_text(self) -> str:
+        """The "Fill first: ..." line beside Run ('' when it is not shown)."""
+        return self._fill_line.text() if self._fill_line.isVisible() else ""
+
+    def _set_fill_line(self, fields) -> None:
+        if not fields:
+            self._fill_line.setText("")
+            self._fill_line.setVisible(False)
+            return
+        labels = [f.label for f in fields]
+        text = FILL_FIRST + ", ".join(labels[:FILL_FIRST_LABELS])
+        if len(labels) > FILL_FIRST_LABELS:
+            text += " + {0} more".format(len(labels) - FILL_FIRST_LABELS)
+        self._fill_line.setText(text)
+        self._fill_line.setVisible(True)
+
+    def _reveal(self, key: str) -> None:
+        """Open the field's group if collapsed, scroll to it, focus it."""
+        if self._form is None:
+            return
+        target = self._form.reveal(key)
+        self._scroll.ensureWidgetVisible(target)
+
+    def confirm_text(self, fields) -> str:
+        """The confirm dialog's text: one "<label> is empty. <note>" per field."""
+        lines = []
+        for field in fields:
+            line = "{0} is empty.".format(field.label)
+            if field.required_note:
+                line += " " + field.required_note
+            lines.append(line)
+        return "\n\n".join(lines)
+
+    def _confirm_empty(self, fields) -> bool:
+        """One dialog for every empty "confirm" field: [Fill it] (default)
+        opens and focuses the first one and returns False; [Run anyway]
+        returns True. Closing the dialog is Fill it."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Before running")
+        box.setText(self.confirm_text(fields))
+        fill = box.addButton(FILL_IT, QMessageBox.ButtonRole.RejectRole)
+        run = box.addButton(RUN_ANYWAY, QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(fill)
+        box.setEscapeButton(fill)
+        box.exec()
+        if box.clickedButton() is run:
+            return True
+        # after the dialog has closed: closing it gives the focus back to the
+        # widget that had it (Run), which would undo an earlier focus
+        key = fields[0].key
+        QTimer.singleShot(0, self, lambda: self._reveal(key))
+        return False
 
     def current_preset(self) -> "tuple[str, bool] | None":
         """``(name, modified)`` of the preset row; ``None`` when the action has
@@ -1186,6 +1264,17 @@ class EnginePanel(QWidget):
                 params = self._form.values()
             except ParamsError as exc:
                 self._status.setText(str(exc))
+                return
+
+            # A13, after the checks above: an empty required field stops the
+            # run here; an empty "confirm" field is asked about once
+            missing = self._form.empty_required()
+            self._set_fill_line(missing)
+            if missing:
+                self._reveal(missing[0].key)
+                return
+            should = self._form.empty_required(confirm=True)
+            if should and not self._confirm_empty(should):
                 return
 
         inputs = {

@@ -131,7 +131,7 @@ def test_reveal_opens_the_group_and_focuses_the_editor(form: ParamForm, qtbot) -
     assert not form.is_section_collapsed("Details")
     assert target.metaObject().className() == "QLineEdit"           # the X box of the list
     assert target.parent() is form.widget("stations")
-    qtbot.waitUntil(lambda: target.hasFocus() or not form.isActiveWindow(), timeout=2_000)
+    qtbot.waitUntil(lambda: target.hasFocus(), timeout=2_000)
 
 
 def test_a_form_without_required_fields_is_unchanged(qtbot) -> None:
