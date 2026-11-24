@@ -4,6 +4,7 @@ zoom with the wheel, pan by dragging, Open externally (amendment A9)."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPixmap, QTransform
@@ -25,8 +26,13 @@ from ._common import IMAGE_ALLOCATION_MB, BackgroundRead, ReadFailed
 __all__ = ["FigureViewer", "read_image"]
 
 
-def read_image(path: Path) -> "QImage | ReadFailed":
-    """Decode *path* (runs on the worker thread: QImage, never QPixmap)."""
+def read_image(
+    path: Path, cancelled: Callable[[], bool] = lambda: False
+) -> "QImage | ReadFailed":
+    """Decode *path* (runs on the worker thread: QImage, never QPixmap). A
+    read already replaced by a newer one is not decoded at all."""
+    if cancelled():
+        return ReadFailed("cancelled")
     if hasattr(QImageReader, "setAllocationLimit"):
         QImageReader.setAllocationLimit(IMAGE_ALLOCATION_MB)
     reader = QImageReader(str(path))
@@ -192,7 +198,7 @@ class FigureViewer(QWidget):
         self._show_message("Reading {0}...".format(self._path.name))
         self.open_button.setEnabled(True)
         path_now = self._path
-        self._read.start(lambda _cancelled: read_image(path_now))
+        self._read.start(lambda cancelled: read_image(path_now, cancelled))
 
     def clear(self) -> None:
         self._read.cancel()

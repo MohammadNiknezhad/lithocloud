@@ -23,12 +23,15 @@ __all__ = [
     "RECORD_SUFFIXES",
     "SNIFF_BYTES",
     "SNIFF_LINES",
-    "TABLE_MAX_BYTES",
+    "TABLE_MAX_CHARS",
     "TABLE_MAX_ROWS",
+    "TABLE_SIZED_ROWS",
     "TABLE_SUFFIXES",
+    "TEXT_HEAD_BYTES",
     "TEXT_MAX_BYTES",
     "TEXT_SUFFIXES",
     "TREE_MAX_CHILDREN",
+    "VALUE_MAX_CHARS",
     "BackgroundRead",
     "ReadFailed",
     "decode_head",
@@ -45,14 +48,25 @@ __all__ = [
 #: A table shows at most this many data rows (the header row not counted);
 #: the rest of the file is only counted, for "showing 5,000 of N rows".
 TABLE_MAX_ROWS = 5_000
-#: ... and stops filling the grid earlier when the rows shown reach this many
-#: characters (a file of a few very wide rows must not fill the memory).
-TABLE_MAX_BYTES = 16 * 1024 * 1024
-#: A JSON file is parsed into a tree, and a text file shown, only up to this
-#: size; above it the first TEXT_MAX_BYTES are shown as text.
+#: ... and stops filling the grid earlier when the cells shown reach this
+#: many characters (a file of a few very wide rows must not fill the memory).
+#: Also the longest single cell the reader accepts.
+TABLE_MAX_CHARS = 16_000_000
+#: Column widths come from the header and this many first rows, measured on
+#: the worker thread (sizing columns from the model on the GUI thread froze
+#: the window - review VIEWERS-1).
+TABLE_SIZED_ROWS = 200
+#: A JSON file is parsed into a tree, and a text file shown whole, only up to
+#: this size ...
 TEXT_MAX_BYTES = 5 * 1024 * 1024
+#: ... above it only its first TEXT_HEAD_BYTES are shown, as text (filling a
+#: text box with megabytes blocks the window - review VIEWERS-2).
+TEXT_HEAD_BYTES = 1024 * 1024
 #: A tree node lists at most this many children; the rest are under Raw.
 TREE_MAX_CHILDREN = 1_000
+#: A tree cell shows at most this many characters of a value or key, then
+#: says how long it is (Qt measures a cell's whole text on every paint).
+VALUE_MAX_CHARS = 1_000
 #: The head read to choose a table's delimiter and encoding.
 SNIFF_BYTES = 64 * 1024
 SNIFF_LINES = 50
@@ -179,43 +193,67 @@ class BackgroundRead(QObject):
     is a callable a long loop checks. The result reaches the GUI thread
     through ``finished`` - polled with a timer, so no Qt object is touched
     from the worker and a viewer closed mid-read leaves nothing dangling. An
-    exception becomes a :class:`ReadFailed` result. A newer ``start`` (or
-    ``cancel``) asks the older read to stop and drops its result. Daemon
-    threads never delay closing the studio.
+    exception becomes a :class:`ReadFailed` result.
+
+    At most one worker thread runs per reader (review VIEWERS-5: switching
+    files quickly must not pile up decodes). A ``start`` while a read runs
+    asks that read to stop, drops its result and runs the newest request when
+    it has ended; requests in between are never run. ``cancel`` drops both.
+    Daemon threads never delay closing the studio.
     """
 
     finished = Signal(object)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._pending: _Pending | None = None
+        self._running: _Pending | None = None
+        self._next: Callable[[Callable[[], bool]], Any] | None = None
         self._timer = QTimer(self)
         self._timer.setInterval(READ_POLL_MS)
         self._timer.timeout.connect(self._poll)
 
     @property
     def busy(self) -> bool:
-        return self._pending is not None
+        """A read whose result will still arrive (running or waiting)."""
+        running = self._running is not None and not self._running.cancelled
+        return running or self._next is not None
+
+    @property
+    def threads(self) -> int:
+        """Worker threads this reader has running now: 0 or 1."""
+        return 0 if self._running is None else 1
 
     def start(self, func: Callable[[Callable[[], bool]], Any]) -> None:
-        self.cancel()
-        pending = _Pending()
-        self._pending = pending
-        threading.Thread(
-            target=_run, args=(func, pending), name="lithocloud-viewer-read", daemon=True
-        ).start()
+        self._next = func
+        if self._running is not None:
+            self._running.cancelled = True  # its result is dropped
+        else:
+            self._launch()
         self._timer.start()
 
     def cancel(self) -> None:
-        if self._pending is not None:
-            self._pending.cancelled = True
-        self._pending = None
-        self._timer.stop()
+        self._next = None
+        if self._running is not None:
+            self._running.cancelled = True  # polled until it ends
+        else:
+            self._timer.stop()
+
+    def _launch(self) -> None:
+        func, self._next = self._next, None
+        pending = _Pending()
+        self._running = pending
+        threading.Thread(
+            target=_run, args=(func, pending), name="lithocloud-viewer-read", daemon=True
+        ).start()
 
     def _poll(self) -> None:
-        pending = self._pending
-        if pending is None or not pending.done:
+        pending = self._running
+        if pending is not None and not pending.done:
             return
-        self._pending = None
-        self._timer.stop()
-        self.finished.emit(pending.result)
+        self._running = None
+        if pending is not None and not pending.cancelled:
+            self.finished.emit(pending.result)
+        if self._next is not None:
+            self._launch()
+        elif self._running is None:
+            self._timer.stop()

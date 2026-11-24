@@ -20,6 +20,11 @@ POINTCLOUD_NOTE = (
 )
 OTHER_NOTE = "LithoCloud has no viewer for this kind of file."
 NO_CLOUDCOMPARE_TIP = "Set the CloudCompare path in File > Settings first"
+CLOUDCOMPARE_FAILED = (
+    "CloudCompare could not be started: check that the file is still there and "
+    "the CloudCompare path in File > Settings."
+)
+EXPLORER_FAILED = "The file is not on disk any more."
 
 
 class FileInfoView(QWidget):
@@ -42,6 +47,9 @@ class FileInfoView(QWidget):
         self.folder_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.note_label = QLabel("", self)
         self.note_label.setWordWrap(True)
+        self.problem_label = QLabel("", self)
+        self.problem_label.setWordWrap(True)
+        self.problem_label.setStyleSheet("color: #b00020;")
 
         self.cloudcompare_button = QPushButton("Open in CloudCompare", self)
         self.cloudcompare_button.clicked.connect(self.open_in_cloudcompare)
@@ -59,6 +67,7 @@ class FileInfoView(QWidget):
         layout.addSpacing(8)
         layout.addWidget(self.note_label)
         layout.addLayout(buttons)
+        layout.addWidget(self.problem_label)
         layout.addStretch(1)
         self.clear()
 
@@ -74,6 +83,7 @@ class FileInfoView(QWidget):
         else:
             self.size_label.setText(human_size(size, exact=True))
         self.note_label.setText(POINTCLOUD_NOTE if pointcloud else OTHER_NOTE)
+        self.problem_label.setText("")
         self.cloudcompare_button.setVisible(pointcloud)
         available = file_actions.cloudcompare_available()
         self.cloudcompare_button.setEnabled(pointcloud and available)
@@ -83,7 +93,9 @@ class FileInfoView(QWidget):
     def clear(self) -> None:
         self._path = None
         self._pointcloud = False
-        for label in (self.name_label, self.size_label, self.folder_label, self.note_label):
+        for label in (
+            self.name_label, self.size_label, self.folder_label, self.note_label, self.problem_label
+        ):
             label.setText("")
         self.cloudcompare_button.setVisible(False)
         self.explorer_button.setEnabled(False)
@@ -97,12 +109,20 @@ class FileInfoView(QWidget):
     def size_text(self) -> str:
         return self.size_label.text()
 
+    def problem_text(self) -> str:
+        return self.problem_label.text()
+
     def show_in_explorer(self) -> bool:
-        return self._path is not None and file_actions.show_in_explorer(self._path)
+        done = self._path is not None and file_actions.show_in_explorer(self._path)
+        self.problem_label.setText("" if done else EXPLORER_FAILED)
+        return done
 
     def open_in_cloudcompare(self) -> bool:
-        return (
+        """Never silent: a start that fails says so under the buttons."""
+        done = (
             self._path is not None
             and self._pointcloud
             and file_actions.open_in_cloudcompare(self._path)
         )
+        self.problem_label.setText("" if done else CLOUDCOMPARE_FAILED)
+        return done

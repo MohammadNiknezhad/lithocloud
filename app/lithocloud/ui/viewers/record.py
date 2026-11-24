@@ -3,11 +3,15 @@ viewer (.txt that is not a table, .md, .log: plain text) - amendment A9.
 
 Nothing is interpreted: a number is shown exactly as the file writes it, a
 string in quotes so "1" and 1 stay apart. Above TEXT_MAX_BYTES only the first
-TEXT_MAX_BYTES are shown, as text, with Open externally for the rest.
+TEXT_HEAD_BYTES are shown, as text, with Open externally for the rest. A tree
+cell shows at most VALUE_MAX_CHARS characters and says how long the value is;
+the Raw tab is filled only when it is shown (filling a text box with
+megabytes blocks the window - review VIEWERS-2/3).
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +24,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QTabWidget,
     QTreeWidget,
@@ -30,8 +35,10 @@ from PySide6.QtWidgets import (
 
 from .. import file_actions
 from ._common import (
+    TEXT_HEAD_BYTES,
     TEXT_MAX_BYTES,
     TREE_MAX_CHILDREN,
+    VALUE_MAX_CHARS,
     BackgroundRead,
     ReadFailed,
     decode_head,
@@ -49,6 +56,7 @@ __all__ = [
 ]
 
 _LIMIT_TEXT = human_size(TEXT_MAX_BYTES)
+_HEAD_TEXT = human_size(TEXT_HEAD_BYTES)
 
 
 class _RawNumber(str):
@@ -82,12 +90,15 @@ class RecordData:
     problem: str | None = None
 
 
-def read_text(path: Path, *, max_bytes: int = TEXT_MAX_BYTES) -> TextData:
+def read_text(
+    path: Path, *, max_bytes: int = TEXT_MAX_BYTES, head_bytes: int = TEXT_HEAD_BYTES
+) -> TextData:
+    """The whole file up to *max_bytes*; above it, its first *head_bytes*."""
     path = Path(path)
     size = path.stat().st_size
     with open(path, "rb") as handle:
-        head = handle.read(max_bytes)
-    complete = len(head) >= size
+        head = handle.read(size if size <= max_bytes else head_bytes)
+    complete = size <= max_bytes and len(head) >= size
     text, encoding = decode_head(head, complete=complete)
     return TextData(text=text, size=size, truncated=not complete, encoding=encoding)
 
@@ -102,9 +113,11 @@ def _json_reason(exc: json.JSONDecodeError) -> str:
     return "{0} (line {1}, column {2})".format(exc.msg, exc.lineno, exc.colno)
 
 
-def read_record(path: Path, *, max_bytes: int = TEXT_MAX_BYTES) -> RecordData:
+def read_record(
+    path: Path, *, max_bytes: int = TEXT_MAX_BYTES, head_bytes: int = TEXT_HEAD_BYTES
+) -> RecordData:
     path = Path(path)
-    raw = read_text(path, max_bytes=max_bytes)
+    raw = read_text(path, max_bytes=max_bytes, head_bytes=head_bytes)
     data = RecordData(
         text=raw.text, size=raw.size, truncated=raw.truncated,
         jsonl=path.suffix.lower() == ".jsonl",
@@ -114,14 +127,17 @@ def read_record(path: Path, *, max_bytes: int = TEXT_MAX_BYTES) -> RecordData:
         return data
     if raw.truncated:
         data.problem = (
-            "Too large to show as a tree ({0}; the limit is {1}). The first {1} "
-            "are under Raw; Open externally shows the whole file.".format(
-                human_size(raw.size), _LIMIT_TEXT
+            "Too large to show as a tree ({0}; the limit is {1}). The first {2} "
+            "is under Raw; Open externally shows the whole file.".format(
+                human_size(raw.size), human_size(max_bytes), human_size(head_bytes)
             )
         )
         return data
     if data.jsonl:
-        for number, line in enumerate(raw.text.splitlines(), start=1):
+        # JSON lines end in \n (or \r\n) only: str.splitlines() would also
+        # split inside a string at U+2028 and its kind (review VIEWERS-6)
+        for number, line in enumerate(raw.text.split("\n"), start=1):
+            line = line.rstrip("\r")
             if not line.strip():
                 continue
             try:
@@ -166,17 +182,37 @@ def display_value(value: Any) -> str:
     return str(value)
 
 
-def _children(value: Any) -> list[tuple[str, Any]]:
+def cell_text(text: str) -> str:
+    """A tree cell's text: at most VALUE_MAX_CHARS characters, then how long
+    the whole value is (the value itself is never changed)."""
+    if len(text) <= VALUE_MAX_CHARS:
+        return text
+    return "{0}... ({1:,} characters; the whole value is under Raw)".format(
+        text[:VALUE_MAX_CHARS], len(text)
+    )
+
+
+def _has_children(value: Any) -> bool:
+    return isinstance(value, (dict, list)) and bool(value)
+
+
+def _children(value: Any, limit: int = TREE_MAX_CHILDREN) -> tuple[list[tuple[str, Any]], int]:
+    """The first *limit* children of a JSON object / array and how many it
+    has - only those are built (review VIEWERS-2)."""
     if isinstance(value, dict):
-        return [(str(key), item) for key, item in value.items()]
+        items = itertools.islice(value.items(), limit)
+        return [(str(key), item) for key, item in items], len(value)
     if isinstance(value, list):
-        return [("[{0}]".format(index), item) for index, item in enumerate(value)]
-    return []
+        return [("[{0}]".format(i), item) for i, item in enumerate(value[:limit])], len(value)
+    return [], 0
 
 
 def _toolbar(owner: QWidget) -> tuple[QHBoxLayout, QLabel, QPushButton]:
     status = QLabel("", owner)
     status.setStyleSheet("color: gray;")
+    status.setWordWrap(True)
+    # a long status must wrap, never widen the window's middle zone
+    status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     button = QPushButton("Open externally", owner)
     button.setToolTip("Open the file with the program Windows uses for it")
     bar = QHBoxLayout()
@@ -196,8 +232,9 @@ def _plain_text(owner: QWidget) -> QPlainTextEdit:
 
 def _head_note(size: int, truncated: bool) -> str:
     if truncated:
-        return "showing the first {0} of {1} - use Open externally for the whole file".format(
-            _LIMIT_TEXT, human_size(size)
+        return (
+            "showing the first {0} of {1} (above {2} only the start is shown) - "
+            "Open externally shows the whole file".format(_HEAD_TEXT, human_size(size), _LIMIT_TEXT)
         )
     return human_size(size)
 
@@ -314,6 +351,8 @@ class RecordViewer(QWidget):
         self._state = "empty"
         self._nodes: dict[int, Any] = {}
         self._next_node = 0
+        self._raw_text = ""
+        self._raw_filled = True
         self._read = BackgroundRead(self)
         self._read.finished.connect(self._on_read)
 
@@ -336,6 +375,7 @@ class RecordViewer(QWidget):
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self._tree_stack, "Tree")
         self.tabs.addTab(self.raw, "Raw")
+        self.tabs.currentChanged.connect(self._fill_raw_if_shown)
 
         self.message = QLabel("", self)
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -356,7 +396,7 @@ class RecordViewer(QWidget):
         self._path = Path(path)
         self._state = "loading"
         self._reset_tree()
-        self.raw.clear()
+        self._set_raw("")
         self.status_label.setText("")
         self._show_message("Reading {0}...".format(self._path.name))
         self.open_button.setEnabled(True)
@@ -368,7 +408,7 @@ class RecordViewer(QWidget):
         self._path = None
         self._state = "empty"
         self._reset_tree()
-        self.raw.clear()
+        self._set_raw("")
         self.status_label.setText("")
         self._show_message("")
         self.open_button.setEnabled(False)
@@ -389,7 +429,11 @@ class RecordViewer(QWidget):
         return self.status_label.text()
 
     def raw_text(self) -> str:
-        return self.raw.toPlainText()
+        """The text the Raw tab holds (filled into it when it is shown)."""
+        return self._raw_text
+
+    def raw_filled(self) -> bool:
+        return self._raw_filled
 
     def path(self) -> Path | None:
         return self._path
@@ -407,7 +451,7 @@ class RecordViewer(QWidget):
             self.loaded.emit()
             return
         self._state = "ready"
-        self.raw.setPlainText(result.text)
+        self._set_raw(result.text)
         self._stack.setCurrentWidget(self.tabs)
         kind = "JSON lines" if result.jsonl else "JSON"
         self.status_label.setText("{0} - {1}".format(kind, _head_note(result.size, result.truncated)))
@@ -417,15 +461,36 @@ class RecordViewer(QWidget):
             self.tabs.setCurrentIndex(1 if result.truncated else 0)
         else:
             if result.jsonl:
-                entries = [("line {0}".format(n), value) for n, value in result.lines]
+                lines = result.lines
+                entries = [("line {0}".format(n), v) for n, v in lines[:TREE_MAX_CHILDREN]]
+                total = len(lines)
             elif isinstance(result.value, (dict, list)):
-                entries = _children(result.value)
+                entries, total = _children(result.value)
             else:
-                entries = [("(value)", result.value)]
-            self._add_children(self.tree.invisibleRootItem(), entries)
+                entries, total = [("(value)", result.value)], 1
+            self._add_children(self.tree.invisibleRootItem(), entries, total)
             self._tree_stack.setCurrentWidget(self.tree)
             self.tabs.setCurrentIndex(0)
+            self._size_key_column()
+        self._fill_raw_if_shown()
         self.loaded.emit()
+
+    def _set_raw(self, text: str) -> None:
+        self._raw_text = text
+        self._raw_filled = False
+        self.raw.clear()
+        self._fill_raw_if_shown()
+
+    def _fill_raw_if_shown(self, *_args) -> None:
+        if not self._raw_filled and self.tabs.currentWidget() is self.raw:
+            self.raw.setPlainText(self._raw_text)
+            self._raw_filled = True
+
+    def _size_key_column(self) -> None:
+        self.tree.resizeColumnToContents(0)
+        cap = max(120, self.tree.viewport().width() // 2)
+        if self.tree.columnWidth(0) > cap:
+            self.tree.setColumnWidth(0, cap)
 
     def _reset_tree(self) -> None:
         self.tree.clear()
@@ -433,26 +498,27 @@ class RecordViewer(QWidget):
         self.tree_message.setText("")
         self._tree_stack.setCurrentWidget(self.tree_message)
 
-    def _add_children(self, parent: QTreeWidgetItem, entries: list[tuple[str, Any]]) -> None:
-        shown = entries[:TREE_MAX_CHILDREN]
+    def _add_children(
+        self, parent: QTreeWidgetItem, entries: list[tuple[str, Any]], total: int
+    ) -> None:
         items = []
-        for key, value in shown:
-            item = QTreeWidgetItem([key, display_value(value)])
+        for key, value in entries:
             text = display_value(value)
+            item = QTreeWidgetItem([cell_text(key), cell_text(text)])
             if len(text) > 80:
                 item.setToolTip(1, text[:2000])
             if isinstance(value, ReadFailed):
                 item.setForeground(1, Qt.GlobalColor.darkRed)
-            if _children(value):
+            if _has_children(value):
                 self._next_node += 1
                 node = self._next_node
                 self._nodes[node] = value
                 item.setData(0, self._NODE_ROLE, node)
                 item.addChild(QTreeWidgetItem([self._PLACEHOLDER, ""]))
             items.append(item)
-        if len(entries) > TREE_MAX_CHILDREN:
+        if total > len(entries):
             more = QTreeWidgetItem([
-                "... {0:,} more".format(len(entries) - TREE_MAX_CHILDREN),
+                "... {0:,} more".format(total - len(entries)),
                 "see Raw, or Open externally",
             ])
             more.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -465,7 +531,8 @@ class RecordViewer(QWidget):
             return
         if item.childCount() == 1 and item.child(0).text(0) == self._PLACEHOLDER:
             item.takeChild(0)
-            self._add_children(item, _children(self._nodes.pop(node)))
+            entries, total = _children(self._nodes.pop(node))
+            self._add_children(item, entries, total)
 
     def _show_message(self, text: str) -> None:
         self.message.setText(text)

@@ -5,23 +5,29 @@ lines. Values are shown exactly as written - no formatting, no units, no
 meaning; sorting compares two cells as numbers only when both read as numbers,
 and never changes what is shown. A 0-byte file shows "empty table"; above
 TABLE_MAX_ROWS rows the grid holds the first ones and says how many there are.
+
+Everything that touches every row - parsing, counting, measuring the column
+widths - runs on the worker thread; the GUI thread only hands the rows to the
+model (review VIEWERS-1).
 """
 
 from __future__ import annotations
 
 import csv
+import locale
 import math
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QTableView,
     QVBoxLayout,
@@ -32,8 +38,9 @@ from .. import file_actions
 from ._common import (
     SNIFF_BYTES,
     SNIFF_LINES,
-    TABLE_MAX_BYTES,
+    TABLE_MAX_CHARS,
     TABLE_MAX_ROWS,
+    TABLE_SIZED_ROWS,
     BackgroundRead,
     ReadFailed,
     decode_head,
@@ -45,6 +52,16 @@ __all__ = ["DELIMITERS", "TableData", "TableViewer", "read_table", "sniff_delimi
 DELIMITERS = (",", "\t", ";", "|")
 _DELIMITER_NAMES = {",": "comma", "\t": "tab", ";": "semicolon", "|": "vertical bar"}
 _COUNT_CHECK_EVERY = 10_000
+#: a column is never sized wider than this many characters (the operator can
+#: drag it wider), and at most this many columns are sized
+_WIDTH_CHARS = 50
+_SIZED_COLUMNS = 1_000
+
+# One cell may be as long as the grid's whole character budget (review
+# VIEWERS-4: the csv module's default limit, 131,072, made files with one long
+# cell "unreadable"). The limit is process-wide; it is only ever raised.
+if csv.field_size_limit() < TABLE_MAX_CHARS:
+    csv.field_size_limit(TABLE_MAX_CHARS)
 
 
 @dataclass
@@ -56,9 +73,13 @@ class TableData:
     total_rows: int = 0
     delimiter: str = ","
     empty: bool = False          # a 0-byte file
-    not_table: bool = False      # a .txt whose lines do not split consistently
-    capped_by_bytes: bool = False
+    not_table: bool = False      # a .txt whose lines do not split as a table
+    capped_by_chars: bool = False
     cancelled: bool = False
+    encoding: str = "utf-8-sig"
+    #: per column, the widest of the header and the first TABLE_SIZED_ROWS
+    #: rows, in characters (at most _WIDTH_CHARS)
+    widths: list[int] = field(default_factory=list)
 
     @property
     def columns(self) -> int:
@@ -85,7 +106,10 @@ def sniff_delimiter(lines: list[str], default: str = ",") -> tuple[str, bool]:
     best_delimiter, consistent = default, False
     order = [default] + [d for d in DELIMITERS if d != default]
     for rank, delimiter in enumerate(order):
-        counts = [len(row) for row in csv.reader(lines, delimiter=delimiter)]
+        try:
+            counts = [len(row) for row in csv.reader(lines, delimiter=delimiter)]
+        except csv.Error:
+            continue
         if not counts:
             continue
         modal, agree = Counter(counts).most_common(1)[0]
@@ -106,20 +130,74 @@ def _sample_lines(text: str, *, complete: bool) -> list[str]:
     return [line for line in lines if line.strip()][:SNIFF_LINES]
 
 
+def _parse(
+    path: Path,
+    *,
+    encoding: str,
+    errors: str,
+    delimiter: str,
+    max_rows: int,
+    max_chars: int,
+    cancelled: Callable[[], bool],
+) -> TableData:
+    data = TableData(delimiter=delimiter, encoding=encoding)
+    used = 0
+    extra = 0
+    have_header = False
+    with open(path, "r", encoding=encoding, errors=errors, newline="") as handle:
+        for row in csv.reader(handle, delimiter=delimiter):
+            if not row:
+                continue  # a completely empty line
+            if not have_header:
+                data.header = row
+                have_header = True
+                used = sum(len(cell) for cell in row) + len(row)
+                continue
+            if len(data.rows) < max_rows and not data.capped_by_chars:
+                cost = sum(len(cell) for cell in row) + len(row)
+                if used + cost <= max_chars:
+                    data.rows.append(row)
+                    used += cost
+                    continue
+                data.capped_by_chars = True
+            extra += 1
+            if extra % _COUNT_CHECK_EVERY == 0 and cancelled():
+                data.cancelled = True
+                break
+    data.total_rows = len(data.rows) + extra
+    return data
+
+
+def _widths(data: TableData) -> list[int]:
+    widths = [len(cell) for cell in data.header]
+    for row in data.rows[:TABLE_SIZED_ROWS]:
+        for column, cell in enumerate(row):
+            if column >= len(widths):
+                widths.append(len(cell))
+            elif len(cell) > widths[column]:
+                widths[column] = len(cell)
+    columns = data.columns
+    widths.extend([0] * (columns - len(widths)))
+    return [min(width, _WIDTH_CHARS) for width in widths[:_SIZED_COLUMNS]]
+
+
 def read_table(
     path: Path,
     *,
     require_table: bool = False,
     max_rows: int = TABLE_MAX_ROWS,
-    max_bytes: int = TABLE_MAX_BYTES,
+    max_chars: int = TABLE_MAX_CHARS,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> TableData:
     """Read *path* for the grid (runs on the worker thread).
 
     *require_table* (a .txt) returns ``not_table`` when the first lines do not
-    split consistently. Completely empty lines are skipped; a row shorter
-    than the widest is padded only on screen. Raises OSError / csv.Error,
-    which the background read turns into a one-line reason.
+    split consistently, or when the file does not parse as a table at all.
+    Completely empty lines are skipped; a row shorter than the widest is
+    padded only on screen. The encoding is UTF-8 unless a byte anywhere in
+    the rows read is not UTF-8; then the locale's encoding is used for the
+    whole file (review VIEWERS-7). Raises OSError / csv.Error, which the
+    background read turns into a one-line reason.
     """
     path = Path(path)
     size = path.stat().st_size
@@ -134,69 +212,28 @@ def read_table(
     if require_table and not consistent:
         return TableData(not_table=True, delimiter=delimiter)
 
-    data = TableData(delimiter=delimiter)
-    used = 0
-    extra = 0
-    have_header = False
-    with open(path, "r", encoding=encoding, errors="replace", newline="") as handle:
-        reader = csv.reader(handle, delimiter=delimiter)
-        for row in reader:
-            if not row:
-                continue
-            if not have_header:
-                data.header = row
-                have_header = True
-                used = sum(len(cell) for cell in row) + len(row)
-                continue
-            if len(data.rows) < max_rows and not data.capped_by_bytes:
-                cost = sum(len(cell) for cell in row) + len(row)
-                if used + cost <= max_bytes:
-                    data.rows.append(row)
-                    used += cost
-                    continue
-                data.capped_by_bytes = True
-            extra += 1
-            if extra % _COUNT_CHECK_EVERY == 0 and cancelled():
-                data.cancelled = True
-                break
-    data.total_rows = len(data.rows) + extra
+    options = dict(delimiter=delimiter, max_rows=max_rows, max_chars=max_chars, cancelled=cancelled)
+    try:
+        if encoding == "utf-8-sig":
+            try:
+                data = _parse(path, encoding=encoding, errors="strict", **options)
+            except UnicodeDecodeError:
+                data = _parse(
+                    path, encoding=locale.getpreferredencoding(False), errors="replace", **options
+                )
+        else:
+            data = _parse(path, encoding=encoding, errors="replace", **options)
+    except csv.Error:
+        if require_table:  # a .txt that only looked like a table
+            return TableData(not_table=True, delimiter=delimiter)
+        raise
+    data.widths = _widths(data)
     return data
 
 
 # --------------------------------------------------------------------------- #
 # Model
 # --------------------------------------------------------------------------- #
-
-
-class _TableModel(QAbstractTableModel):
-    def __init__(self, data: TableData, parent=None) -> None:
-        super().__init__(parent)
-        self._header = data.header
-        self._rows = data.rows
-        self._columns = data.columns
-
-    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
-        return 0 if parent.isValid() else len(self._rows)
-
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
-        return 0 if parent.isValid() else self._columns
-
-    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
-        if not index.isValid() or role not in (
-            Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole
-        ):
-            return None
-        row = self._rows[index.row()]
-        return row[index.column()] if index.column() < len(row) else ""
-
-    def headerData(  # noqa: N802
-        self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
-    ) -> Any:
-        if role != Qt.ItemDataRole.DisplayRole:
-            return None
-        if orientation == Qt.Orientation.Horizontal:
-            return self._header[section] if section < len(self._header) else ""
-        return str(section + 1)  # the row's place in the file, kept when sorted
 
 
 def _sort_key(text: str) -> tuple[int, Any]:
@@ -211,10 +248,64 @@ def _sort_key(text: str) -> tuple[int, Any]:
     return (1, str(text).casefold())
 
 
-class _SortProxy(QSortFilterProxyModel):
-    def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:  # noqa: N802
-        source = self.sourceModel()
-        return _sort_key(source.data(left)) < _sort_key(source.data(right))
+class _TableModel(QAbstractTableModel):
+    """The rows read, in file order until a column is sorted. Sorting reorders
+    an index list in one Python sort (review VIEWERS-1: a QSortFilterProxyModel
+    with a Python lessThan cost a Python call per comparison)."""
+
+    def __init__(self, data: TableData, parent=None) -> None:
+        super().__init__(parent)
+        self._header = data.header
+        self._rows = data.rows
+        self._columns = data.columns
+        self._order = list(range(len(self._rows)))
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else self._columns
+
+    def _cell(self, source_row: int, column: int) -> str:
+        row = self._rows[source_row]
+        return row[column] if column < len(row) else ""
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
+        if not index.isValid() or role not in (
+            Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole
+        ):
+            return None
+        return self._cell(self._order[index.row()], index.column())
+
+    def headerData(  # noqa: N802
+        self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
+    ) -> Any:
+        if role != Qt.ItemDataRole.DisplayRole:
+            return None
+        if orientation == Qt.Orientation.Horizontal:
+            return self._header[section] if section < len(self._header) else ""
+        if 0 <= section < len(self._order):
+            return str(self._order[section] + 1)  # the row's place in the file
+        return None
+
+    def sort(self, column: int, order: Qt.SortOrder = Qt.SortOrder.AscendingOrder) -> None:
+        self.layoutAboutToBeChanged.emit()
+        persistent = self.persistentIndexList()
+        sources = [(self._order[index.row()], index.column()) for index in persistent]
+        if column < 0 or column >= self._columns:
+            self._order = list(range(len(self._rows)))
+        else:
+            keys = [_sort_key(self._cell(row, column)) for row in range(len(self._rows))]
+            self._order = sorted(
+                range(len(self._rows)),
+                key=keys.__getitem__,
+                reverse=order == Qt.SortOrder.DescendingOrder,  # stable either way
+            )
+        place = {source: position for position, source in enumerate(self._order)}
+        self.changePersistentIndexList(
+            persistent, [self.index(place[source], column_) for source, column_ in sources]
+        )
+        self.layoutChanged.emit()
 
 
 # --------------------------------------------------------------------------- #
@@ -240,6 +331,9 @@ class TableViewer(QWidget):
         self._read.finished.connect(self._on_read)
 
         self.status_label = QLabel("", self)
+        self.status_label.setWordWrap(True)
+        # a long status must wrap, never widen the window's middle zone
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.open_button = QPushButton("Open externally", self)
         self.open_button.setToolTip("Open the file with the program Windows uses for it")
         self.open_button.clicked.connect(self.open_externally)
@@ -254,9 +348,8 @@ class TableViewer(QWidget):
         self.view.setWordWrap(False)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.view.horizontalHeader().setSortIndicatorShown(True)
-        self._proxy = _SortProxy(self)
-        self._proxy.setSortRole(Qt.ItemDataRole.DisplayRole)
-        self.view.setModel(self._proxy)
+        self._model = _TableModel(TableData(), self)
+        self.view.setModel(self._model)
 
         self.message = QLabel("", self)
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -357,30 +450,34 @@ class TableViewer(QWidget):
     @staticmethod
     def _status(data: TableData) -> str:
         if data.capped:
-            text = "showing {0:,} of {1:,} rows".format(len(data.rows), data.total_rows)
-            if data.capped_by_bytes:
-                text += " (the first {0} MB of cells)".format(TABLE_MAX_BYTES // (1024 * 1024))
-            text += " - use Open externally for the whole file"
+            parts = ["showing {0:,} of {1:,} rows".format(len(data.rows), data.total_rows)]
+            if data.capped_by_chars:
+                parts[0] += " (the grid holds at most {0:,} characters)".format(TABLE_MAX_CHARS)
+            parts.append("Open externally shows the whole file")
         else:
-            text = "{0:,} row{1}".format(data.total_rows, "" if data.total_rows == 1 else "s")
+            parts = ["{0:,} row{1}".format(data.total_rows, "" if data.total_rows == 1 else "s")]
         if data.cancelled:
-            text += " (counting stopped)"
-        name = _DELIMITER_NAMES.get(data.delimiter, repr(data.delimiter))
-        return "{0} - {1}-separated, sorted by clicking a column".format(text, name)
+            parts.append("counting stopped")
+        parts.append("{0}-separated".format(_DELIMITER_NAMES.get(data.delimiter, repr(data.delimiter))))
+        parts.append("click a column header to sort")
+        return "  ·  ".join(parts)
 
     def _set_model(self, data: TableData | None) -> None:
         self.view.setSortingEnabled(False)
-        old = self._proxy.sourceModel()
-        model = _TableModel(data if data is not None else TableData(), self)
-        self._proxy.setSourceModel(model)
-        if old is not None:
-            old.deleteLater()
+        old, old_selection = self._model, self.view.selectionModel()
+        self._model = _TableModel(data if data is not None else TableData(), self)
+        self.view.setModel(self._model)
+        old.deleteLater()
+        if old_selection is not None:
+            old_selection.deleteLater()  # setModel leaves the old one behind
         # file order first: no column is sorted until the operator clicks one
-        self._proxy.sort(-1)
         self.view.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         self.view.setSortingEnabled(True)
-        if data is not None and data.rows and len(data.rows) <= 1_000:
-            self.view.resizeColumnsToContents()
+        if data is not None and data.widths:
+            metrics = self.view.fontMetrics()
+            char = max(metrics.averageCharWidth(), metrics.horizontalAdvance("0"))
+            for column, width in enumerate(data.widths):
+                self.view.setColumnWidth(column, max(width, 3) * char + 16)
 
     def _show_message(self, text: str) -> None:
         self.message.setText(text)

@@ -8,20 +8,29 @@ the settings stores are bound to INI files for every test.
 from __future__ import annotations
 
 import builtins
+import csv
+import io
 import json
+import locale
+import os
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QColor, QImage, QWheelEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from lithocloud.ui import file_actions, settings
 from lithocloud.ui.viewers import (
+    TABLE_MAX_CHARS,
     TABLE_MAX_ROWS,
+    TEXT_HEAD_BYTES,
     TEXT_MAX_BYTES,
     TREE_MAX_CHILDREN,
+    VALUE_MAX_CHARS,
     BackgroundRead,
     FigureViewer,
     FileViewer,
@@ -33,6 +42,7 @@ from lithocloud.ui.viewers import (
     human_size,
 )
 from lithocloud.ui.viewers import _common
+from lithocloud.ui.viewers.info import CLOUDCOMPARE_FAILED
 from lithocloud.ui.viewers.record import display_value, read_record
 from lithocloud.ui.viewers.table import read_table, sniff_delimiter
 
@@ -87,6 +97,27 @@ def show_and_wait(qtbot, viewer: FileViewer, path: Path, artifact_type: str | No
 
 def is_one_line(text: str) -> bool:
     return bool(text) and "\n" not in text and "Traceback" not in text
+
+
+def spy_on_reads(monkeypatch) -> list[str]:
+    """Record every Python-level way of opening a file - builtins.open,
+    io.open, os.open, Path.open / read_bytes / read_text - so a test can
+    prove a file was never read (a point cloud may reach 200 M points)."""
+    opened: list[str] = []
+
+    def spy(real, path_of):
+        def wrapper(*args, **kwargs):
+            opened.append(str(path_of(args)))
+            return real(*args, **kwargs)
+        return wrapper
+
+    first = lambda args: args[0]  # noqa: E731
+    monkeypatch.setattr(builtins, "open", spy(builtins.open, first))
+    monkeypatch.setattr(io, "open", spy(io.open, first))
+    monkeypatch.setattr(os, "open", spy(os.open, first))
+    for name in ("open", "read_bytes", "read_text"):
+        monkeypatch.setattr(Path, name, spy(getattr(Path, name), first))
+    return opened
 
 
 # --------------------------------------------------------------------------- #
@@ -153,12 +184,57 @@ def test_a_newer_read_drops_the_older_result_and_asks_it_to_stop(qtbot) -> None:
 
     reader.start(slow)
     reader.start(lambda _cancelled: "new")
-    qtbot.waitUntil(lambda: bool(results), timeout=TIMEOUT_MS)
+    assert reader.busy and reader.threads == 1          # 'new' waits for 'slow' to end
     release.set()
-    qtbot.waitUntil(lambda: bool(saw_cancel), timeout=TIMEOUT_MS)
+    qtbot.waitUntil(lambda: bool(results), timeout=TIMEOUT_MS)
     qtbot.wait(4 * _common.READ_POLL_MS)
     assert results == ["new"]
     assert saw_cancel == [True]
+    assert not reader.busy and reader.threads == 0
+
+
+def test_one_reader_never_runs_more_than_one_thread(qtbot) -> None:
+    """Review VIEWERS-5: switching files quickly must not pile up decodes."""
+    reader = BackgroundRead()
+    results: list = []
+    reader.finished.connect(results.append)
+    running: list[int] = []
+    peak: list[int] = [0]
+    lock = threading.Lock()
+
+    def make(name):
+        def work(_cancelled):
+            with lock:
+                running.append(1)
+                peak[0] = max(peak[0], len(running))
+            time.sleep(0.05)
+            with lock:
+                running.pop()
+            return name
+        return work
+
+    for index in range(12):
+        reader.start(make(index))
+        assert reader.threads <= 1
+    qtbot.waitUntil(lambda: bool(results), timeout=TIMEOUT_MS)
+    qtbot.wait(6 * _common.READ_POLL_MS)
+    assert results == [11]                              # only the newest request is shown
+    assert peak[0] == 1
+
+
+def test_cancel_drops_a_waiting_request_too(qtbot) -> None:
+    reader = BackgroundRead()
+    results: list = []
+    reader.finished.connect(results.append)
+    release = threading.Event()
+    reader.start(lambda _c: release.wait(5) and "first")
+    reader.start(lambda _c: "second")
+    reader.cancel()
+    release.set()
+    qtbot.waitUntil(lambda: reader.threads == 0, timeout=TIMEOUT_MS)
+    qtbot.wait(4 * _common.READ_POLL_MS)
+    assert results == []
+    assert not reader.busy
 
 
 # --------------------------------------------------------------------------- #
@@ -219,7 +295,33 @@ def test_dragging_pans_the_figure(qtbot, tmp_path: Path) -> None:
     load_and_wait(qtbot, viewer, make_png(tmp_path / "large.png", 2400, 1200))
     viewer.actual_button.click()
     assert viewer.view.dragMode() == viewer.view.DragMode.ScrollHandDrag
-    assert viewer.view.horizontalScrollBar().maximum() > 0       # there is room to pan
+    bar = viewer.view.horizontalScrollBar()
+    assert bar.maximum() > 0                                     # there is room to pan
+    before = bar.value()
+    port = viewer.view.viewport()
+    start, end = QPointF(300, 150), QPointF(100, 150)
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    keys = Qt.KeyboardModifier.NoModifier
+    QApplication.sendEvent(port, QMouseEvent(QEvent.Type.MouseButtonPress, start, port.mapToGlobal(start), left, left, keys))
+    for x in (250, 200, 150, 100):
+        point = QPointF(x, 150)
+        QApplication.sendEvent(port, QMouseEvent(QEvent.Type.MouseMove, point, port.mapToGlobal(point), none, left, keys))
+    QApplication.sendEvent(port, QMouseEvent(QEvent.Type.MouseButtonRelease, end, port.mapToGlobal(end), left, none, keys))
+    assert bar.value() == before + 200                           # dragged 200 px to the left
+
+
+def test_the_figure_is_fitted_again_when_the_window_is_resized(qtbot, tmp_path: Path) -> None:
+    viewer = shown(qtbot, FigureViewer(), 900, 600)
+    load_and_wait(qtbot, viewer, make_png(tmp_path / "large.png", 2400, 1200))
+    first = viewer.view.scale_factor()
+    viewer.resize(500, 400)
+    qtbot.waitUntil(lambda: viewer.view.scale_factor() < first * 0.8, timeout=TIMEOUT_MS)
+    area = viewer.view.viewport().size()
+    assert viewer.view.scale_factor() == pytest.approx(min(area.width() / 2400, area.height() / 1200), rel=1e-6)
+    viewer.actual_button.click()                                 # out of fit mode: kept as is
+    viewer.resize(700, 500)
+    qtbot.wait(50)
+    assert viewer.view.scale_factor() == pytest.approx(1.0)
 
 
 def test_a_jpg_is_shown(qtbot, tmp_path: Path) -> None:
@@ -264,7 +366,9 @@ def test_a_csv_is_shown_with_its_header_in_file_order(qtbot, tmp_path: Path) -> 
     assert viewer.state() == "ready"
     assert viewer.header_labels() == ["set", "dip", "dir"]
     assert viewer.shown_rows() == [["2", "45.10", "120"], ["1", "9", "300"], ["3", "10", "005"]]
-    assert viewer.status_text().startswith("3 rows - comma-separated")
+    assert viewer.status_text().startswith("3 rows")
+    assert "comma-separated" in viewer.status_text()
+    assert "click a column header to sort" in viewer.status_text()
     assert viewer.view.editTriggers() == viewer.view.EditTrigger.NoEditTriggers
 
 
@@ -340,33 +444,122 @@ def test_above_the_row_cap_the_first_rows_are_shown_and_all_counted(qtbot, tmp_p
     assert len(viewer.shown_rows()) == 5_000
     assert viewer.shown_rows()[-1] == ["4999", str(4999 * 4999)]
     assert viewer.status_text().startswith("showing 5,000 of 6,234 rows")
-    assert "Open externally" in viewer.status_text()
+    assert "Open externally shows the whole file" in viewer.status_text()
     assert viewer.open_button.isEnabled()
 
 
-def test_the_byte_cap_stops_filling_the_grid_early(tmp_path: Path) -> None:
+def test_the_character_cap_stops_filling_the_grid_early(tmp_path: Path) -> None:
     path = write(tmp_path / "wide.csv", "a,b\n" + "x" * 100 + ",1\n" * 1 + ("y" * 100 + ",2\n") * 9)
-    data = read_table(path, max_bytes=350)
-    assert data.capped_by_bytes
-    assert 0 < len(data.rows) < 10
+    data = read_table(path, max_chars=350)
+    assert data.capped_by_chars
+    assert len(data.rows) == 3                    # header 4 + 3 rows of 103 characters
     assert data.total_rows == 10
+    assert TABLE_MAX_CHARS == 16_000_000
+
+
+def test_sorting_is_stable_and_keeps_rows_together(qtbot, tmp_path: Path) -> None:
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "t.csv", "g,id\nb,1\na,2\nb,3\na,4\n"))
+    viewer.view.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+    assert viewer.shown_rows() == [["a", "2"], ["a", "4"], ["b", "1"], ["b", "3"]]
+    viewer.view.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+    assert viewer.shown_rows() == [["b", "1"], ["b", "3"], ["a", "2"], ["a", "4"]]
+
+
+def test_a_wide_table_does_not_block_the_window(qtbot, tmp_path: Path) -> None:
+    """Review VIEWERS-1: sizing the columns from the model on the GUI thread
+    took seconds for 1,000 rows x 100 columns; widths now come from the worker."""
+    header = ",".join("column_{0}".format(c) for c in range(100))
+    body = "".join(",".join(str(r * c) for c in range(100)) + "\n" for r in range(1_000))
+    path = write(tmp_path / "wide.csv", header + "\n" + body)
+    viewer = shown(qtbot, TableViewer())
+    spent: list[float] = []
+    original = viewer._on_read
+
+    def timed(result):
+        started = time.perf_counter()
+        original(result)
+        spent.append(time.perf_counter() - started)
+
+    viewer._read.finished.disconnect()
+    viewer._read.finished.connect(timed)
+    load_and_wait(qtbot, viewer, path)
+    assert viewer.state() == "ready" and len(viewer.shown_rows()) == 1_000
+    assert spent[0] < 1.0, spent
+    widths = viewer.table_data().widths
+    assert len(widths) == 100 and widths[0] == len("column_0")
+    assert widths[99] == len("column_99")
+    assert viewer.view.columnWidth(99) > viewer.view.columnWidth(0) > 20  # sized from the text
+
+
+def test_a_cell_longer_than_the_csv_default_limit_reads(qtbot, tmp_path: Path) -> None:
+    """Review VIEWERS-4: csv's default limit is 131,072 characters per cell."""
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "long_cell.csv", "id,wkt\n1," + "9" * 200_000 + "\n"))
+    assert viewer.state() == "ready"
+    assert len(viewer.shown_rows()[0][1]) == 200_000
+    assert viewer.table_data().widths[1] == 50          # sized to the cap, not 200,000
+
+
+def test_a_late_non_utf8_byte_switches_the_whole_table_to_the_locale(qtbot, tmp_path: Path) -> None:
+    """Review VIEWERS-7: the encoding is not chosen from the first 64 KB only."""
+    encoding = locale.getpreferredencoding(False)
+    if encoding.replace("-", "").lower() in ("utf8", "utf8sig"):
+        pytest.skip("the locale encoding is UTF-8 here")
+    rows = "".join("{0},{1}\n".format(i, "p" * 40) for i in range(2_000))  # 90 KB of ASCII
+    path = tmp_path / "late.csv"
+    path.write_bytes(("n,place\n" + rows + "2000,Montr\u00e9al\n").encode(encoding))
+    viewer = shown(qtbot, TableViewer())
+    load_and_wait(qtbot, viewer, path)
+    assert viewer.table_data().encoding == encoding
+    assert viewer.shown_rows()[-1] == ["2000", "Montr\u00e9al"]
 
 
 def test_a_locale_encoded_file_and_a_bom_read_cleanly(qtbot, tmp_path: Path) -> None:
     viewer = shown(qtbot, TableViewer())
-    load_and_wait(qtbot, viewer, write(tmp_path / "cp.csv", "nom,lieu\nbéton,Montréal\n", "cp1252"))
-    assert viewer.shown_rows() == [["béton", "Montréal"]]
+    encoding = locale.getpreferredencoding(False)   # what the engines write with by default
+    load_and_wait(qtbot, viewer, write(tmp_path / "cp.csv", "nom,lieu\nb\u00e9ton,Montr\u00e9al\n", encoding))
+    assert viewer.shown_rows() == [["b\u00e9ton", "Montr\u00e9al"]]
     load_and_wait(qtbot, viewer, write(tmp_path / "bom.csv", "﻿x,y\n1,2\n"))
     assert viewer.header_labels() == ["x", "y"]
 
 
-def test_an_unreadable_table_shows_a_one_line_reason(qtbot, tmp_path: Path) -> None:
-    huge_field = "a\n" + '"' + "z" * 200_000 + '"\n'           # above csv's field limit
+@pytest.fixture()
+def small_field_limit():
+    """csv's field limit is process-wide: lower it for one test, then restore."""
+    previous = csv.field_size_limit()
+    csv.field_size_limit(1_000)
+    yield 1_000
+    csv.field_size_limit(previous)
+
+
+def test_an_unreadable_table_shows_a_one_line_reason(qtbot, tmp_path: Path, small_field_limit) -> None:
+    huge_field = "a\n" + '"' + "z" * 2_000 + '"\n'             # above the (lowered) limit
     viewer = shown(qtbot, TableViewer())
     load_and_wait(qtbot, viewer, write(tmp_path / "bad.csv", huge_field))
     assert viewer.state() == "failed"
     assert viewer.message_text().startswith("Cannot read bad.csv: ")
     assert is_one_line(viewer.message_text())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a sharing lock is a Windows feature")
+def test_a_table_locked_by_another_program_shows_a_one_line_reason(qtbot, tmp_path: Path) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    path = write(tmp_path / "locked.csv", "a,b\n1,2\n")
+    create = ctypes.windll.kernel32.CreateFileW
+    create.restype = wintypes.HANDLE
+    handle = create(str(path), 0x80000000, 0, None, 3, 0x80, None)   # GENERIC_READ, no sharing
+    assert handle not in (None, wintypes.HANDLE(-1).value)
+    try:
+        viewer = shown(qtbot, TableViewer())
+        load_and_wait(qtbot, viewer, path)
+        assert viewer.state() == "failed"
+        assert viewer.message_text().startswith("Cannot read locked.csv: ")
+        assert is_one_line(viewer.message_text())
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
 
 
 def test_a_vanished_table_shows_a_one_line_reason(qtbot, tmp_path: Path) -> None:
@@ -407,6 +600,9 @@ def test_json_shows_as_a_tree_with_values_as_written(qtbot, tmp_path: Path) -> N
     assert viewer.raw_text() == text
     assert viewer.tabs.currentIndex() == 0
     assert viewer.status_text().startswith("JSON - ")
+    assert not viewer.raw_filled() and viewer.raw.toPlainText() == ""   # filled when shown
+    viewer.tabs.setCurrentIndex(1)
+    assert viewer.raw_filled() and viewer.raw.toPlainText() == text
 
 
 def test_tree_nodes_are_built_when_expanded(qtbot, tmp_path: Path) -> None:
@@ -460,9 +656,39 @@ def test_an_oversize_json_shows_its_head_as_text(qtbot, tmp_path: Path) -> None:
     assert viewer.state() == "ready" and not viewer.has_tree()
     assert viewer.tree_message_text().startswith("Too large to show as a tree (")
     assert viewer.tabs.currentIndex() == 1                       # Raw shown
-    assert len(viewer.raw_text()) == TEXT_MAX_BYTES
-    assert viewer.status_text().startswith("JSON - showing the first 5.0 MB of ")
+    assert TEXT_HEAD_BYTES == 1024 * 1024
+    assert len(viewer.raw.toPlainText()) == TEXT_HEAD_BYTES      # only the head
+    assert viewer.status_text().startswith("JSON - showing the first 1.0 MB of ")
     assert viewer.open_button.isEnabled()
+
+
+def test_a_long_value_is_cut_in_its_cell_but_not_changed(qtbot, tmp_path: Path) -> None:
+    """Review VIEWERS-3: Qt measures a cell's whole text on every paint."""
+    blob = "A" * 50_000
+    viewer = shown(qtbot, RecordViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "blob.json", json.dumps({"blob": blob, "k": 1})))
+    item = viewer.tree.topLevelItem(0)
+    assert item.text(1).startswith('"' + "A" * (VALUE_MAX_CHARS - 1))
+    assert item.text(1).endswith("... (50,002 characters; the whole value is under Raw)")
+    assert len(item.text(1)) < VALUE_MAX_CHARS + 80
+    assert len(item.toolTip(1)) == 2_000
+    assert blob in viewer.raw_text()
+
+
+def test_a_huge_top_level_array_builds_only_the_shown_children(qtbot, tmp_path: Path) -> None:
+    viewer = shown(qtbot, RecordViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "many.json", json.dumps(list(range(300_000)))))
+    root = viewer.tree.invisibleRootItem()
+    assert root.childCount() == TREE_MAX_CHILDREN + 1
+    assert root.child(TREE_MAX_CHILDREN).text(0) == "... 299,000 more"
+
+
+def test_a_json_line_with_a_unicode_line_separator_stays_one_line(qtbot, tmp_path: Path) -> None:
+    """Review VIEWERS-6: JSON lines end in \\n only."""
+    lines = json.dumps({"note": "first\u2028second", "n": 1}, ensure_ascii=False) + "\n" + '{"n": 2}\r\n'
+    viewer = shown(qtbot, RecordViewer())
+    load_and_wait(qtbot, viewer, write(tmp_path / "sep.jsonl", lines))
+    assert tree_rows(viewer) == [("line 1", "{...} 2 keys"), ("line 2", "{...} 1 key")]
 
 
 def test_an_empty_json_says_so(qtbot, tmp_path: Path) -> None:
@@ -491,8 +717,13 @@ def test_plain_text_and_its_head(qtbot, tmp_path: Path) -> None:
     big = write(tmp_path / "run.log", "x" * 99 + "\n")
     big.write_bytes(b"line of a long log\n" * (TEXT_MAX_BYTES // 19 + 100))
     load_and_wait(qtbot, viewer, big)
+    assert len(viewer.text()) == TEXT_HEAD_BYTES
+    assert viewer.status_text().startswith("showing the first 1.0 MB of ")
+    exact = write(tmp_path / "exact.log", "")
+    exact.write_bytes(b"y" * 99 + b"\n")
+    exact.write_bytes(b"z" * (TEXT_MAX_BYTES - 1) + b"\n")      # exactly the limit: shown whole
+    load_and_wait(qtbot, viewer, exact)
     assert len(viewer.text()) == TEXT_MAX_BYTES
-    assert viewer.status_text().startswith("showing the first 5.0 MB of ")
 
 
 def test_an_empty_text_file_says_so(qtbot, tmp_path: Path) -> None:
@@ -517,6 +748,16 @@ def test_a_txt_table_goes_to_the_grid_and_other_txt_to_text(qtbot, tmp_path: Pat
     assert viewer.viewer("text").text().startswith("A note.")
 
 
+def test_a_txt_that_breaks_as_a_table_falls_back_to_text(qtbot, tmp_path: Path, small_field_limit) -> None:
+    """Review VIEWERS-4: the first 50 lines look like a table, a later quote
+    runs past the field limit - the file is shown as text, not as an error."""
+    text = "a,b\n" * 60 + '"' + "q" * 3_000 + "\n"
+    viewer = shown(qtbot, FileViewer())
+    show_and_wait(qtbot, viewer, write(tmp_path / "stray.txt", text), "report")
+    assert viewer.kind() == "text"
+    assert viewer.viewer("text").text() == text
+
+
 @pytest.mark.parametrize("name, kind", [("f.png", "figure"), ("t.csv", "table"), ("r.json", "record"), ("n.md", "text")])
 def test_each_extension_reaches_its_viewer(qtbot, tmp_path: Path, name: str, kind: str) -> None:
     path = tmp_path / name
@@ -533,14 +774,7 @@ def test_each_extension_reaches_its_viewer(qtbot, tmp_path: Path, name: str, kin
 
 def test_a_pointcloud_artifact_is_never_read(qtbot, tmp_path: Path, monkeypatch) -> None:
     cloud = write(tmp_path / "edges_open.txt", "1 2 3\n4 5 6\n" * 1000)
-    opened_paths: list[str] = []
-    real_open = builtins.open
-
-    def spy_open(file, *args, **kwargs):
-        opened_paths.append(str(file))
-        return real_open(file, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "open", spy_open)
+    opened_paths = spy_on_reads(monkeypatch)
     started: list = []
     monkeypatch.setattr(BackgroundRead, "start", lambda self, func: started.append(func))
 
@@ -580,6 +814,17 @@ def test_the_pointcloud_card_offers_cloudcompare_only_when_set(
     info.cloudcompare_button.click()
     info.explorer_button.click()
     assert opened == [("open_in_cloudcompare", las), ("show_in_explorer", las)]
+
+
+def test_a_cloudcompare_start_that_fails_says_so(qtbot, tmp_path: Path, monkeypatch) -> None:
+    las = write(tmp_path / "c.las", "LASF")
+    monkeypatch.setattr(file_actions, "cloudcompare_available", lambda: True)
+    monkeypatch.setattr(file_actions, "open_in_cloudcompare", lambda path: False)
+    viewer = shown(qtbot, FileViewer())
+    show_and_wait(qtbot, viewer, las, "pointcloud")
+    info = viewer.viewer("info")
+    info.cloudcompare_button.click()
+    assert info.problem_text() == CLOUDCOMPARE_FAILED
 
 
 def test_another_file_gets_name_size_and_show_in_explorer(qtbot, tmp_path: Path, opened) -> None:

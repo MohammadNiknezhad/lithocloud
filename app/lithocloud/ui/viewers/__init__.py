@@ -13,18 +13,21 @@
 ``FileViewer``            picks one of the above by extension
 ========================  =================================================
 
-Each viewer reads on a worker thread (``BackgroundRead``), shows a one-line
-reason instead of raising, and never interprets a value. The limits live in
-``_common``.
+Each viewer reads on a worker thread (``BackgroundRead``, one thread per
+viewer), shows a one-line reason instead of raising, and never interprets a
+value. The limits live in ``_common``.
 """
 
 from ._common import (
     IMAGE_ALLOCATION_MB,
     SNIFF_BYTES,
-    TABLE_MAX_BYTES,
+    TABLE_MAX_CHARS,
     TABLE_MAX_ROWS,
+    TABLE_SIZED_ROWS,
+    TEXT_HEAD_BYTES,
     TEXT_MAX_BYTES,
     TREE_MAX_CHILDREN,
+    VALUE_MAX_CHARS,
     BackgroundRead,
     ReadFailed,
     file_kind,
@@ -39,10 +42,13 @@ from .table import TableViewer
 __all__ = [
     "IMAGE_ALLOCATION_MB",
     "SNIFF_BYTES",
-    "TABLE_MAX_BYTES",
+    "TABLE_MAX_CHARS",
     "TABLE_MAX_ROWS",
+    "TABLE_SIZED_ROWS",
+    "TEXT_HEAD_BYTES",
     "TEXT_MAX_BYTES",
     "TREE_MAX_CHILDREN",
+    "VALUE_MAX_CHARS",
     "BackgroundRead",
     "FigureViewer",
     "FileInfoView",
