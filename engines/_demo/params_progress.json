@@ -9,6 +9,50 @@
       "min": 0.0,
       "max": 600.0,
       "help": "How long the four stages take together, so the progress display can be watched."
+    },
+    {
+      "key": "site",
+      "label": "Site name",
+      "type": "str",
+      "default": "",
+      "required": true,
+      "help": "A13 demo: required - Run does not start while this is empty."
+    },
+    {
+      "key": "tag",
+      "label": "Run tag",
+      "type": "str",
+      "default": "",
+      "required": "confirm",
+      "required_note": "It names this run's summary; leave it empty for a quick test.",
+      "help": "A13 demo: 'confirm' - Run asks once while this is empty."
+    },
+    {
+      "key": "mode",
+      "label": "Mode",
+      "type": "choice",
+      "default": "simple",
+      "choices": ["simple", "expert"],
+      "help": "Choose 'expert' to show the required Expert note."
+    },
+    {
+      "key": "expert_note",
+      "label": "Expert note",
+      "type": "str",
+      "default": "",
+      "required": true,
+      "visible_when": {"field": "mode", "in": ["expert"]},
+      "help": "A13 demo: required only while shown (Mode = expert); a hidden field is never required."
+    },
+    {
+      "key": "operator",
+      "label": "Operator",
+      "type": "str",
+      "default": "",
+      "required": true,
+      "group": "Details",
+      "collapsed": true,
+      "help": "A13 demo: a required field inside a collapsed group - the group's title shows ' *'."
     }
   ]
 }
