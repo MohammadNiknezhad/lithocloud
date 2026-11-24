@@ -1,8 +1,9 @@
 """Demo engine - dev only, zero science.
 
 Sleeps, prints progress lines, writes a small CSV, and demonstrates the
-outputs.json contract the shell registers artifacts from. Stdlib only: this
-file must run under any Python the studio hands it.
+outputs.json contract the shell registers artifacts from. Its 'results'
+action writes one file of each kind the Results view shows (A9). Stdlib
+only: this file must run under any Python the studio hands it.
 
 Called by the studio as (see engine.yaml):
 
@@ -13,8 +14,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 
@@ -80,9 +83,133 @@ def action_ask(run_dir: Path, params: dict, previous: str) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# 'results' (amendment A9, 2026-11-24): one of every kind of file the studio's
+# Results view handles, so each viewer can be tried without a real engine.
+# --------------------------------------------------------------------------- #
+
+
+def write_png(path: Path, width: int, height: int, pixel) -> None:
+    """A truecolour PNG from pixel(x, y) -> (r, g, b), with the stdlib only."""
+    rows = []
+    for y in range(height):
+        row = bytearray(b"\x00")  # filter type 0 for this scanline
+        for x in range(width):
+            row.extend(pixel(x, y))
+        rows.append(bytes(row))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    data = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+        + chunk(b"IEND", b"")
+    )
+    path.write_bytes(data)
+
+
+def bars_pixel(values: list, width: int, height: int):
+    margin = 24
+    top = max(values) or 1
+    slot = (width - 2 * margin) / max(len(values), 1)
+
+    def pixel(x: int, y: int):
+        if x < margin or x >= width - margin or y < margin or y >= height - margin:
+            return (255, 255, 255)
+        if y == height - margin - 1 or x == margin:
+            return (60, 60, 60)  # axes
+        index = int((x - margin) / slot)
+        inside = (x - margin) - index * slot
+        if index >= len(values) or inside < slot * 0.15 or inside > slot * 0.85:
+            return (255, 255, 255)
+        bar_top = height - margin - 1 - (height - 2 * margin - 1) * values[index] / top
+        return (70, 110, 170) if y >= bar_top else (255, 255, 255)
+
+    return pixel
+
+
+def gradient_pixel(width: int, height: int):
+    def pixel(x: int, y: int):
+        return (int(255 * x / (width - 1)), int(255 * y / (height - 1)), 160)
+
+    return pixel
+
+
+def action_results(run_dir: Path, params: dict, previous: str) -> int:
+    rows = int(params.get("rows", 20))
+    message = params.get("message", "")
+    values = [row * row for row in range(rows)]
+    print("demo (results): {0}".format(message), flush=True)
+
+    for folder in ("figures", "table", "record", "cloud", "model"):
+        (run_dir / folder).mkdir(exist_ok=True)
+
+    write_png(run_dir / "figures" / "bars.png", 480, 320, bars_pixel(values, 480, 320))
+    write_png(run_dir / "figures" / "gradient.png", 320, 200, gradient_pixel(320, 200))
+    print("progress 1/4 figures", flush=True)
+
+    with open(run_dir / "table" / "values.csv", "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("row,value,label\n")
+        for row, value in enumerate(values):
+            handle.write('{0},{1},"bar {0}, {2}"\n'.format(row, value, "odd" if row % 2 else "even"))
+    with open(run_dir / "table" / "long.csv", "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("i\ti_squared\n")
+        for row in range(6000):
+            handle.write("{0}\t{1}\n".format(row, row * row))
+    (run_dir / "table" / "empty.csv").write_bytes(b"")
+    print("progress 2/4 tables", flush=True)
+
+    # written as text, so the viewer can show 1.10 exactly as the file has it
+    summary = (
+        "{\n"
+        '  "engine": "demo",\n'
+        '  "message": ' + json.dumps(message) + ",\n"
+        '  "rows": ' + str(rows) + ",\n"
+        '  "ratio": 1.10,\n'
+        '  "ok": true,\n'
+        '  "missing": null,\n'
+        '  "values": ' + json.dumps(values) + ",\n"
+        '  "nested": {"level": 1, "inner": {"level": 2, "items": ["a", "b"]}}\n'
+        "}\n"
+    )
+    (run_dir / "record" / "summary.json").write_text(summary, encoding="utf-8")
+    with open(run_dir / "record" / "events.jsonl", "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"event": "start", "rows": rows}) + "\n")
+        handle.write(json.dumps({"event": "figures", "files": 2}) + "\n")
+        handle.write("this line is not JSON\n")
+        handle.write(json.dumps({"event": "end", "ok": True}) + "\n")
+    (run_dir / "record" / "readme.md").write_text(
+        "# Demo results\n\nWritten by the demo engine's *results* action.\n"
+        "Markdown is shown as plain text.\n",
+        encoding="utf-8",
+    )
+    print("progress 3/4 records", flush=True)
+
+    with open(run_dir / "cloud" / "points.xyz", "w", encoding="utf-8", newline="\n") as handle:
+        for i in range(200):
+            handle.write("{0:.3f} {1:.3f} {2:.3f}\n".format(i % 20 * 0.1, i // 20 * 0.1, 0.01 * (i % 7)))
+    (run_dir / "model" / "demo_model.bin").write_bytes(b"DEMO" + bytes(range(256)))
+    print("progress 4/4 cloud and model", flush=True)
+
+    # 'extra' is declared optional and deliberately not written: no warning
+    write_outputs(run_dir, {
+        "figures": ["figures/bars.png", "figures/gradient.png"],
+        "table": ["table/values.csv", "table/long.csv", "table/empty.csv"],
+        "record": ["record/summary.json", "record/events.jsonl", "record/readme.md"],
+        "cloud": ["cloud/points.xyz"],
+        "model": ["model/demo_model.bin"],
+    })
+    print("demo: wrote sample results", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["run", "ask"])
+    parser.add_argument("action", choices=["run", "ask", "results"])
     parser.add_argument("--params", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--previous", default="")
@@ -93,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.action == "run":
         return action_run(run_dir, params, args.previous)
+    if args.action == "results":
+        return action_results(run_dir, params, args.previous)
     return action_ask(run_dir, params, args.previous)
 
 

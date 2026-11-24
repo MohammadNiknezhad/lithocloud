@@ -1,14 +1,18 @@
 # Development-only engine (session 2). The '_' folder prefix hides it from
 # real discovery; launch the studio with --dev to see it.
 # It exercises every part of the shell: params form, optional input picker,
-# progress log, outputs.json registration, failure, and the interactive
-# console path - with zero science logic.
+# progress log, outputs.json registration, failure, the interactive
+# console path and (A9, 2026-11-24) the result list and the Results view:
+# output labels, captions, key results, an optional output, and one file of
+# each kind a viewer handles - with zero science logic.
 id: demo
 name: Demo Engine (dev only)
 version: 0.1.0
 description: >
   Harmless test engine: sleeps, prints progress, writes a small CSV. Can be
   told to crash so the shell's failure handling can be exercised by hand.
+  Its 'results' action writes sample figures, tables and records for the
+  Results view.
 actions:
   - id: run
     label: Sleep, print progress, write a CSV
@@ -18,7 +22,16 @@ actions:
       # can pick the first run's stats table and show a lineage chain.
       - {key: previous, type: table, optional: true}
     outputs:
-      - {key: stats, type: table}
+      # A9: a label, a caption and 'first' - the run's key result
+      - key: stats
+        type: table
+        label: Statistics table
+        caption: >
+          One row per CSV row: the row number and its square. The engine
+          writes the run's message as the first line, so the grid shows it
+          as the header and 'row, value' as the first row - the studio
+          shows a file as it is.
+        first: true
     params: params_run.json
     # A4 (2026-11-09): two presets, the second with a warning; the shell's
     # presets row, record and folder suffix are exercised through this action.
@@ -29,9 +42,54 @@ actions:
     inputs:
       - {key: previous, type: table, optional: true}
     outputs:
-      - {key: note, type: report}
+      - {key: note, type: report, label: Operator's note}
     # Shares the run params (the shared command template passes {params_file},
     # so every action of this engine must declare a params file).
+    params: params_run.json
+  - id: results
+    label: Write sample results (figure, table, record)
+    description: >
+      Writes one file of every kind the Results view handles - figures,
+      tables (one with more rows than the grid shows, one empty), JSON,
+      JSON lines, Markdown, a small point cloud and a binary file - so
+      each viewer can be tried without a real engine. Uses 'CSV rows' and
+      'Message'; ignores the rest.
+    interactive: false
+    outputs:
+      # A9 (2026-11-24): every output key the shell understands
+      - key: figures
+        type: figure
+        label: Sample figures
+        caption: >
+          Two pictures drawn by the demo engine: one bar per CSV row (its
+          square), and a colour gradient. They open fitted to the window;
+          zoom with the wheel, drag to pan, 100 % for the real size.
+        first: true
+      - key: table
+        type: table
+        label: Sample tables
+        caption: >
+          values.csv has one row per bar, with a quoted comma in its labels;
+          long.csv is tab-separated and has 6,000 rows, more than the grid
+          shows; empty.csv is a 0-byte file. Click a column to sort it.
+        first: true
+      - key: record
+        type: report
+        label: Sample record
+        caption: >
+          A JSON summary (numbers shown exactly as written), a JSON-lines log
+          with one line that is not JSON, and a Markdown note shown as text.
+      - key: cloud
+        type: pointcloud
+        label: Sample cloud
+        caption: Never loaded into the studio; open it in CloudCompare.
+      # no label and no caption: listed and shown under its key
+      - {key: model, type: model}
+      # declared optional and never written: no missing-output warning
+      - key: extra
+        type: table
+        label: Optional extra (never written)
+        optional: true
     params: params_run.json
 run:
   # --previous={...} (embedded style) so an omitted optional input leaves no
