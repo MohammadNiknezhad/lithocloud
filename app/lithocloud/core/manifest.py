@@ -447,7 +447,9 @@ def _check_output_texts(action: Action, slot: IOSpec, prefix: str) -> None:
             )
     if slot.label is None:
         return
-    if "\n" in slot.label or "\r" in slot.label:
+    # any line break Python knows (U+2028 too), not only \n and \r - Qt
+    # draws them all as a new line (review MANIFEST-3)
+    if len(slot.label.splitlines()) > 1:
         raise ManifestError(
             where + "label must be one line - it names the result in the list; "
             "put the explanation in 'caption'"

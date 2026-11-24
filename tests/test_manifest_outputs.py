@@ -142,8 +142,11 @@ def test_a_label_over_the_limit_is_refused(tmp_path: Path) -> None:
     assert "caption" in message                        # where the explanation goes
 
 
-def test_a_label_on_two_lines_is_refused(tmp_path: Path) -> None:
-    message = refused(tmp_path, '{key: r, type: table, label: "Two\\nlines"}')
+@pytest.mark.parametrize("escape", ["\\n", "\\r", "\\L", "\\P", "\\N"])
+def test_a_label_on_two_lines_is_refused(tmp_path: Path, escape: str) -> None:
+    """\\L is U+2028 in YAML, \\P U+2029, \\N U+0085: Qt draws each as a
+    new line (review MANIFEST-3)."""
+    message = refused(tmp_path, '{key: r, type: table, label: "Two' + escape + 'lines"}')
     assert "action 'a': output 'r': label must be one line" in message
 
 

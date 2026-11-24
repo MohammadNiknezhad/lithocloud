@@ -477,6 +477,17 @@ class JobRunner(QObject):
         def register(slot, key: str, files) -> None:
             if isinstance(files, str):
                 files = [files]
+            # anything but a path or a list of paths is a warning: it used to
+            # raise past this method and leave the queue stuck (review
+            # MANIFEST-1, there before A9)
+            if not isinstance(files, list) or not all(
+                isinstance(name, str) and name for name in files
+            ):
+                problems.append(
+                    "output {0!r}: {1} must give a path or a list of paths, not "
+                    "{2}".format(key, OUTPUTS_NAME, json.dumps(files)[:80])
+                )
+                return
             try:
                 registered.append(
                     core_artifacts.write_provenance(
@@ -491,7 +502,7 @@ class JobRunner(QObject):
                         inputs=input_ids,
                     )
                 )
-            except core_artifacts.ArtifactError as exc:
+            except (core_artifacts.ArtifactError, OSError, ValueError) as exc:
                 problems.append("output {0!r}: {1}".format(key, exc))
 
         for slot in request.action.outputs:

@@ -46,6 +46,13 @@ actions:
     outputs:
       - {key: kept, type: table}
       - {key: extra, type: table, optional: true}
+  - id: bad_values
+    label: Gives outputs that are not paths
+    outputs:
+      - {key: kept, type: table}
+      - {key: extra, type: table, optional: true}
+      - {key: weird, type: table}
+      - {key: scan, type: table, indexed: true, optional: true}
 run:
   command: "{python} stub.py {action} {run_dir}"
   cwd: .
@@ -55,11 +62,13 @@ STUB_SCRIPT = """\
 import json, sys
 from pathlib import Path
 action, run_dir = sys.argv[1], Path(sys.argv[2])
-if action in ("some", "indexed", "empty_list"):
+if action in ("some", "indexed", "empty_list", "bad_values"):
     (run_dir / "kept.csv").write_text("a,b\\n1,2\\n", encoding="utf-8")
     mapping = {"kept": ["kept.csv"]}
     if action == "empty_list":
         mapping["extra"] = []
+    if action == "bad_values":
+        mapping.update({"extra": 1, "weird": [None], "scan1": {"file": "kept.csv"}})
     (run_dir / "outputs.json").write_text(json.dumps(mapping), encoding="utf-8")
 """
 
@@ -123,6 +132,23 @@ def test_an_optional_output_listed_with_no_files_is_not_a_warning(qtbot, tmp_pat
     assert ok
     assert warnings(lines) == []
     assert len(scan_project(workspace)) == 1
+
+
+def test_outputs_that_are_not_paths_are_warnings_and_the_queue_goes_on(qtbot, tmp_path: Path) -> None:
+    """Review MANIFEST-1 (there before A9): a value that is not a path or a
+    list of paths raised past the job runner, so no _DONE.json was written,
+    job_finished never came and every queued job waited for ever."""
+    ok, lines, workspace = run_stub(qtbot, tmp_path, "bad_values")
+    assert ok
+    assert warnings(lines) == [
+        "WARNING: output 'extra': outputs.json must give a path or a list of paths, not 1",
+        "WARNING: output 'weird': outputs.json must give a path or a list of paths, not [null]",
+        "WARNING: output 'scan1': outputs.json must give a path or a list of paths, not "
+        '{"file": "kept.csv"}',
+    ]
+    (run_dir,) = (workspace / "runs").iterdir()
+    assert is_done(run_dir)
+    assert [a.artifact_id.split("__")[1] for a in scan_project(workspace)] == ["kept"]
 
 
 def test_the_run_still_completes(qtbot, tmp_path: Path) -> None:
