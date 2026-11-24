@@ -154,22 +154,22 @@ under the action in `engine.yaml`:
 
 ```yaml
     progress:
-      file: "*/progress.json"      # glob relative to the run folder; newest wins
-      schema: progress-1           # the file's "schema" must equal this
+      file: "*/status.json"        # glob relative to the run folder; newest wins
+      schema: status-1             # the file's "schema" must equal this
       poll_ms: 1000                # 250..5000
-      fields: {state: state, stage: stage, step: task, fraction: fraction,
-               done: done, total: total, detail: detail, elapsed_s: elapsed_s}
-      terminal: [finished, failed]
-      stages: [ingest, orientation, facets]
+      fields: {state: state, stage: phase, step: activity, fraction: fraction,
+               done: done, total: total, detail: note, elapsed_s: seconds}
+      terminal: [done, error]
+      stages: [prepare, compute, write]
 ```
 
 and have the engine replace the whole file at each change (write a
 temporary file, then `os.replace`), for example:
 
 ```json
-{"schema": "progress-1", "state": "running", "stage": "facets",
- "task": "region growing", "fraction": 0.42, "done": 17050, "total": 40537,
- "detail": "42 % of points assigned", "elapsed_s": 61.8}
+{"schema": "status-1", "state": "running", "phase": "compute",
+ "activity": "fitting planes", "fraction": 0.42, "done": 420, "total": 1000,
+ "note": "patch 420 of 1000", "seconds": 61.8}
 ```
 
 Only `state` is required; a key the block does not map is never read. A

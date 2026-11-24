@@ -491,8 +491,9 @@ outputs:
   (A7) can show evidence with them.
 * Room for the view (session V5, 2026-11-24): showing the *Results* tab gives
   the middle zone two thirds of the window's width, the list and the jobs
-  zone sharing the rest as they did; showing *Engine* again brings its sizes
-  back. Each tab keeps the sizes it had when it was left, so a size dragged by
+  zone sharing the rest as they did - unless the middle is already wider or
+  both side zones are collapsed, which are left as they are; showing
+  *Engine* again brings its sizes back. Each tab keeps the sizes it had when it was left, so a size dragged by
   hand comes back with its tab for the rest of the session.
 
 Code: `core/manifest.py` (schema and checks), `core/results.py` (output slot,
@@ -519,29 +520,30 @@ from them.
 
 ```yaml
 progress:
-  file: "*/progress.json"     # glob relative to the run folder ('**' allowed);
+  file: "*/status.json"       # glob relative to the run folder ('**' allowed);
                               # the newest matching file wins
-  schema: progress-1          # the file's "schema" value must equal this
+  schema: status-1            # the file's "schema" value must equal this
   poll_ms: 1000               # 250..5000, default 1000
   fields:                     # display slot -> key in the file
     state: state              # the only required slot
-    stage: stage
-    step: task
-    sub: method               # shown after the step text
+    stage: phase
+    step: activity
+    sub: variant              # shown after the step text
     fraction: fraction        # a number 0..1; null or absent -> busy bar
     done: done
     total: total
-    detail: detail
-    elapsed_s: elapsed_s
-    updated: updated
-  terminal: [finished, failed]   # state values after which polling stops
-  stages: [ingest, facets]       # optional: "stage i of n"
+    detail: note
+    elapsed_s: seconds
+    updated: written_at
+  terminal: [done, error]     # state values after which polling stops
+  stages: [prepare, compute, write]   # optional: "stage i of n"
 ```
 
 **Rules.**
 
-* `file` is a non-empty glob inside the run folder (no absolute path, no
-  `..`); `schema` a non-empty text or a whole number; `poll_ms` a whole number
+* `file` is a non-empty glob inside the run folder that ends in a file name
+  or a file-name pattern (no absolute path, no `..`, not a folder such as
+  `sub/` or `**`); `schema` a non-empty text or a whole number; `poll_ms` a whole number
   from 250 to 5000; `fields` maps known slots to non-empty keys and must map
   `state`; `terminal` a list of texts (may be empty); `stages`, when given, a
   non-empty list of distinct texts. A refusal names the manifest, the action
@@ -549,7 +551,8 @@ progress:
 * **Reading** (`core/progress.py`, no Qt): on each tick the newest matching
   file is read whole and closed at once. A missing, partial, unreadable, too
   large (over 1 MB) or wrong-schema file, or one without a state, keeps the
-  last good reading; nothing ever raises. Before any good reading nothing is
+  last good reading; nothing ever raises, and a value the display cannot
+  show (an `Infinity`, say) keeps the last display. Before any good reading nothing is
   shown. The file never decides a result: the exit code alone still decides
   DONE / FAILED / CANCELLED.
 * **Polling** starts when the job starts and stops at a terminal state or
@@ -565,7 +568,8 @@ progress:
   no value is reworded; a long text ends in "..." with the whole text in its
   tooltip. When the job ends the display goes away, and its last state stays
   readable in the history row's tooltip ("last progress: ...") for the rest
-  of the session.
+  of the session - for that run only: a job without a block, or whose file
+  was never read, has no such line.
 * `set_waiting(text | None)` on the display replaces the bar with a text -
   the hook for a later driven mode while a question waits.
 
@@ -602,7 +606,8 @@ and Run checks them first.
   - is never required. Input slots keep their own rule.
 * **The form.** A required field's label (both kinds) is drawn in the brand's
   red shade `#9C001E` and ends with " *". While the field is empty its editor
-  (a list field's table) has a 1 px border in the brand red `#DE002B`, and its
+  (a list field's table) has a 1 px border in the brand red `#DE002B` - drawn
+  over the editor, which keeps its own frame and size - and its
   tooltip starts with "Needed." (true) or "Needed for most runs."
   (confirm) and the note; both go as soon as the field is filled. A
   collapsed group holding an empty required field shows " *" after its
@@ -612,8 +617,9 @@ and Run checks them first.
 * **Run**, after the existing checks (an unchosen input, a params error):
   an empty `true` field stops the run - one line beside the Run button reads
   "Fill first: <label>" (several labels joined by commas, at most three,
-  then "+ n more"), the first such field's group opens and the field gets the
-  focus; otherwise an empty `"confirm"` field opens one dialog listing all
+  then "+ n more", in the order the form shows them), the first such field's
+  group opens, the form scrolls to it and it gets the focus; the line follows
+  every later change of the form; otherwise an empty `"confirm"` field opens one dialog listing all
   of them, "<label> is empty. <required_note>", with **Fill it** (the
   default, and what closing does: no run, the first field opened and
   focused) and **Run anyway** (the run starts; the engine's own checks still
