@@ -14,7 +14,8 @@ One job at a time (16 GB RAM); further requests queue. Every run:
    only on success - artifacts are registered from the engine's
    ``outputs.json`` (contract decided 2026-08-27: ``{output_key: [files]}``,
    paths relative to the run folder; a declared key missing from it is a
-   warning, not a failure);
+   warning, not a failure - and not even a warning for an output the manifest
+   marks ``optional``, amendment A9, 2026-11-24);
 7. Cancel kills the whole process tree (``taskkill /T /F`` on Windows).
 8. An operator can also cancel INSIDE an engine's own window (e.g. Esc in
    ricp's coarse-review window). The adapter then exits non-zero and writes
@@ -451,11 +452,13 @@ class JobRunner(QObject):
         if not request.action.outputs:
             return [], problems
         if not outputs_path.is_file():
-            problems.append(
-                "engine wrote no {0}; declared outputs were not registered".format(
-                    OUTPUTS_NAME
+            # A9: an action whose outputs are all optional may write nothing
+            if not all(slot.optional for slot in request.action.outputs):
+                problems.append(
+                    "engine wrote no {0}; declared outputs were not registered".format(
+                        OUTPUTS_NAME
+                    )
                 )
-            )
             return [], problems
         try:
             with open(outputs_path, "r", encoding="utf-8") as handle:
@@ -499,7 +502,7 @@ class JobRunner(QObject):
                     (k for k in mapping if slot.matches(k) and mapping[k]),
                     key=lambda k: int(k[len(slot.key):]),
                 )
-                if not matched:
+                if not matched and not slot.optional:
                     problems.append(
                         "declared output {0!r} (indexed) has no {0}<n> entry in {1}".format(
                             slot.key, OUTPUTS_NAME
@@ -510,9 +513,12 @@ class JobRunner(QObject):
                 continue
             files = mapping.get(slot.key)
             if not files:
-                problems.append(
-                    "declared output {0!r} missing from {1}".format(slot.key, OUTPUTS_NAME)
-                )
+                if not slot.optional:  # A9: an optional output may be absent
+                    problems.append(
+                        "declared output {0!r} missing from {1}".format(
+                            slot.key, OUTPUTS_NAME
+                        )
+                    )
                 continue
             register(slot, slot.key, files)
 

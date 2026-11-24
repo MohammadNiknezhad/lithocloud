@@ -12,7 +12,10 @@ in ``docs/examples/``::
         label: str
         interactive: bool             # true -> runs attached to a console window
         inputs:  [{key, type, multiple?: bool, optional?: bool}]
-        outputs: [{key, type}]
+        outputs: [{key, type, indexed?: bool, optional?: bool,
+                   label?: str, caption?: str, first?: bool}]
+                                      # label / caption / first and optional
+                                      # outputs: amendment A9, 2026-11-24
         params: str                   # relative path to a params JSON (optional)
         presets: str                  # relative path to a presets JSON (optional,
                                       # needs params; amendment A4, 2026-11-09)
@@ -35,6 +38,7 @@ import yaml
 __all__ = [
     "ARTIFACT_TYPES",
     "MANIFEST_NAME",
+    "MAX_OUTPUT_LABEL",
     "MANIFEST_SCHEMA_VERSION",
     "PLACEHOLDER_RE",
     "Action",
@@ -71,6 +75,14 @@ FIXED_PLACEHOLDERS: tuple[str, ...] = ("python", "action", "params_file", "run_d
 
 PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::([A-Za-z0-9_.-]+))?\}")
 
+#: Amendment A9 (2026-11-24): an output's ``label`` is a short name shown in
+#: the result list instead of its key - one line, at most this many characters
+#: (the ``caption`` carries the explanation).
+MAX_OUTPUT_LABEL = 40
+
+#: Keys of an output slot that only outputs may carry (A9).
+_OUTPUT_ONLY_KEYS: tuple[str, ...] = ("indexed", "label", "caption", "first")
+
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
@@ -79,6 +91,13 @@ PathLike = Union[str, Path]
 
 class ManifestError(ValueError):
     """An ``engine.yaml`` is missing, unreadable or invalid."""
+
+
+def _text(value: Any) -> Any:
+    """A label or caption as shown: surrounding whitespace dropped (a YAML
+    folded block ends in a newline). Anything but a string is returned as is,
+    for the schema and :func:`_check_semantics` to refuse."""
+    return value.strip() if isinstance(value, str) else value
 
 
 # --------------------------------------------------------------------------- #
@@ -98,6 +117,13 @@ _IO_SCHEMA: dict[str, Any] = {
         # outputs.json keys '<key><n>' (registered_scan1, registered_scan2, ...)
         # and each registers as its own artifact.
         "indexed": {"type": "boolean"},
+        # outputs only (A9, 2026-11-24): the texts the shell shows beside a
+        # result - never interpreted - and whether it heads its run's list.
+        # Non-empty, one-line and length rules are in _check_semantics, which
+        # names the action and the output.
+        "label": {"type": "string"},
+        "caption": {"type": "string"},
+        "first": {"type": "boolean"},
     },
 }
 
@@ -161,9 +187,18 @@ class IOSpec:
     key: str
     type: str
     multiple: bool = False
+    #: input: the slot may stay empty. Output (A9, 2026-11-24): the engine may
+    #: not write it, so a run without it gets no "declared output missing"
+    #: warning.
     optional: bool = False
     #: outputs only: registers every outputs.json key '<key><n>' separately.
     indexed: bool = False
+    #: outputs only (A9): short name shown instead of the key, or None.
+    label: str | None = None
+    #: outputs only (A9): how to read the result, shown with it, or None.
+    caption: str | None = None
+    #: outputs only (A9): list this result under its run's "Key results".
+    first: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "IOSpec":
@@ -173,6 +208,9 @@ class IOSpec:
             multiple=bool(data.get("multiple", False)),
             optional=bool(data.get("optional", False)),
             indexed=bool(data.get("indexed", False)),
+            label=_text(data.get("label")),
+            caption=_text(data.get("caption")),
+            first=bool(data.get("first", False)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -183,6 +221,12 @@ class IOSpec:
             out["optional"] = True
         if self.indexed:
             out["indexed"] = True
+        if self.label is not None:
+            out["label"] = self.label
+        if self.caption is not None:
+            out["caption"] = self.caption
+        if self.first:
+            out["first"] = True
         return out
 
     def matches(self, output_key: str) -> bool:
@@ -352,6 +396,7 @@ def load_manifest(path: PathLike) -> Engine:
             # 'version: 1.10' is a float in YAML and would round to 1.1, so the
             # schema insists on a string. Say so instead of just "not of type".
             hint = " - quote it, e.g. version: \"1.0.0\""
+        hint += _slot_hint(raw, list(exc.absolute_path))
         raise ManifestError(
             "{0}: at {1}: {2}{3}".format(path, where, exc.message, hint)
         ) from exc
@@ -369,6 +414,49 @@ def load_manifest(path: PathLike) -> Engine:
     )
     _check_semantics(engine, path)
     return engine
+
+
+def _slot_hint(raw: Mapping[str, Any], where: list[Any]) -> str:
+    """' (action 'run', output 'stats')' for a schema error inside an input or
+    output slot, so the operator need not count list positions (A9)."""
+    if len(where) < 4 or where[0] != "actions" or where[2] not in ("inputs", "outputs"):
+        return ""
+    try:
+        action = raw["actions"][where[1]]
+        slot = action[where[2]][where[3]]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    if not isinstance(action, Mapping) or not isinstance(slot, Mapping):
+        return ""
+    return " (action {0!r}, {1} {2!r})".format(
+        action.get("id", "?"), where[2][:-1], slot.get("key", "?")
+    )
+
+
+def _check_output_texts(action: Action, slot: IOSpec, prefix: str) -> None:
+    """Amendment A9: label and caption are non-empty strings, the label one
+    line of at most MAX_OUTPUT_LABEL characters. The schema has already
+    refused any other type."""
+    where = prefix + "action {0!r}: output {1!r}: ".format(action.id, slot.key)
+    for name in ("label", "caption"):
+        value = getattr(slot, name)
+        if value is not None and not value:
+            raise ManifestError(
+                where + "{0} must be a non-empty string (leave the key out for "
+                "none)".format(name)
+            )
+    if slot.label is None:
+        return
+    if "\n" in slot.label or "\r" in slot.label:
+        raise ManifestError(
+            where + "label must be one line - it names the result in the list; "
+            "put the explanation in 'caption'"
+        )
+    if len(slot.label) > MAX_OUTPUT_LABEL:
+        raise ManifestError(
+            where + "label is {0} characters long; at most {1} are allowed - put the "
+            "explanation in 'caption'".format(len(slot.label), MAX_OUTPUT_LABEL)
+        )
 
 
 def _check_semantics(engine: Engine, path: Path) -> None:
@@ -436,18 +524,25 @@ def _check_semantics(engine: Engine, path: Path) -> None:
                         )
                     )
                 seen_keys.add(slot.key)
-                if slot_name == "output" and (slot.multiple or slot.optional):
+                # A9 (2026-11-24): an output may be 'optional' (the engine may
+                # not write it - no missing-output warning); never 'multiple'.
+                if slot_name == "output" and slot.multiple:
                     raise ManifestError(
                         prefix
-                        + "action {0!r}: output {1!r} may not be 'multiple' or "
-                        "'optional'".format(action.id, slot.key)
+                        + "action {0!r}: output {1!r} may not be 'multiple'".format(
+                            action.id, slot.key
+                        )
                     )
-                if slot_name == "input" and slot.indexed:
-                    raise ManifestError(
-                        prefix
-                        + "action {0!r}: input {1!r}: 'indexed' applies to outputs "
-                        "only".format(action.id, slot.key)
-                    )
+                if slot_name == "input":
+                    for name in _OUTPUT_ONLY_KEYS:
+                        if getattr(slot, name) not in (None, False):
+                            raise ManifestError(
+                                prefix
+                                + "action {0!r}: input {1!r}: {2!r} applies to "
+                                "outputs only".format(action.id, slot.key, name)
+                            )
+                else:
+                    _check_output_texts(action, slot, prefix)
 
     _check_command_template(engine, prefix)
 

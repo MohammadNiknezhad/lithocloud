@@ -197,14 +197,16 @@ def test_bad_engine_id_characters(tmp_path: Path) -> None:
         load_manifest(path)
 
 
-def test_output_may_not_be_optional(tmp_path: Path) -> None:
+def test_output_may_not_be_multiple(tmp_path: Path) -> None:
+    # Until A9 (2026-11-24) 'optional' was refused here too; an optional
+    # output is now allowed (tests/test_manifest_outputs.py).
     path = write_manifest(
         tmp_path / "e",
         "id: d\nname: N\nversion: \"1.0\"\n"
-        "actions: [{id: a, label: A, outputs: [{key: r, type: table, optional: true}]}]\n"
+        "actions: [{id: a, label: A, outputs: [{key: r, type: table, multiple: true}]}]\n"
         "run: {command: x}\n",
     )
-    with pytest.raises(ManifestError, match="may not be"):
+    with pytest.raises(ManifestError, match="output 'r' may not be 'multiple'"):
         load_manifest(path)
 
 
