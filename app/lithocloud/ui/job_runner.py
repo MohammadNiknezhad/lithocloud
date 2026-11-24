@@ -385,7 +385,12 @@ class JobRunner(QObject):
         outputs_summary: list[str] = []
         registered: list[Artifact] = []
         if ok:
-            registered, problems = self._register_outputs(job)
+            try:
+                registered, problems = self._register_outputs(job)
+            except Exception as exc:  # noqa: BLE001 - never leave the queue stuck
+                registered, problems = [], [
+                    "the outputs could not be registered - {0!r}".format(exc)
+                ]
             outputs_summary = [a.artifact_id for a in registered]
             for line in problems:
                 self.job_log.emit("WARNING: " + line)
@@ -465,7 +470,7 @@ class JobRunner(QObject):
                 mapping = json.load(handle)
             if not isinstance(mapping, dict):
                 raise ValueError("must be an object of {output_key: [files]}")
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             problems.append("unreadable {0} - {1}".format(OUTPUTS_NAME, exc))
             return [], problems
 

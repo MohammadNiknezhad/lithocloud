@@ -46,6 +46,15 @@ actions:
     outputs:
       - {key: kept, type: table}
       - {key: extra, type: table, optional: true}
+  - id: odd_keys
+    label: Writes an indexed key with a superscript digit
+    outputs:
+      - {key: kept, type: table}
+      - {key: scan, type: table, indexed: true, optional: true}
+  - id: deep
+    label: Writes an outputs.json nested too deep to read
+    outputs:
+      - {key: kept, type: table}
   - id: bad_values
     label: Gives outputs that are not paths
     outputs:
@@ -62,13 +71,17 @@ STUB_SCRIPT = """\
 import json, sys
 from pathlib import Path
 action, run_dir = sys.argv[1], Path(sys.argv[2])
-if action in ("some", "indexed", "empty_list", "bad_values"):
+if action == "deep":
+    (run_dir / "outputs.json").write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+elif action in ("some", "indexed", "empty_list", "bad_values", "odd_keys"):
     (run_dir / "kept.csv").write_text("a,b\\n1,2\\n", encoding="utf-8")
     mapping = {"kept": ["kept.csv"]}
     if action == "empty_list":
         mapping["extra"] = []
     if action == "bad_values":
         mapping.update({"extra": 1, "weird": [None], "scan1": {"file": "kept.csv"}})
+    if action == "odd_keys":
+        mapping["scan\\u00b2"] = ["kept.csv"]
     (run_dir / "outputs.json").write_text(json.dumps(mapping), encoding="utf-8")
 """
 
@@ -149,6 +162,27 @@ def test_outputs_that_are_not_paths_are_warnings_and_the_queue_goes_on(qtbot, tm
     (run_dir,) = (workspace / "runs").iterdir()
     assert is_done(run_dir)
     assert [a.artifact_id.split("__")[1] for a in scan_project(workspace)] == ["kept"]
+
+
+def test_an_indexed_key_with_a_superscript_digit_is_not_the_slots(qtbot, tmp_path: Path) -> None:
+    """Review REG-CORRECTNESS-8 (there before A9): 'scan\u00b2' passed
+    str.isdigit(), then int() raised and the queue stalled."""
+    ok, lines, workspace = run_stub(qtbot, tmp_path, "odd_keys")
+    assert ok
+    assert warnings(lines) == [
+        "WARNING: outputs.json names 'scan\u00b2', which the manifest does not declare"
+    ]
+    (run_dir,) = (workspace / "runs").iterdir()
+    assert is_done(run_dir)
+
+
+def test_an_outputs_json_too_deep_to_read_is_a_warning(qtbot, tmp_path: Path) -> None:
+    ok, lines, workspace = run_stub(qtbot, tmp_path, "deep")
+    assert ok
+    (line,) = warnings(lines)
+    assert line.startswith("WARNING: unreadable outputs.json - ")
+    (run_dir,) = (workspace / "runs").iterdir()
+    assert is_done(run_dir)
 
 
 def test_the_run_still_completes(qtbot, tmp_path: Path) -> None:

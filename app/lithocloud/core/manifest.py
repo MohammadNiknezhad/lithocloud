@@ -236,7 +236,9 @@ class IOSpec:
         if not self.indexed or not output_key.startswith(self.key):
             return False
         suffix = output_key[len(self.key):]
-        return suffix.isdigit()
+        # ASCII digits only, and a sane length: str.isdigit() also accepts
+        # '\u00b2' and the like, which int() refuses (review REG-CORRECTNESS-8)
+        return suffix.isascii() and suffix.isdigit() and len(suffix) <= 18
 
 
 @dataclass(frozen=True)
@@ -447,8 +449,9 @@ def _check_output_texts(action: Action, slot: IOSpec, prefix: str) -> None:
             )
     if slot.label is None:
         return
-    # any line break Python knows (U+2028 too), not only \n and \r - Qt
-    # draws them all as a new line (review MANIFEST-3)
+    # one line by every reading: \n, \r and U+2028 break a Qt label or tree
+    # row; U+2029, U+0085, VT and FF (str.splitlines() splits on them too)
+    # are refused with them (review MANIFEST-3)
     if len(slot.label.splitlines()) > 1:
         raise ManifestError(
             where + "label must be one line - it names the result in the list; "

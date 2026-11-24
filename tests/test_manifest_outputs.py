@@ -144,8 +144,9 @@ def test_a_label_over_the_limit_is_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("escape", ["\\n", "\\r", "\\L", "\\P", "\\N"])
 def test_a_label_on_two_lines_is_refused(tmp_path: Path, escape: str) -> None:
-    """\\L is U+2028 in YAML, \\P U+2029, \\N U+0085: Qt draws each as a
-    new line (review MANIFEST-3)."""
+    """\\L is U+2028 in YAML, \\P U+2029, \\N U+0085. \\n, \\r and U+2028
+    break a Qt row; the others are refused with them so a label is one line
+    by every reading (review MANIFEST-3)."""
     message = refused(tmp_path, '{key: r, type: table, label: "Two' + escape + 'lines"}')
     assert "action 'a': output 'r': label must be one line" in message
 
@@ -176,6 +177,15 @@ def test_the_texts_and_first_apply_to_outputs_only(tmp_path: Path, entry: str) -
     message = refused(tmp_path, "{key: r, type: table}", inputs="{key: c, type: table, " + entry + "}")
     name = entry.split(":")[0]
     assert "action 'a': input 'c': '{0}' applies to outputs only".format(name) in message
+
+
+@pytest.mark.parametrize("key, matches", [
+    ("scan1", True), ("scan0042", True), ("scan", False), ("scan\u00b2", False),
+    ("scan\u0661", False), ("scan" + "9" * 19, False), ("scanx1", False),
+])
+def test_an_indexed_slot_takes_ascii_numbers_only(key: str, matches: bool) -> None:
+    """Review REG-CORRECTNESS-8: '\u00b2' passed str.isdigit() and broke int()."""
+    assert IOSpec(key="scan", type="table", indexed=True).matches(key) is matches
 
 
 def test_indexed_on_an_input_keeps_its_message(tmp_path: Path) -> None:
