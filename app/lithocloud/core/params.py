@@ -37,6 +37,8 @@ __all__ = [
     "FIELD_TYPES",
     "PARAMS_SCHEMA_VERSION",
     "PRESET_FIELD_KEY",
+    "REQUIRABLE_TYPES",
+    "REQUIRED_CONFIRM",
     "SUPPORTED_PARAMS_VERSIONS",
     "VIRTUAL_FIELDS",
     "ParamField",
@@ -55,7 +57,8 @@ PARAMS_SCHEMA_VERSION = 2
 SUPPORTED_PARAMS_VERSIONS = (1, 2)
 #: ``choice_labels`` (2026-09-24, ricp 0.5.0 coarse selectors) is a v2 key too:
 #: display text per choice, while the saved value stays the engine's own.
-_V2_KEYS = ("group", "collapsed", "visible_when", "choice_labels")
+#: ``required`` / ``required_note`` (amendment A13, 2026-11-24) as well.
+_V2_KEYS = ("group", "collapsed", "visible_when", "choice_labels", "required", "required_note")
 
 #: Closed list of widget types. v1: float, int, str, bool, choice.
 #: ``edge_list`` (2026-09-21, ricp projects): a list of ``[fixed, moving]``
@@ -79,6 +82,13 @@ FIELD_TYPES: tuple[str, ...] = (
 )
 
 _NUMERIC = ("float", "int")
+
+#: Amendment A13 (2026-11-24): the types whose value can be empty - text
+#: after trimming, or a list with no row - and so may carry ``required``. A
+#: number's spin box, a bool's tick and a choice's combo always hold a value.
+REQUIRABLE_TYPES: tuple[str, ...] = ("str", "edge_list", "xyz_list", "indexed_xyz_list")
+#: ``"required": "confirm"`` - the field should be filled: Run asks once.
+REQUIRED_CONFIRM = "confirm"
 
 #: Amendment A4 (2026-11-09): the current preset's NAME is a *virtual* field -
 #: no widget, never part of values() - that ``visible_when`` may name as its
@@ -154,6 +164,12 @@ class ParamField:
     #: schema v2 - 'choice' only: the text shown for each choice, in the same
     #: order. Display only: the value saved and passed on is the choice itself.
     choice_labels: tuple[str, ...] | None = None
+    #: schema v2, amendment A13 - False, True (must be filled: Run does not
+    #: start while it is empty) or "confirm" (should be filled: Run asks once)
+    required: bool | str = False
+    #: schema v2, A13 - with "confirm" only: why the field is needed and when
+    #: it may stay empty, one sentence from the engine
+    required_note: str | None = None
 
     @property
     def uses_v2(self) -> bool:
@@ -162,7 +178,29 @@ class ParamField:
             or self.collapsed
             or self.visible_when is not None
             or self.choice_labels is not None
+            or bool(self.required)
+            or self.required_note is not None
         )
+
+    @property
+    def must_fill(self) -> bool:
+        """``required: true`` - Run does not start while it is empty (A13)."""
+        return self.required is True
+
+    @property
+    def should_fill(self) -> bool:
+        """``required: "confirm"`` - Run asks once while it is empty (A13)."""
+        return self.required == REQUIRED_CONFIRM
+
+    def is_empty(self, value: Any) -> bool:
+        """Whether *value* is this field's empty value: text that is blank
+        after trimming, or a list with no row. A type that cannot be empty
+        never is (A13)."""
+        if self.type == "str":
+            return not isinstance(value, str) or not value.strip()
+        if self.type in REQUIRABLE_TYPES:
+            return not value
+        return False
 
     def label_for(self, choice: Any) -> str:
         """The text a form shows for *choice* (its label, else ``str(choice)``)."""
@@ -192,6 +230,8 @@ class ParamField:
             "collapsed",
             "visible_when",
             "choice_labels",
+            "required",
+            "required_note",
         }
         if unknown:
             raise ParamsError(
@@ -286,6 +326,35 @@ class ParamField:
         if not isinstance(label, str) or not label:
             raise ParamsError("{0}: 'label' must be a non-empty string".format(where))
 
+        # A13: required / required_note
+        required = data.get("required", False)
+        if not (isinstance(required, bool) or required == REQUIRED_CONFIRM):
+            raise ParamsError(
+                "{0}: field {1!r}: 'required' must be true, false or \"confirm\", got "
+                "{2!r}".format(where, key, required)
+            )
+        if required and ftype not in REQUIRABLE_TYPES:
+            raise ParamsError(
+                "{0}: field {1!r}: 'required' is not allowed on a {2} field - its widget "
+                "always holds a value; it applies to {3}".format(
+                    where, key, ftype, ", ".join(REQUIRABLE_TYPES)
+                )
+            )
+        required_note = data.get("required_note")
+        if required_note is not None:
+            if required != REQUIRED_CONFIRM:
+                raise ParamsError(
+                    "{0}: field {1!r}: 'required_note' goes with \"required\": "
+                    "\"confirm\" only - it is shown when Run asks".format(where, key)
+                )
+            if not isinstance(required_note, str) or not required_note.strip():
+                raise ParamsError(
+                    "{0}: field {1!r}: 'required_note' must be a non-empty sentence".format(
+                        where, key
+                    )
+                )
+            required_note = required_note.strip()
+
         field = cls(
             key=key,
             label=label,
@@ -299,6 +368,8 @@ class ParamField:
             collapsed=collapsed,
             visible_when=visible_when,
             choice_labels=choice_labels,
+            required=required,
+            required_note=required_note,
         )
         # A default that its own field would reject is always a bug.
         try:
@@ -330,6 +401,10 @@ class ParamField:
             out["collapsed"] = True
         if self.visible_when is not None:
             out["visible_when"] = self.visible_when.to_dict()
+        if self.required:
+            out["required"] = self.required
+        if self.required_note is not None:
+            out["required_note"] = self.required_note
         return out
 
     # -- validation ------------------------------------------------------- #
@@ -566,6 +641,20 @@ class ParamSpec:
         controller = self.field(rule.field)
         current = values.get(rule.field, controller.default)
         return current in rule.values and self.is_visible(rule.field, values)
+
+    def empty_required(self, values: Mapping[str, Any], *, confirm: bool = False) -> tuple[ParamField, ...]:
+        """The fields, in file order, that must be filled (``required: true``;
+        with *confirm*, those that should be: ``"confirm"``) and are empty in
+        *values* - raw values plus the virtual ``preset``, as for
+        :meth:`is_visible`. A hidden field is never required (A13)."""
+        out: list[ParamField] = []
+        for item in self.fields:
+            wanted = item.should_fill if confirm else item.must_fill
+            if not wanted or not self.is_visible(item.key, values):
+                continue
+            if item.is_empty(values.get(item.key, item.default)):
+                out.append(item)
+        return tuple(out)
 
     # -- values ------------------------------------------------------------ #
 

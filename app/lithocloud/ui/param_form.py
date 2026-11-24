@@ -41,14 +41,23 @@ Presets (amendment A4, 2026-11-09): the engine panel applies a preset through
 the name feeds ``visible_when`` rules on the virtual field ``preset`` (no
 widget, never in :meth:`values`). :attr:`value_edited` reports an operator's
 edit so the panel can show "(modified)".
+
+Required fields (amendment A13, 2026-11-24): the label of a field marked
+``required`` (true or "confirm") is drawn in the brand's red shade and ends
+with " *"; while the field is empty its editor has a 1 px border in the
+brand red and its tooltip starts with "Needed." (true) or "Needed for most
+runs." (confirm) and the engine's note; the border goes as soon as it is
+filled. A collapsed group that holds an empty required field shows " *"
+after its title. A hidden field is never required. Colours: ``palette.py``.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -57,13 +66,14 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QSpinBox,
+    QTableWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from lithocloud.core import PRESET_FIELD_KEY, ParamField, ParamSpec
 
-from . import settings
+from . import palette, settings
 from .edge_list_widget import EdgeListWidget
 from .xyz_list_widget import XyzListWidget
 
@@ -76,6 +86,12 @@ _LIST_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list")
 _FLOAT_MIN, _FLOAT_MAX = -1e12, 1e12
 _INT_MIN, _INT_MAX = -2_000_000_000, 2_000_000_000
 _FLOAT_DECIMALS = 6
+
+#: A13: what a required field's label ends with, and the tooltip's lead while
+#: the field is empty
+REQUIRED_MARK = " *"
+NEEDED_TEXT = "Needed."
+NEEDED_FOR_MOST_TEXT = "Needed for most runs."
 
 
 class _FormLabel(QLabel):
@@ -123,6 +139,11 @@ class ParamForm(QWidget):
         self._preset_name: str | None = None
         #: True while set_values runs - programmatic changes are not edits
         self._applying = False
+        #: A13: the required fields, their editors' own tooltips, and which
+        #: of them are marked empty now
+        self._required_keys = [f.key for f in spec if f.required]
+        self._base_tips: dict[str, str] = {}
+        self._marked_empty: dict[str, bool] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -133,6 +154,9 @@ class ParamForm(QWidget):
             self._change_signal(self._widgets[key]).connect(self._refresh_visibility)
         for key, widget in self._widgets.items():
             self._edit_signal(widget).connect(lambda *_args, k=key: self._on_edited(k))
+        for key in self._required_keys:
+            self._base_tips[key] = self._widgets[key].toolTip()
+            self._edit_signal(self._widgets[key]).connect(self._refresh_required)
         self._refresh_visibility()
 
     # ------------------------------------------------------------------ #
@@ -195,8 +219,11 @@ class ParamForm(QWidget):
                 widget.setToolTip(field.help)
             self._widgets[field.key] = widget
             self._row_layout[field.key] = form
-            label = _FormLabel(field.label, contents)
+            text = field.label + (REQUIRED_MARK if field.required else "")
+            label = _FormLabel(text, contents)
             label.setWordWrap(True)
+            if field.required:
+                label.setStyleSheet("color: {0};".format(palette.REQUIRED_LABEL))
             label.setBuddy(widget)              # what addRow(str, widget) did: accessible name, mnemonics
             form.addRow(label, widget)
         self._contents[group] = contents
@@ -223,6 +250,7 @@ class ParamForm(QWidget):
     def _on_section_toggled(self, group: str, expanded: bool) -> None:
         self._contents[group].setVisible(expanded)
         settings.set_section_collapsed(self._state_key, group, not expanded)
+        self._refresh_required()
 
     def _make_widget(self, field: ParamField) -> QWidget:
         if field.type == "float":
@@ -345,6 +373,76 @@ class ParamForm(QWidget):
             label = self._row_layout[field.key].labelForField(widget)
             if label is not None:
                 label.setVisible(shown)
+        self._refresh_required()
+
+    # -- required fields (amendment A13) ----------------------------------------- #
+
+    def empty_required(self, *, confirm: bool = False) -> list[ParamField]:
+        """The shown fields that must be filled (``required: true``; with
+        *confirm*, those that should be: "confirm") and are empty now, in
+        form order. A hidden field is never among them."""
+        return list(self._spec.empty_required(self._visibility_values(), confirm=confirm))
+
+    def is_marked_empty(self, key: str) -> bool:
+        """Whether *key*'s editor carries the empty-required border now."""
+        return self._marked_empty.get(key, False)
+
+    def editor(self, key: str) -> QWidget:
+        """The part of *key*'s widget that is the editor: the table of a list
+        field, the widget itself otherwise."""
+        widget = self._widgets[key]
+        table = widget.findChild(QTableWidget) if self._spec.field(key).type in _LIST_TYPES else None
+        return table if table is not None else widget
+
+    def group_of(self, key: str) -> str | None:
+        return self._spec.field(key).group
+
+    def reveal(self, key: str) -> QWidget:
+        """Open *key*'s group if it is collapsed and give its editor the
+        focus (a list field: its first entry box). Returns the focused widget,
+        for the caller to scroll to."""
+        group = self._spec.field(key).group
+        box = self._sections.get(group)
+        if box is not None and box.isCheckable() and not box.isChecked():
+            box.setChecked(True)
+        widget = self._widgets[key]
+        target = widget
+        if self._spec.field(key).type in _LIST_TYPES:
+            entries = [
+                child for child in widget.findChildren(QWidget)
+                if isinstance(child, (QAbstractSpinBox, QLineEdit))
+            ]
+            target = entries[0] if entries else widget
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+        return target
+
+    def _refresh_required(self, *_args) -> None:
+        """Border, tooltip and group marks for the values shown now."""
+        if not self._required_keys:
+            return
+        values = self._visibility_values()
+        empty = {f.key for f in self._spec.empty_required(values)}
+        empty |= {f.key for f in self._spec.empty_required(values, confirm=True)}
+        border = "{{0}} {{{{ border: 1px solid {0}; }}}}".format(palette.REQUIRED_BORDER)
+        for key in self._required_keys:
+            field = self._spec.field(key)
+            marked = key in empty
+            editor = self.editor(key)
+            editor.setStyleSheet(border.format(editor.metaObject().className()) if marked else "")
+            tip = self._base_tips.get(key, "")
+            if marked:
+                lead = NEEDED_TEXT if field.must_fill else NEEDED_FOR_MOST_TEXT
+                if field.required_note:
+                    lead += " " + field.required_note
+                tip = lead + ("\n\n" + tip if tip else "")
+            self._widgets[key].setToolTip(tip)
+            self._marked_empty[key] = marked
+        for group, box in self._sections.items():
+            if box is None:
+                continue
+            collapsed = box.isCheckable() and not box.isChecked()
+            hides_one = collapsed and any(f.key in empty for f in self._spec.fields_in(group))
+            box.setTitle(group + (REQUIRED_MARK if hides_one else ""))
 
     # -- values -------------------------------------------------------------- #
 

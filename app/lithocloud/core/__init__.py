@@ -58,6 +58,8 @@ from .manifest import (
 from .params import (
     FIELD_TYPES,
     PARAMS_SCHEMA_VERSION,
+    REQUIRABLE_TYPES,
+    REQUIRED_CONFIRM,
     SUPPORTED_PARAMS_VERSIONS,
     ParamField,
     ParamsError,
@@ -124,6 +126,8 @@ __all__ = [
     # params
     "FIELD_TYPES",
     "PARAMS_SCHEMA_VERSION",
+    "REQUIRABLE_TYPES",
+    "REQUIRED_CONFIRM",
     "SUPPORTED_PARAMS_VERSIONS",
     "ParamField",
     "ParamSpec",
