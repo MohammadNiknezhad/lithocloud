@@ -1322,18 +1322,18 @@ class PlanRefusal(AdapterError):
     """A refusal of the redo plan itself (R1, R3, R5) - not of a form value."""
 
 SAME_MISSING_MESSAGE = (
-    "Settings 'Same as the run being continued': the run being continued has no record of the settings it "
+    "Settings 'Same as the continued run': the run being continued has no record of the settings it "
     "was started with ({folder} holds neither form_values.json nor params.json - a run LithoCloud did not "
     "start). Choose 'This form' and fill the form."
 )
 SAME_OUTDATED_MESSAGE = (
-    "Settings 'Same as the run being continued': the settings recorded for the run being continued ({path}) "
+    "Settings 'Same as the continued run': the settings recorded for the run being continued ({path}) "
     "no longer fit this plug's form ({problem}) - a run made by an older plug. Choose 'This form' and fill "
     "the form."
 )
 #: added to a refusal of the settings a 'Same' redo took from the earlier run
 SAME_HINT = (
-    " (Settings 'Same as the run being continued' took this from the run being continued; choose 'This "
+    " (Settings 'Same as the continued run' took this from the run being continued; choose 'This "
     "form' to change it.)"
 )
 NOTHING_TO_DO_MESSAGE = (

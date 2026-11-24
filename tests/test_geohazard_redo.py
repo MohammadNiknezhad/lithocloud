@@ -397,6 +397,10 @@ def test_same_without_a_record_is_refused(tmp_path: Path) -> None:
         adapter.earlier_form_values(previous)
     assert str(caught.value) == adapter.SAME_MISSING_MESSAGE.format(folder=previous.parent)
     assert "Choose 'This form'" in str(caught.value)
+    choice = dict(zip(spec_for("redo_stage").field("settings").choices,
+                      spec_for("redo_stage").field("settings").choice_labels))[adapter.SETTINGS_SAME]
+    for message in (adapter.SAME_MISSING_MESSAGE, adapter.SAME_OUTDATED_MESSAGE, adapter.SAME_HINT):
+        assert "Settings '{0}'".format(choice) in message                 # named as the form shows it
 
 
 @pytest.mark.parametrize("change,problem", [
