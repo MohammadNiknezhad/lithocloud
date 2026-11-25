@@ -44,6 +44,7 @@ def test_the_example_params_file_validates(examples_dir: Path) -> None:
         "station_positions",
         "per_scan_positions",
         "excluded_sets",                     # A10 record_list (2026-11-25)
+        "scanner_position",                  # A10 number_tuple
     )
 
 

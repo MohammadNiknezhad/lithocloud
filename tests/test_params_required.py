@@ -10,11 +10,12 @@ from lithocloud.core import REQUIRABLE_TYPES, ParamsError, ParamSpec
 from lithocloud.core.params import ParamField
 
 DEFAULTS = {
-    "str": "", "edge_list": [], "xyz_list": [], "indexed_xyz_list": [], "record_list": [],
+    "str": "", "edge_list": [], "xyz_list": [], "indexed_xyz_list": [], "record_list": [], "number_tuple": None,
     "float": 0.0, "int": 0, "bool": False,
 }
 #: what a type needs besides its default (A10: a record_list declares its columns)
-EXTRA = {"record_list": {"columns": [{"key": "a", "label": "A", "type": "float"}]}}
+EXTRA = {"record_list": {"columns": [{"key": "a", "label": "A", "type": "float"}]},
+         "number_tuple": {"count": 2, "labels": ["A", "B"]}}
 
 
 def field(**extra) -> dict:
@@ -34,7 +35,7 @@ def refusal(*fields, version: int = 2) -> str:
 
 
 def test_the_requirable_types() -> None:
-    assert REQUIRABLE_TYPES == ("str", "edge_list", "xyz_list", "indexed_xyz_list", "record_list")
+    assert REQUIRABLE_TYPES == ("str", "edge_list", "xyz_list", "indexed_xyz_list", "record_list", "number_tuple")
 
 
 @pytest.mark.parametrize("ftype", REQUIRABLE_TYPES)

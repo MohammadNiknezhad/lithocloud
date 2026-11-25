@@ -15,6 +15,7 @@ edge_list        EdgeListWidget (two spin-boxes + table)
 xyz_list         XyzListWidget (X/Y/Z boxes + table)
 indexed_xyz_list XyzListWidget with a scan-index spin-box
 record_list      RecordListWidget (a table edited in place; A10)
+number_tuple     NumberTupleWidget (2 or 3 boxes that may be empty; A10)
 ================ =====================================================
 
 Defaults, min/max and help tooltips all come from the params JSON (the list
@@ -51,11 +52,12 @@ runs." (confirm) and the engine's note; the border goes as soon as it is
 filled. A collapsed group that holds an empty required field shows " *"
 after its title. A hidden field is never required. Colours: ``palette.py``.
 
-Record rows (amendment A10, 2026-11-25): a ``record_list`` widget may hold a
-cell its column cannot take - marked red as it is typed. :meth:`values` then
-raises the field's own ParamsError (field, row, column), and
-:meth:`problem_key` names the field, which the engine panel reveals so the
-first such cell gets the focus.
+Record rows and number tuples (amendment A10, 2026-11-25): a ``record_list``
+widget may hold a cell its column cannot take, a ``number_tuple`` some boxes
+filled and others empty - marked as they are typed. :meth:`values` then
+raises the field's own ParamsError (field, row, column; field and boxes),
+and :meth:`problem_key` names the field, which the engine panel reveals so
+the first such cell or box gets the focus.
 """
 
 from __future__ import annotations
@@ -83,15 +85,16 @@ from lithocloud.core import PRESET_FIELD_KEY, ParamField, ParamSpec
 
 from . import palette, settings
 from .edge_list_widget import EdgeListWidget
+from .number_tuple_widget import NumberTupleWidget
 from .record_list_widget import RecordListWidget
 from .xyz_list_widget import XyzListWidget
 
 #: Types whose help text is a hint label inside the widget, not a tooltip.
 _HINTED_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list", "record_list")
 #: Types whose widget speaks value() / set_value(list).
-_LIST_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list", "record_list")
+_LIST_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list", "record_list", "number_tuple")
 #: A10 types whose widget may hold what its field refuses (checked on Run)
-_TYPED_IN_PLACE = ("record_list",)
+_TYPED_IN_PLACE = ("record_list", "number_tuple")
 
 # QDoubleSpinBox needs finite bounds; the spec's min/max win when present.
 _FLOAT_MIN, _FLOAT_MAX = -1e12, 1e12
@@ -355,6 +358,11 @@ class ParamForm(QWidget):
             records.set_value(field.default)
             return records
 
+        if field.type == "number_tuple":
+            boxes = NumberTupleWidget(field, parent=self)
+            boxes.set_value(field.default)
+            return boxes
+
         # str
         edit = QLineEdit(self)
         edit.setText(str(field.default))
@@ -472,8 +480,8 @@ class ParamForm(QWidget):
             box.setChecked(True)
         widget = self._widgets[key]
         target = widget
-        if isinstance(widget, RecordListWidget):
-            target = widget.focus_target()           # the first problem cell, else the first cell
+        if isinstance(widget, (RecordListWidget, NumberTupleWidget)):
+            target = widget.focus_target()           # the first problem cell or box, else the first
             return target
         if self._spec.field(key).type in _LIST_TYPES:
             entries = [

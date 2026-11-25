@@ -40,6 +40,8 @@ EVERY_TYPE = {
         {"key": "sets", "label": "Sets", "type": "record_list", "default": [], "columns": [
             {"key": "id", "label": "Set", "type": "int", "min": 0, "optional": True},
             {"key": "dip", "label": "Dip", "type": "float", "min": 0, "max": 90}]},
+        {"key": "point", "label": "Point", "type": "number_tuple", "default": None, "count": 3,
+         "labels": ["E", "N", "Z"]},
     ],
 }
 #: a non-default value for each of them, as a form would hold it
@@ -53,6 +55,7 @@ EDITED = {
     "points": [[1.0, 2.0, 3.0], [607760.5, 5047840.25, -10.0]],
     "ties": [[2, 0.5, 0.25, 0.125], [0, 1.0, 1.0, 1.0]],
     "sets": [{"id": 2, "dip": 62.0}, {"dip": 10.5}],
+    "point": [607760.5, 5047840.25, -10.0],
 }
 
 

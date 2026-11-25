@@ -18,7 +18,7 @@ skip the wrapper. :func:`dump_params` always writes the versioned form.
 
 Field types: ``float``, ``int``, ``str``, ``bool``, ``choice`` (v1), plus
 ``edge_list``, ``xyz_list``, ``indexed_xyz_list`` and (amendment A10, schema
-v2) ``record_list`` - see :data:`FIELD_TYPES`.
+v2) ``record_list`` and ``number_tuple`` - see :data:`FIELD_TYPES`.
 
 Rule 2 of CLAUDE.md applies to these files: a ``default``, ``min`` or ``max``
 is part of an engine's numeric behaviour and may not be changed without
@@ -82,14 +82,21 @@ FIELD_TYPES: tuple[str, ...] = (
     "xyz_list",
     "indexed_xyz_list",
     "record_list",
+    "number_tuple",
 )
 
 #: Amendment A10 (2026-11-25): ``record_list`` - rows of named numbers, one
 #: object per row (``{"id": 3, "dip": 62.0}``), declared by ``columns`` (each
 #: an int or float column with optional bounds; a column may be optional, and
 #: an optional cell left empty is simply absent from its row). The empty list
-#: is a valid value - the field's "empty" for A13. The type needs schema v2.
-_V2_TYPES: tuple[str, ...] = ("record_list",)
+#: is a valid value - the field's "empty" for A13.
+#: ``number_tuple`` - two or three numbers in boxes of their own (``count``,
+#: ``labels``, optional ``min`` / ``max`` - one number for every box or a list,
+#: one per box - and ``browse``): a list of ``count`` numbers, or null while
+#: every box is empty (its "empty" for A13); some boxes filled and others
+#: empty is refused, naming the empty ones. Both types need schema v2.
+_V2_TYPES: tuple[str, ...] = ("record_list", "number_tuple")
+TUPLE_COUNTS: tuple[int, ...] = (2, 3)
 #: what a record_list column may declare
 _COLUMN_KEYS = frozenset({"key", "label", "type", "min", "max", "min_exclusive", "max_exclusive", "optional"})
 COLUMN_TYPES: tuple[str, ...] = ("int", "float")
@@ -99,7 +106,9 @@ _NUMERIC = ("float", "int")
 #: Amendment A13 (2026-11-24): the types whose value can be empty - text
 #: after trimming, or a list with no row - and so may carry ``required``. A
 #: number's spin box, a bool's tick and a choice's combo always hold a value.
-REQUIRABLE_TYPES: tuple[str, ...] = ("str", "edge_list", "xyz_list", "indexed_xyz_list", "record_list")
+REQUIRABLE_TYPES: tuple[str, ...] = (
+    "str", "edge_list", "xyz_list", "indexed_xyz_list", "record_list", "number_tuple",
+)
 #: ``"required": "confirm"`` - the field should be filled: Run asks once.
 REQUIRED_CONFIRM = "confirm"
 
@@ -319,6 +328,13 @@ class ParamField:
     required_note: str | None = None
     #: A10 - 'record_list' only: its columns, in display order
     columns: tuple[RecordColumn, ...] | None = None
+    #: A10 - 'number_tuple' only: how many boxes (2 or 3) and their labels;
+    #: its ``min`` / ``max`` are then tuples, one bound (or None) per box
+    count: int | None = None
+    labels: tuple[str, ...] | None = None
+    #: A10 - 'number_tuple' only: a Browse button that reads the first
+    #: numbers of a small text file
+    browse: bool = False
 
     @property
     def uses_v2(self) -> bool:
@@ -344,10 +360,14 @@ class ParamField:
 
     def is_empty(self, value: Any) -> bool:
         """Whether *value* is this field's empty value: text that is blank
-        after trimming, or a list with no row (a record_list too). A type
-        that cannot be empty never is (A13)."""
+        after trimming, a list with no row (a record_list too), or a
+        number_tuple's null. A type that cannot be empty never is (A13)."""
         if self.type == "str":
             return not isinstance(value, str) or not value.strip()
+        if self.type == "number_tuple":            # null, or boxes that are all empty
+            return value is None or (
+                isinstance(value, Sequence) and not isinstance(value, str) and all(item is None for item in value)
+            )
         if self.type in REQUIRABLE_TYPES:
             return not value
         return False
@@ -383,6 +403,9 @@ class ParamField:
             "required",
             "required_note",
             "columns",
+            "count",
+            "labels",
+            "browse",
         }
         if unknown:
             raise ParamsError(
@@ -464,18 +487,30 @@ class ParamField:
         else:
             columns = None
 
+        count, labels, browse = None, None, False
+        if ftype == "number_tuple":
+            count, labels, browse = _parse_tuple_shape(data, where="{0}: field {1!r}".format(where, key))
+        else:
+            for name in ("count", "labels", "browse"):
+                if name in data:
+                    raise ParamsError("{0}: {1!r} is only allowed for type 'number_tuple'".format(where, name))
+
         low, high = data.get("min"), data.get("max")
-        if ftype not in _NUMERIC and (low is not None or high is not None):
-            raise ParamsError(
-                "{0}: 'min'/'max' are only allowed for 'float' and 'int'".format(where)
-            )
-        for name, bound in (("min", low), ("max", high)):
-            if bound is not None and not isinstance(bound, (int, float)):
-                raise ParamsError("{0}: {1!r} must be a number".format(where, name))
-            if isinstance(bound, bool):
-                raise ParamsError("{0}: {1!r} must be a number".format(where, name))
-        if low is not None and high is not None and low > high:
-            raise ParamsError("{0}: min ({1}) is greater than max ({2})".format(where, low, high))
+        if ftype == "number_tuple":
+            assert count is not None
+            low, high = _parse_tuple_bounds(low, high, count, where="{0}: field {1!r}".format(where, key))
+        else:
+            if ftype not in _NUMERIC and (low is not None or high is not None):
+                raise ParamsError(
+                    "{0}: 'min'/'max' are only allowed for 'float', 'int' and 'number_tuple'".format(where)
+                )
+            for name, bound in (("min", low), ("max", high)):
+                if bound is not None and not isinstance(bound, (int, float)):
+                    raise ParamsError("{0}: {1!r} must be a number".format(where, name))
+                if isinstance(bound, bool):
+                    raise ParamsError("{0}: {1!r} must be a number".format(where, name))
+            if low is not None and high is not None and low > high:
+                raise ParamsError("{0}: min ({1}) is greater than max ({2})".format(where, low, high))
 
         help_text = data.get("help", "")
         if not isinstance(help_text, str):
@@ -530,6 +565,9 @@ class ParamField:
             required=required,
             required_note=required_note,
             columns=columns,
+            count=count,
+            labels=labels,
+            browse=browse,
         )
         # A default that its own field would reject is always a bug.
         try:
@@ -545,10 +583,15 @@ class ParamField:
             "type": self.type,
             "default": self.default,
         }
+        if self.count is not None:
+            out["count"] = self.count
+            out["labels"] = list(self.labels or ())
         if self.min is not None:
-            out["min"] = self.min
+            out["min"] = list(self.min) if isinstance(self.min, tuple) else self.min
         if self.max is not None:
-            out["max"] = self.max
+            out["max"] = list(self.max) if isinstance(self.max, tuple) else self.max
+        if self.browse:
+            out["browse"] = True
         if self.columns is not None:
             out["columns"] = [column.to_dict() for column in self.columns]
         if self.choices is not None:
@@ -589,6 +632,9 @@ class ParamField:
         if self.type == "record_list":
             assert self.columns is not None  # guaranteed by from_dict
             return _check_record_list(self.label, self.columns, value)
+
+        if self.type == "number_tuple":
+            return _check_number_tuple(self, value)
 
         if self.type == "bool":
             if not isinstance(value, bool):
@@ -687,6 +733,91 @@ def _check_record_list(name: str, columns: Sequence[RecordColumn], value: Any) -
                 raise ParamsError("{0}: row {1}, {2}: {3}".format(name, number, column.label, problem))
             clean[column.key] = column.coerce(cell)
         out.append(clean)
+    return out
+
+
+def _parse_tuple_shape(data: Mapping[str, Any], *, where: str) -> "tuple[int, tuple[str, ...], bool]":
+    """A number_tuple's ``count`` (2 or 3), ``labels`` (one per box) and ``browse``."""
+    count = data.get("count")
+    if isinstance(count, bool) or count not in TUPLE_COUNTS:
+        raise ParamsError("{0}: 'count' must be 2 or 3 (the number of boxes), got {1!r}".format(where, count))
+    labels = data.get("labels")
+    if (
+        not isinstance(labels, list)
+        or len(labels) != count
+        or any(not isinstance(text, str) or not text.strip() for text in labels)
+    ):
+        raise ParamsError(
+            "{0}: 'labels' must list {1} non-empty labels, one per box, got {2!r}".format(where, count, labels)
+        )
+    browse = data.get("browse", False)
+    if not isinstance(browse, bool):
+        raise ParamsError("{0}: 'browse' must be true or false, got {1!r}".format(where, browse))
+    return count, tuple(labels), browse
+
+
+def _parse_tuple_bounds(low: Any, high: Any, count: int, *, where: str):
+    """A number_tuple's ``min`` / ``max``: one number for every box or a list
+    of *count* numbers; returned as tuples, one bound per box (or None)."""
+    def one(name: str, bound: Any) -> "tuple[Any, ...] | None":
+        if bound is None:
+            return None
+        if _is_number(bound) and math.isfinite(bound):
+            return (bound,) * count
+        if (
+            isinstance(bound, list)
+            and len(bound) == count
+            and all(_is_number(item) and math.isfinite(item) for item in bound)
+        ):
+            return tuple(bound)
+        raise ParamsError(
+            "{0}: {1!r} must be a number (for every box) or a list of {2} numbers (one per box), got "
+            "{3!r}".format(where, name, count, bound)
+        )
+
+    lows, highs = one("min", low), one("max", high)
+    if lows is not None and highs is not None:
+        for index, (a, b) in enumerate(zip(lows, highs)):
+            if a > b:
+                raise ParamsError("{0}: box {1}: min ({2}) is greater than max ({3})".format(where, index + 1, a, b))
+    return lows, highs
+
+
+def _check_number_tuple(field: "ParamField", value: Any) -> "list[float] | None":
+    """The check of a ``number_tuple`` value: null (every box empty), or a list
+    of ``count`` finite numbers inside their boxes' bounds. A list with some
+    boxes empty (None) is refused, naming the empty ones; a message names the
+    field (its label) and the box (its label)."""
+    name, labels = field.label, field.labels or ()
+    count = len(labels)
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or len(value) != count:
+        raise ParamsError(
+            "{0}: expected {1} numbers ({2}) or null, got {3!r}".format(name, count, ", ".join(labels), value)
+        )
+    empty = [labels[index] for index, item in enumerate(value) if item is None]
+    if len(empty) == count:
+        return None
+    if empty:
+        raise ParamsError(
+            "{0}: fill all {1} boxes ({2}) or none - {3} {4} empty".format(
+                name, count, ", ".join(labels), " and ".join(empty), "is" if len(empty) == 1 else "are"
+            )
+        )
+    out: list[float] = []
+    for index, item in enumerate(value):
+        box = labels[index]
+        if not _is_number(item):
+            raise ParamsError("{0}: {1}: expected a number, got {2!r}".format(name, box, item))
+        if not math.isfinite(item):
+            raise ParamsError("{0}: {1}: expected a finite number, got {2!r}".format(name, box, item))
+        number = float(item)
+        if isinstance(field.min, tuple) and field.min[index] is not None and number < field.min[index]:
+            raise ParamsError("{0}: {1}: {2} is below the minimum {3}".format(name, box, number, field.min[index]))
+        if isinstance(field.max, tuple) and field.max[index] is not None and number > field.max[index]:
+            raise ParamsError("{0}: {1}: {2} is above the maximum {3}".format(name, box, number, field.max[index]))
+        out.append(number)
     return out
 
 

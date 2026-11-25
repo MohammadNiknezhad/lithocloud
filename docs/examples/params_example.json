@@ -73,6 +73,16 @@
         {"key": "dip_direction", "label": "Dip direction (deg)", "type": "float", "min": 0, "max": 360, "max_exclusive": true}
       ],
       "help": "record_list (A10, 2026-11-25; needs \"version\": 2): rows of named numbers, one object per row, e.g. [{\"id\": 3, \"dip\": 62.0, \"dip_direction\": 135.0}]. Each column is an int or float with optional bounds (min_exclusive / max_exclusive make min / max exclusive); an optional column left empty is absent from its row."
+    },
+    {
+      "key": "scanner_position",
+      "label": "Scanner position",
+      "type": "number_tuple",
+      "default": null,
+      "count": 3,
+      "labels": ["E", "N", "Z"],
+      "browse": true,
+      "help": "number_tuple (A10, 2026-11-25; needs \"version\": 2): count 2 or 3 numbers in boxes that may be empty - a list of count numbers, or null while every box is empty (some filled and others empty is refused on Run). Optional min / max: one number for every box or a list, one per box. browse: true adds Browse..., which takes the first count numbers of the first line of a small text file that starts with a number."
     }
   ]
 }
