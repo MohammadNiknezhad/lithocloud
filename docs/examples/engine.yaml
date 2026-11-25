@@ -76,6 +76,12 @@ actions:
     #   fields: {state: state, stage: phase, step: activity, fraction: fraction}
     #   terminal: [done, error]       # polling stops at these states
     #   stages: [voxelise, write]     # optional: "stage i of n"
+    # Optional (amendment A11): the engine's own check before a run, and its
+    # reader of a config file - command templates like run.command, run by
+    # the studio in a fresh {run_dir}; they answer in preflight.json /
+    # import.json there. See docs/architecture.md section 23.
+    # preflight: "{python} -m voxel check --params {params_file} --out {run_dir}"
+    # import_config: "{python} -m voxel import --file {json_file} --out {run_dir}"
 
   # -- several inputs, one of them optional, one multi-valued ---------------
   - id: compare

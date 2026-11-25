@@ -780,3 +780,143 @@ Code: `core/params.py` (`RecordColumn`, the checks), `ui/record_list_widget.py`,
 `ui/number_tuple_widget.py`, `ui/flow_layout.py`, `ui/param_form.py`,
 `ui/engine_panel.py`. The `_demo` engine's `fields` action shows both types,
 one of them required, with a preset that sets them.
+
+## 23. Amendment A11 (2026-11-25) — pre-flight, config view, export / import
+
+**Problem.** An engine knows what will make a run fail long before it fails -
+a reference point far from the cloud, settings its loader refuses together,
+a cloud too large for the memory - but the shell started the run blind, and
+the operator learnt it minutes later from the log. Nor could the config an
+engine builds from the form be seen before a run, saved, or read back.
+
+**Decision (spec `docs/specs/engine-geohazard-v2.md` §2.6; gap analysis
+§10.2; session V8).** The engine checks, builds and reads its own config;
+the shell runs two commands the action declares and shows what they answer.
+It learns no engine word. An action that declares neither behaves exactly as
+before.
+
+**Manifest** (per action, both optional and independent):
+
+```yaml
+    preflight: "{python} adapter.py check --params {params_file} --out {run_dir}"
+    import_config: "{python} adapter.py import --file {json_file} --out {run_dir}"
+```
+
+Rendered like `run.command` - the same placeholders `{python}`, `{action}`,
+`{params_file}`, `{run_dir}`, `{input:<slot>}`, the template split on
+whitespace first so a path with spaces stays one argument - plus
+`{json_file}`, in `import_config` only. Refused when the manifest loads,
+naming the action and the key: an unknown placeholder; `{json_file}` in
+`preflight`, or missing from `import_config`; a template without
+`{run_dir}` (the command answers in that folder); `{params_file}` in an
+action without params; `import_config` in an action without params (an
+import fills the form); an `{input:<k>}` that is not an input of this action
+(the template belongs to one action, unlike the shared `run.command`); a
+`multiple` input inside a larger token; a blank template.
+
+**The call.** Each call gets a fresh scratch folder,
+`<workspace>/.lithocloud/checks/<kind>-<random>` (kind `preflight`,
+`preview` or `import`): that is `{run_dir}`. `{params_file}` - written only
+when the template uses it - is the form's values exactly as a run writes
+them, the `"preset"` key of A4 included; the inputs are passed as for a run;
+the cwd is the engine's. The command runs without freezing the window (a
+`QProcess`; its stdin is closed, so a command that asks a question fails at
+once). It may take 60 s; then its process tree is killed and the call could
+not run. Cancel kills the process tree, as a run's Cancel does. The folder
+is removed when the call ends, once the process has exited (a preview first
+reads the config file's bytes); a folder Windows still holds is tried again
+a second later, and one left behind (the studio was killed) is removed by a
+later call, or when the project opens, once it is a day old - never a second
+studio's live folder.
+
+**The contract** - one UTF-8 JSON file the command writes into `{run_dir}`
+before it exits 0:
+
+```json
+preflight.json  {"ok": true, "errors": [], "notes": ["..."],
+                 "warnings": [{"text": "...", "fix": {"label": "...", "set": {"rows": 1000}}}],
+                 "config_file": "config.json"}
+import.json     {"values": {"rows": 1000}, "notes": ["..."]}     or     {"error": "..."}
+```
+
+* Unknown keys are ignored; `null` is the same as a key left out; texts are
+  non-empty; a fix's label is one line. `ok` must agree with `errors`: false
+  with at least one error, true with none (Mohammad, 2026-11-25).
+  `config_file` is a path inside the folder (no absolute path, no `..`, no
+  `:`).
+* A missing or malformed file - not UTF-8, larger than 4 MB, not JSON, NaN,
+  a number too large for a float, a key given twice, a lone surrogate, a
+  wrong shape - a non-zero exit (an `adapter_error.txt` the command left
+  gives its first line), a timeout, or a command that cannot start: "the
+  check could not run", with one line saying why - never an exception.
+  **Errors win** (Mohammad, 2026-11-25): when `ok` is false and `errors` is
+  a good list, the errors stand even if the rest of the file is malformed -
+  the run stays blocked and the malformed part is named.
+* A fix's `set` and an import's `values` are checked against the action's
+  params like a preset's values, and against the form's widgets: a number a
+  spin box cannot hold (outside its range, or with more decimals than it
+  shows) or a text longer than its box takes is refused too - nothing is
+  ever clamped or rounded silently (Mohammad, 2026-11-25). A fix that fails
+  is not offered and its warning says why; an import that fails is refused
+  whole, every bad key named (Mohammad, 2026-11-25). An import's `"preset"` -
+  the shell's own record key in a run's params.json - is dropped (Mohammad,
+  2026-11-25).
+
+**Run** (an action with `preflight`): unchosen inputs → the params check →
+A13 (with its "confirm" question) → the pre-flight → the run. While the
+check runs, a busy line beside Run reads "Checking before the run..." with a
+Cancel; the engine list, the action and the form are locked, and a finished
+job's refresh of the form waits until the check is over. Then:
+
+* **errors**: one dialog listing them - plain text, unchanged, monospace when
+  a text has several lines - with only Close; the run does not start;
+* **warnings**: one dialog listing them, a button with the fix's label under
+  each warning that has one; Run anyway and Cancel (Cancel the default while
+  a warning remains). A fix applies its values over the current form as an
+  edit - the other fields keep what they hold; "(modified)" and A5 as for a
+  manual edit - then Run's gate again (a fix that empties a required field
+  closes the dialog with "Fill first", as Run would), then the check again
+  by itself, and the dialog shows the new result (clean: "no warnings
+  remain", Run anyway the default). Closing the dialog while it checks again
+  cancels that check; the fix stays in the form;
+* **neither**: the run starts at once; the notes go to the log;
+* **could not run**: one line saying why, with Run anyway and Cancel (Cancel
+  the default) - the engine's own checks still apply; the command's last
+  output lines go to the log.
+
+The run then starts exactly as before, with the values that were checked;
+nothing from the check is passed to it. Closing the window stops a running
+check.
+
+**Config view.** An action with `preflight` gets **Preview config**: the
+same check, into a `preview-` folder, then a window showing, read-only, the
+file `config_file` names - monospace, as written (UTF-8 without its BOM,
+else the locale's encoding with replacement characters; the first 2 M
+characters) - above the check's errors, warnings (a fix's label as text) and
+notes. **Export...** writes that file's bytes, unchanged, where the operator
+chooses - never re-serialised: the bytes were read once, when the check
+ended (a file over 16 MB is neither shown nor exported). With no config
+file, or one the check names but did not write, the view says so and Export
+is off. A preview that could not run, or was cancelled, is one status line.
+
+**Import.** An action with `import_config` gets **Import...**: the operator
+picks a file and the command runs with `{json_file}`. `values` are applied
+with `set_values` - a full replacement, like choosing a preset: a field they
+do not name takes its params default - the preset row reads "<name>
+(modified)", and the engine's notes come in a small dialog. `error` is shown
+unchanged and nothing changes. Values the params or the form refuse: one
+dialog naming each, and nothing changes. Could not run or cancelled: one
+status line, nothing changed.
+
+Preview and Import need only what their template uses (Mohammad,
+2026-11-25): an input it names must be chosen (unless optional), and the
+form must pass its check only when the template writes `{params_file}`; A13
+never stops them. Both are enabled when Run would be, never while a command
+runs.
+
+Code: `core/manifest.py` (the keys, their rules, `render_action_argv`),
+`core/engine_check.py` (scratch folders, the files, both contracts),
+`ui/engine_command.py`, `ui/check_dialogs.py`, `ui/config_view.py`,
+`ui/engine_panel.py`, `ui/param_form.py` (`apply_values`, `unfit`),
+`ui/job_runner.py` (`write_params_file`). The `_demo` engine's `check`
+action shows every case.

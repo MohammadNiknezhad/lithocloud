@@ -249,3 +249,65 @@ the empty boxes). `min` / `max` are one number for every box or a list with
 one per box; `browse: true` adds Browse..., which reads the first numbers of
 the first line of a small text file whose first word is a number. Both types
 check presets and defaults the same way, and both can be `required`.
+
+## Checking before a run and showing the config (amendment A11, 2026-11-25)
+
+An engine can check the form before a run starts, show the config a run
+would get, and read a config file back into the form. Declare a command for
+each under the action in `engine.yaml` - both are optional:
+
+```yaml
+    preflight: "{python} adapter.py check --params {params_file} --out {run_dir}"
+    import_config: "{python} adapter.py import --file {json_file} --out {run_dir}"
+```
+
+The studio runs the command in a fresh folder (`{run_dir}`), with the form's
+values in `{params_file}` - exactly the params.json a run gets - and reads
+the one file the command writes there. Exit 0 once that file is written and
+say any problem inside it: a non-zero exit, a missing or malformed file, or
+more than 60 s means "the check could not run" (the operator may still run).
+A first line in `adapter_error.txt` is shown as the reason.
+
+`preflight.json`:
+
+```json
+{"ok": false,
+ "errors": ["The reference point is 40 km from the cloud."],
+ "warnings": [{"text": "9.6 M points may need 40 GB at stage 05.",
+               "fix": {"label": "Stop after 04_edges", "set": {"to_stage": "04_edges"}}}],
+ "notes": ["Checked 12 settings."],
+ "config_file": "config.json"}
+```
+
+`ok` is false exactly when there are errors. Errors stop the run; warnings
+are asked about (Run anyway / Cancel), and a fix's button sets its values in
+the form and runs the check again; notes go to the log. `config_file` names
+the config a run would get, in the folder: *Preview config* shows it and
+*Export...* saves it byte for byte. Every key but `ok` may be left out.
+`import.json`:
+
+```json
+{"values": {"to_stage": "04_edges", "seed": 42}, "notes": ["assume_yes was not read."]}
+```
+
+or `{"error": "Not a config file: ..."}`, which is shown as it is. The
+values must be keys of the action's params file and pass its checks (a run's
+`"preset"` key is ignored), or the whole import is refused; they replace the
+form like a preset. A ten-line check, stdlib only:
+
+```python
+import json, sys
+from pathlib import Path
+
+_, _, _, params_file, _, folder = sys.argv          # adapter.py check --params <file> --out <folder>
+params, out = json.loads(Path(params_file).read_text(encoding="utf-8")), Path(folder)
+errors = [] if params["message"].strip() else ["Message is empty."]
+warnings = [] if params["rows"] <= 1000 else [
+    {"text": "Many rows.", "fix": {"label": "Use 1000 rows", "set": {"rows": 1000}}}]
+(out / "config.json").write_text(json.dumps(params, indent=2), encoding="utf-8")
+answer = {"ok": not errors, "errors": errors, "warnings": warnings, "config_file": "config.json"}
+(out / "preflight.json").write_text(json.dumps(answer), encoding="utf-8")
+```
+
+The `_demo` engine's `check` action is a working example of both commands
+(`engines/_demo/demo_engine.py`, `preflight` and `import`).
