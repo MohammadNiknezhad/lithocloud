@@ -1280,6 +1280,9 @@ class EnginePanel(QWidget):
                 params = self._form.values()
             except ParamsError as exc:
                 self._status.setText(str(exc))
+                key = self._form.problem_key()          # A10: a cell typed in place
+                if key is not None:
+                    self._reveal(key)
                 return
 
             # A13, after the checks above: an empty required field stops the

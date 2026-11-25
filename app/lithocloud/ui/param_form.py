@@ -14,6 +14,7 @@ choice           QComboBox (``choice_labels`` = the text shown per choice)
 edge_list        EdgeListWidget (two spin-boxes + table)
 xyz_list         XyzListWidget (X/Y/Z boxes + table)
 indexed_xyz_list XyzListWidget with a scan-index spin-box
+record_list      RecordListWidget (a table edited in place; A10)
 ================ =====================================================
 
 Defaults, min/max and help tooltips all come from the params JSON (the list
@@ -49,6 +50,12 @@ brand red and its tooltip starts with "Needed." (true) or "Needed for most
 runs." (confirm) and the engine's note; the border goes as soon as it is
 filled. A collapsed group that holds an empty required field shows " *"
 after its title. A hidden field is never required. Colours: ``palette.py``.
+
+Record rows (amendment A10, 2026-11-25): a ``record_list`` widget may hold a
+cell its column cannot take - marked red as it is typed. :meth:`values` then
+raises the field's own ParamsError (field, row, column), and
+:meth:`problem_key` names the field, which the engine panel reveals so the
+first such cell gets the focus.
 """
 
 from __future__ import annotations
@@ -76,12 +83,15 @@ from lithocloud.core import PRESET_FIELD_KEY, ParamField, ParamSpec
 
 from . import palette, settings
 from .edge_list_widget import EdgeListWidget
+from .record_list_widget import RecordListWidget
 from .xyz_list_widget import XyzListWidget
 
 #: Types whose help text is a hint label inside the widget, not a tooltip.
-_HINTED_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list")
+_HINTED_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list", "record_list")
 #: Types whose widget speaks value() / set_value(list).
-_LIST_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list")
+_LIST_TYPES = ("edge_list", "xyz_list", "indexed_xyz_list", "record_list")
+#: A10 types whose widget may hold what its field refuses (checked on Run)
+_TYPED_IN_PLACE = ("record_list",)
 
 # QDoubleSpinBox needs finite bounds; the spec's min/max win when present.
 _FLOAT_MIN, _FLOAT_MAX = -1e12, 1e12
@@ -339,6 +349,12 @@ class ParamForm(QWidget):
             rows.set_value(field.default)
             return rows
 
+        if field.type == "record_list":
+            assert field.columns is not None  # guaranteed by ParamField.from_dict
+            records = RecordListWidget(field.columns, hint=field.help, parent=self)
+            records.set_value(field.default)
+            return records
+
         # str
         edit = QLineEdit(self)
         edit.setText(str(field.default))
@@ -456,6 +472,9 @@ class ParamForm(QWidget):
             box.setChecked(True)
         widget = self._widgets[key]
         target = widget
+        if isinstance(widget, RecordListWidget):
+            target = widget.focus_target()           # the first problem cell, else the first cell
+            return target
         if self._spec.field(key).type in _LIST_TYPES:
             entries = [
                 child for child in widget.findChildren(QWidget)
@@ -464,6 +483,20 @@ class ParamForm(QWidget):
             target = entries[0] if entries else widget
         target.setFocus(Qt.FocusReason.OtherFocusReason)
         return target
+
+    def problem_key(self) -> str | None:
+        """The first field, in file order as :meth:`values` checks them, whose
+        widget holds what the field refuses (an A10 widget typed in place);
+        None when there is none."""
+        raw = self._raw_values()
+        for field in self._spec:
+            if field.type not in _TYPED_IN_PLACE:
+                continue
+            try:
+                field.check(raw[field.key])
+            except Exception:  # noqa: BLE001 - ParamsError, or anything a typed cell can cause
+                return field.key
+        return None
 
     def _refresh_required(self, *_args) -> None:
         """Border, tooltip and group marks for the values shown now."""
