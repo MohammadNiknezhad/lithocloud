@@ -20,6 +20,8 @@ the form held back until the check is over. Errors stop the run; warnings
 are asked about, with the engine's one-click fixes; a clean check starts the
 run at once; a check that could not run says why and offers Run anyway. The
 run then starts exactly as before, with the values that were checked.
+"Preview config" runs the same check and shows the config file it names,
+read-only, with Export (``ui/config_view.py``).
 """
 
 from __future__ import annotations
@@ -74,8 +76,9 @@ from lithocloud.core import (
 )
 
 from .check_dialogs import BusyLine, PreflightDialog
+from .config_view import ConfigView
 from .engine_cards import ENGINE_ROLE, ICON_PATH_ROLE, configure_card_view
-from .engine_command import CommandOutcome, EngineCommand
+from .engine_command import CommandOutcome, EngineCommand, used_inputs, uses_params_file
 from .input_files import ExternalFile, dialog_filter, is_expected_extension
 from .job_runner import JobRequest
 from . import palette
@@ -98,6 +101,7 @@ BUSY_TEXTS = {
 }
 #: at most this many of a failed command's last output lines go to the log
 LOG_OUTPUT_LINES = 40
+PREVIEW_CONFIG = "Preview config"
 
 _NONE_LABEL = "(none)"
 
@@ -585,6 +589,7 @@ class EnginePanel(QWidget):
         #: checked (re-built after a fix) and the notes on the inputs
         self._flow: dict[str, Any] | None = None
         self._preflight_dialog: PreflightDialog | None = None
+        self._config_view: ConfigView | None = None
         #: set_artifacts while a command or its dialog was open: the rebuild
         #: waits until the flow is over, so the form being checked stays put
         self._rebuild_pending = False
@@ -623,6 +628,20 @@ class EnginePanel(QWidget):
         self._busy_cancel.setToolTip("Stop the engine's command; nothing starts.")
         self._busy_cancel.setVisible(False)
         self._busy_cancel.clicked.connect(self.cancel_command)
+        # A11: the engine's own commands, above Run - shown for an action
+        # that declares them
+        self._preview_button = QPushButton(PREVIEW_CONFIG, self)
+        self._preview_button.setObjectName("previewConfig")
+        self._preview_button.setToolTip(
+            "Run the engine's check and show the config a run would get, read-only."
+        )
+        self._preview_button.setVisible(False)
+        self._preview_button.clicked.connect(self.preview_config)
+        tools_row = QHBoxLayout()
+        tools_row.setContentsMargins(0, 0, 0, 0)
+        tools_row.addStretch(1)
+        tools_row.addWidget(self._preview_button)
+        self._tools_row = tools_row
         run_row = QHBoxLayout()
         run_row.setContentsMargins(0, 0, 0, 0)
         run_row.addWidget(self._fill_line, 3)
@@ -638,6 +657,7 @@ class EnginePanel(QWidget):
         layout.addWidget(self._action_combo)
         layout.addWidget(scroll, stretch=2)
         layout.addWidget(self._status)
+        layout.addLayout(tools_row)
         layout.addLayout(run_row)
 
         self._refresh_run_enabled()
@@ -700,6 +720,11 @@ class EnginePanel(QWidget):
     def preflight_dialog(self) -> "PreflightDialog | None":
         return self._preflight_dialog
 
+    @property
+    def config_view(self) -> "ConfigView | None":
+        """The config view on show, or None."""
+        return self._config_view
+
     def busy_text(self) -> str:
         """The busy line beside Run ('' when no command runs)."""
         return self._busy.text() if not self._busy.isHidden() else ""
@@ -719,6 +744,9 @@ class EnginePanel(QWidget):
         dialog, self._preflight_dialog = self._preflight_dialog, None
         if dialog is not None:
             dialog.reject()
+        view, self._config_view = self._config_view, None
+        if view is not None:
+            view.reject()
 
     def _flow_active(self) -> bool:
         return self._command is not None or self._preflight_dialog is not None
@@ -783,6 +811,8 @@ class EnginePanel(QWidget):
         try:
             if outcome.kind == "preflight":
                 self._on_preflight_outcome(outcome)
+            elif outcome.kind == "preview":
+                self._on_preview_outcome(outcome)
         finally:
             self.command_finished.emit(outcome)
             self._end_flow()
@@ -793,6 +823,71 @@ class EnginePanel(QWidget):
         self.log_message.emit("{0} could not run: {1}".format(what, outcome.reason))
         for line in outcome.output.splitlines()[-LOG_OUTPUT_LINES:]:
             self.log_message.emit(line)
+
+    def _command_values(self, action: Action, kind: str) -> "tuple[dict[str, Any] | None, dict[str, Any]] | None":
+        """What a Preview or Import command needs, or None (said in the
+        status line) - only what its template uses (Mohammad, 2026-11-25):
+        an input it names, unless optional; the form's values when it writes
+        {params_file}, so the form must pass its check. A13 never stops it."""
+        names = used_inputs(action, kind)
+        for key, picker in self._pickers.items():
+            if key in names and not picker.is_satisfied():
+                self._status.setText("Choose an artifact or a file for input {0!r} first.".format(key))
+                return None
+        inputs = {
+            key: picker.value()
+            for key, picker in self._pickers.items()
+            if key in names and picker.value() not in (None, [])
+        }
+        params = None
+        if uses_params_file(action, kind):
+            params = self._params_or_report()
+            if params is None:
+                return None
+        return params, inputs
+
+    # -- the config view (A11) ------------------------------------------------- #
+
+    def preview_config(self) -> None:
+        """'Preview config': the engine's check, then its config read-only."""
+        engine, action = self.current_engine(), self.current_action()
+        if engine is None or action is None or not action.preflight or self._flow_active():
+            return
+        prepared = self._command_values(action, "preview")
+        if prepared is None:
+            return
+        params, inputs = prepared
+        preset = self.current_preset()
+        self._status.setText("")
+        self._start_command(
+            "preview", engine, action, params=params,
+            preset=preset[0] if preset else None, inputs=inputs,
+        )
+
+    def _on_preview_outcome(self, outcome: CommandOutcome) -> None:
+        if outcome.status == "cancelled":
+            self._status.setText("The config preview was cancelled.")
+            return
+        if outcome.status == "failed":
+            self._status.setText("The config preview could not run: {0}".format(outcome.reason))
+            return
+        action = self.current_action()
+        view = ConfigView(
+            action.label if action is not None else "",
+            outcome.result,
+            outcome.config_bytes,
+            outcome.config_note,
+            start_dir=self._last_browse_dir,
+            parent=self,
+        )
+        view.finished.connect(lambda _code, v=view: self._on_config_view_closed(v))
+        self._config_view = view
+        view.open()
+
+    def _on_config_view_closed(self, view: ConfigView) -> None:
+        if view is self._config_view:
+            self._config_view = None
+        view.deleteLater()
 
     # -- the check before a run (A11) ---------------------------------------- #
 
@@ -1389,6 +1484,10 @@ class EnginePanel(QWidget):
         if self._command is not None:
             ready = False  # A11: an engine command runs - one at a time
         self._run_button.setEnabled(bool(ready))
+        # A11: Preview under Run's rule - a broken params or presets file
+        # would give the check values no run is ever given
+        self._preview_button.setVisible(bool(action is not None and action.preflight))
+        self._preview_button.setEnabled(bool(ready))
 
     # -- presets (amendment A4, 2026-11-09) ----------------------------------- #
 
@@ -1566,6 +1665,23 @@ class EnginePanel(QWidget):
         error (the status line names it, the field is shown - unless hidden)
         or an empty required field (A13: the "Fill first" line). No form:
         no values."""
+        params = self._params_or_report()
+        if params is None or self._form is None:
+            return params
+
+        # A13, after the checks above: an empty required field stops the
+        # run here
+        missing = self._form.empty_required()
+        self._set_fill_line(missing)
+        if missing:
+            self._reveal(missing[0].key)
+            return None
+        return params
+
+    def _params_or_report(self) -> "dict[str, Any] | None":
+        """The form's values, or None when its check refuses them: the status
+        line names the problem and the field is shown - unless hidden. No
+        form: no values."""
         if self._form is None:
             return {}
         try:
@@ -1579,14 +1695,6 @@ class EnginePanel(QWidget):
             self._status.setText(str(exc) + (" - " + hidden if hidden else ""))
             if key is not None and not hidden:
                 self._reveal(key)
-            return None
-
-        # A13, after the checks above: an empty required field stops the
-        # run here
-        missing = self._form.empty_required()
-        self._set_fill_line(missing)
-        if missing:
-            self._reveal(missing[0].key)
             return None
         return params
 
