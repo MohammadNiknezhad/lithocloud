@@ -21,7 +21,9 @@ are asked about, with the engine's one-click fixes; a clean check starts the
 run at once; a check that could not run says why and offers Run anyway. The
 run then starts exactly as before, with the values that were checked.
 "Preview config" runs the same check and shows the config file it names,
-read-only, with Export (``ui/config_view.py``).
+read-only, with Export (``ui/config_view.py``). "Import..." hands a file to
+the engine's ``import_config`` command and applies the values it returns as
+a whole new form, like a preset - or shows its refusal, changing nothing.
 """
 
 from __future__ import annotations
@@ -75,7 +77,7 @@ from lithocloud.core import (
     usable_input_entries,
 )
 
-from .check_dialogs import BusyLine, PreflightDialog
+from .check_dialogs import BusyLine, PreflightDialog, TextsDialog
 from .config_view import ConfigView
 from .engine_cards import ENGINE_ROLE, ICON_PATH_ROLE, configure_card_view
 from .engine_command import CommandOutcome, EngineCommand, used_inputs, uses_params_file
@@ -102,6 +104,7 @@ BUSY_TEXTS = {
 #: at most this many of a failed command's last output lines go to the log
 LOG_OUTPUT_LINES = 40
 PREVIEW_CONFIG = "Preview config"
+IMPORT = "Import..."
 
 _NONE_LABEL = "(none)"
 
@@ -590,6 +593,9 @@ class EnginePanel(QWidget):
         self._flow: dict[str, Any] | None = None
         self._preflight_dialog: PreflightDialog | None = None
         self._config_view: ConfigView | None = None
+        #: the file being imported, and the dialog of an import's notes or refusal
+        self._import_file: Path | None = None
+        self._import_dialog: TextsDialog | None = None
         #: set_artifacts while a command or its dialog was open: the rebuild
         #: waits until the flow is over, so the form being checked stays put
         self._rebuild_pending = False
@@ -637,9 +643,17 @@ class EnginePanel(QWidget):
         )
         self._preview_button.setVisible(False)
         self._preview_button.clicked.connect(self.preview_config)
+        self._import_button = QPushButton(IMPORT, self)
+        self._import_button.setObjectName("importConfig")
+        self._import_button.setToolTip(
+            "Read a config file with the engine and fill the form from it, like a preset."
+        )
+        self._import_button.setVisible(False)
+        self._import_button.clicked.connect(self.import_config)
         tools_row = QHBoxLayout()
         tools_row.setContentsMargins(0, 0, 0, 0)
         tools_row.addStretch(1)
+        tools_row.addWidget(self._import_button)
         tools_row.addWidget(self._preview_button)
         self._tools_row = tools_row
         run_row = QHBoxLayout()
@@ -725,6 +739,11 @@ class EnginePanel(QWidget):
         """The config view on show, or None."""
         return self._config_view
 
+    @property
+    def import_dialog(self) -> "TextsDialog | None":
+        """The dialog of an import's notes or refusal on show, or None."""
+        return self._import_dialog
+
     def busy_text(self) -> str:
         """The busy line beside Run ('' when no command runs)."""
         return self._busy.text() if not self._busy.isHidden() else ""
@@ -747,6 +766,9 @@ class EnginePanel(QWidget):
         view, self._config_view = self._config_view, None
         if view is not None:
             view.reject()
+        notes, self._import_dialog = self._import_dialog, None
+        if notes is not None:
+            notes.reject()
 
     def _flow_active(self) -> bool:
         return self._command is not None or self._preflight_dialog is not None
@@ -813,6 +835,8 @@ class EnginePanel(QWidget):
                 self._on_preflight_outcome(outcome)
             elif outcome.kind == "preview":
                 self._on_preview_outcome(outcome)
+            else:
+                self._on_import_outcome(outcome)
         finally:
             self.command_finished.emit(outcome)
             self._end_flow()
@@ -888,6 +912,89 @@ class EnginePanel(QWidget):
         if view is self._config_view:
             self._config_view = None
         view.deleteLater()
+
+    # -- import (A11) ------------------------------------------------------------ #
+
+    def import_config(self) -> None:
+        """'Import...': pick a file, let the engine read it, apply what it
+        returns as a whole new form (like choosing a preset) - or show the
+        engine's refusal, changing nothing."""
+        engine, action = self.current_engine(), self.current_action()
+        if engine is None or action is None or not action.import_config or self._flow_active():
+            return
+        if self._form is None:
+            return
+        prepared = self._command_values(action, "import")
+        if prepared is None:
+            return
+        start = str(self._last_browse_dir) if self._last_browse_dir else ""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import a config into '{0}'".format(action.label), start, "JSON files (*.json);;All files (*)"
+        )
+        if not path:
+            return
+        params, inputs = prepared
+        preset = self.current_preset()
+        self._import_file = Path(path)
+        self._status.setText("")
+        self._start_command(
+            "import", engine, action, params=params,
+            preset=preset[0] if preset else None, inputs=inputs, json_file=self._import_file,
+        )
+
+    def _on_import_outcome(self, outcome: CommandOutcome) -> None:
+        name = self._import_file.name if self._import_file is not None else "the file"
+        action = self.current_action()
+        label = action.label if action is not None else ""
+        if outcome.status == "cancelled":
+            self._status.setText("The import was cancelled - nothing changed.")
+            return
+        if outcome.status == "failed":
+            self._status.setText("The import could not run: {0} - nothing changed.".format(outcome.reason))
+            return
+        result = outcome.result
+        if result.error is not None:
+            # the engine's own refusal, unchanged
+            self._status.setText("The engine refused {0} - nothing changed.".format(name))
+            self._show_import_dialog(
+                "Import refused - {0}".format(label), "The engine refused {0}:".format(name), [result.error]
+            )
+            return
+        problems = list(result.problems)
+        if not problems and self._form is not None:
+            problems = self._form.unfit(dict(result.values))  # never clamped or rounded
+        if problems or self._form is None:
+            self._status.setText("The engine's values for {0} were refused - nothing changed.".format(name))
+            self._show_import_dialog(
+                "Import refused - {0}".format(label),
+                "The engine read {0}, but these values do not fit the form, so nothing was "
+                "changed:".format(name),
+                problems,
+            )
+            return
+        # a full replacement, like choosing a preset; the preset row reads
+        # "<name> (modified)"
+        self._form.set_values(dict(result.values))
+        preset = self.current_preset()
+        if preset is not None:
+            self._show_preset_status(preset[0], True)
+        self._set_note(0)
+        self._status.setText("Imported {0}.".format(name))
+        if result.notes:
+            self._show_import_dialog(
+                "Imported - {0}".format(label), "Imported {0}. The engine notes:".format(name), result.notes
+            )
+
+    def _show_import_dialog(self, title: str, headline: str, texts) -> None:
+        dialog = TextsDialog(title, headline, list(texts), self)
+        dialog.finished.connect(lambda _code, d=dialog: self._on_import_dialog_closed(d))
+        self._import_dialog = dialog
+        dialog.open()
+
+    def _on_import_dialog_closed(self, dialog: TextsDialog) -> None:
+        if dialog is self._import_dialog:
+            self._import_dialog = None
+        dialog.deleteLater()
 
     # -- the check before a run (A11) ---------------------------------------- #
 
@@ -1488,6 +1595,8 @@ class EnginePanel(QWidget):
         # would give the check values no run is ever given
         self._preview_button.setVisible(bool(action is not None and action.preflight))
         self._preview_button.setEnabled(bool(ready))
+        self._import_button.setVisible(bool(action is not None and action.import_config))
+        self._import_button.setEnabled(bool(ready))
 
     # -- presets (amendment A4, 2026-11-09) ----------------------------------- #
 

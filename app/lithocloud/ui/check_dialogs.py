@@ -1,5 +1,5 @@
-"""The dialogs of the engine's own check before a run (amendment A11,
-2026-11-25).
+"""The dialogs of the engine's own check before a run and of an import
+(amendment A11, 2026-11-25).
 
 Every text an engine sends is shown unchanged - plain text, never markup -
 and in a monospace font when it has several lines, so a message laid out
@@ -299,3 +299,36 @@ class PreflightDialog(QDialog):
             if button.isDefault():
                 return button
         return None
+
+
+class TextsDialog(QDialog):
+    """A small dialog: one line, then texts an engine sent - unchanged - and
+    Close (an import's notes, its refusal)."""
+
+    def __init__(self, title: str, headline: str, texts, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("textsDialog")
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+        self.headline = QLabel(self)
+        self.headline.setTextFormat(Qt.TextFormat.PlainText)
+        self.headline.setText(headline)
+        self.headline.setWordWrap(True)
+        layout.addWidget(self.headline)
+        self.items = TextList(self)
+        for text in texts:
+            self.items.add_text(text)
+        layout.addWidget(self.items, 1)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.close_button = QPushButton(CLOSE, self)
+        self.close_button.setDefault(True)
+        self.close_button.clicked.connect(self.accept)
+        buttons.addWidget(self.close_button)
+        layout.addLayout(buttons)
+        self.resize(520, 260 if texts else 140)
+
+    def texts(self) -> list[str]:
+        return self.items.texts()
