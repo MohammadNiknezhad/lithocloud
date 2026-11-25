@@ -190,8 +190,9 @@ the shown ones are joined by one space:
 ```
 
 `{"task": "joint sets", "method": "watson", "K": 3, "k_index": 2, "k_total":
-5}` then reads "joint sets · watson K=3 (2 of 5)"; outside the K loop, with
-those keys null, only the task shows.
+5}` then reads "joint sets  ·  watson K=3 (2 of 5)"; with only `K`,
+`k_index` and `k_total` null it reads "joint sets  ·  watson", and with
+`method` null too only the task shows.
 
 ## Marking a field as required (amendment A13, 2026-11-24)
 
@@ -246,5 +247,5 @@ The engine receives `[607760.5, 5047840.25, -10.0]`, or `null` when every
 box is empty; some boxes filled and others empty never reaches it (Run names
 the empty boxes). `min` / `max` are one number for every box or a list with
 one per box; `browse: true` adds Browse..., which reads the first numbers of
-the first line of a small text file that starts with a number. Both types
+the first line of a small text file whose first word is a number. Both types
 check presets and defaults the same way, and both can be `required`.

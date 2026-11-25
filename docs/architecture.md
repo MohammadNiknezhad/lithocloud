@@ -694,18 +694,22 @@ use them; every existing params file loads and behaves as before).
 * The check (core, no Qt): a list of objects; every non-optional column
   present; no unknown key; each number of its column's type (an int column
   refuses 1.5 and 2.0; a float column accepts 1, as 1.0), finite and inside
-  its bounds. A message names the field (its label), the row counted from 1
-  and the column's label: "Excluded sets: row 2, Dip: 95.0 is above the
-  maximum 90". The `default`, a preset's values and the remembered form go
+  its bounds (an integer too large for a float is refused too). A message
+  names the field (its label), the row counted from 1 and the column's
+  label: "Excluded sets: row 2, Dip (deg): 95.0 is above the maximum 90" (a
+  typed cell shows its number as a float; a preset's 95 reads "95 is above
+  ..."). The `default`, a preset's values and the remembered form go
   through the same check.
 * **The widget**: a small table, one row per record, the column labels as
-  headers (their tooltips give the bounds); Add row, Remove row, Move up,
-  Move down. Cells are edited in place: as one types, a text the column
-  cannot take turns the editor's text red and the message line under the
-  table says why; once entered, such a cell is tinted red with the reason in
-  its tooltip. An empty optional cell shows the placeholder "–". Tab moves
-  across the cells; Enter in the last row adds a row. The `help` text is a
-  hint under the table.
+  headers (their tooltips give the label and the bounds); the columns share
+  the width while every label fits, else they take their labels' width and
+  the table scrolls sideways itself. Add row, Remove row, Move up, Move
+  down. Cells are edited in place: as one types, a text the column cannot
+  take turns the editor's text red and the message line under the table
+  says why; once entered, such a cell is tinted red with the reason in its
+  tooltip, and the message line names the table's first such cell. An empty
+  optional cell shows the placeholder "–". Tab moves across the cells; Enter
+  in the last row adds a row. The `help` text is a hint under the table.
 
 **`number_tuple`.**
 
@@ -719,16 +723,22 @@ use them; every existing params file loads and behaves as before).
   naming the field and the empty boxes: "Reference point: fill all 3 boxes
   (E, N, Z) or none - N is empty"; a bad number names the box: "Face: Dip:
   95.0 is above the maximum 90".
+* `count` must be a whole number (2.0 is refused).
 * **The widget**: one line edit per box with a numeric validator (the C
-  locale, so the decimal point is always '.'; a box can be empty - no spin
-  boxes), its label beside it. A box whose text is not a number yet, or lies
-  outside its bounds, shows its text in red with the reason in its tooltip.
-  **Browse** (when declared) picks a file, reads at most its first 64 KB,
-  skips the lines that do not start with a number and takes the first
-  `count` numbers of the first line that does (separators: commas,
-  semicolons, tabs, spaces); a file that cannot be read, or a first numeric
-  line with too few numbers, gets one line of explanation and changes
-  nothing. Like every field, its `help` is the tooltip.
+  locale, so the decimal point is always '.' and no thousands separator is
+  taken; a box can be empty - no spin boxes; a pasted number with spaces or
+  a line break around it is taken), its label beside it. A box whose text is
+  not a number yet, or lies outside its bounds, shows its text in red with
+  the reason in its tooltip. **Browse** (when declared) picks a file, reads
+  at most its first 64 KB (UTF-8, UTF-16 with its BOM, else the locale's
+  encoding; a line cut by the 64 KB limit is never used), skips the lines
+  whose first word is not a number ('X,Y,Z', '3D point', '# station';
+  Mohammad, 2026-11-25) and takes the first `count` numbers of the first
+  line whose first word is one (separators: commas, semicolons, tabs,
+  spaces); a file that cannot be read, or that line holding too few
+  numbers, gets one line of explanation and changes nothing; the
+  explanation goes with the next edit. Like every field, its `help` is the
+  tooltip.
 
 **Both types.**
 
@@ -739,7 +749,18 @@ use them; every existing params file loads and behaves as before).
   marked too. The order of the checks is unchanged: inputs, the params
   check, then A13.
 * `visible_when` and groups work as for any field (neither type can control
-  visibility); a hidden value is kept. Presets (A4), "(modified)", the
+  visibility); a hidden value is kept. These are the first fields whose
+  hidden value can be refused (a partial tuple left behind when its row
+  was hidden): Run stays refused - never sending what the operator did not
+  set - and the status line adds where the field is ("... - the field is
+  hidden; it shows when Face is Given by hand"); the focus is not moved
+  (Mohammad, 2026-11-25).
+* **Within a session** a rebuild of the form (a job ending, another action
+  and back) shows every cell and box exactly as typed - a row still being
+  filled, a partial tuple, a bad cell - like the half-typed entries of the
+  other list fields (A5), and does not count them as settings that were no
+  longer valid. Across a restart the remembered value goes through the
+  field's check (below). Presets (A4), "(modified)", the
   remembered form (A5: what the widgets hold is remembered; a value that no
   longer passes falls back on restore) and A13 (`required` true or
   "confirm": the red label with " *", the 1 px border - over a table, or

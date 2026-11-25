@@ -1,8 +1,9 @@
 # docs/examples/ — the engine contract, by example
 
 `engine.yaml` + `params_example.json` are the **reference pair** for sessions
-3–7. Copy them into `engines/<name>/` and adapt; every field of schema v1 is
-present and commented.
+3–7. Copy them into `engines/<name>/` and adapt; every field type is present
+and commented - `params_example.json` is params schema v2 since amendment
+A10 (2026-11-25) added `record_list` and `number_tuple`, which need it.
 
 They are not a real engine — nothing here is ever executed. `tests/` load both
 files and assert they validate, so they can never drift away from the loader in
