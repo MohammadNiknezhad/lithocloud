@@ -23,6 +23,12 @@ in ``docs/examples/``::
                                       # optional: progress from a file the
                                       # engine writes (amendment A8,
                                       # 2026-11-24; core/progress.py)
+        preflight: str                # optional command template: the
+                                      # engine's own check before a run
+        import_config: str            # optional command template: reads a
+                                      # config file back into form values
+                                      # (both amendment A11, 2026-11-25;
+                                      # core/engine_check.py)
     run:
       command: str          # template; see FIXED_PLACEHOLDERS
       cwd: str              # relative to the engine folder
@@ -43,6 +49,8 @@ from .progress import ProgressError, ProgressSpec
 
 __all__ = [
     "ARTIFACT_TYPES",
+    "COMMAND_KEYS",
+    "JSON_FILE_PLACEHOLDER",
     "MANIFEST_NAME",
     "MAX_OUTPUT_LABEL",
     "MANIFEST_SCHEMA_VERSION",
@@ -56,8 +64,10 @@ __all__ = [
     "discover_engines",
     "find_engines",
     "load_manifest",
+    "render_action_argv",
     "render_argv",
     "render_command",
+    "template_placeholders",
 ]
 
 _log = logging.getLogger(__name__)
@@ -80,6 +90,15 @@ ARTIFACT_TYPES: tuple[str, ...] = (
 FIXED_PLACEHOLDERS: tuple[str, ...] = ("python", "action", "params_file", "run_dir")
 
 PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::([A-Za-z0-9_.-]+))?\}")
+
+#: Amendment A11 (2026-11-25): the per-action command templates the shell
+#: runs itself - the engine's check before a run, and its reader of a config
+#: file. Rendered like ``run.command``, in a fresh scratch ``{run_dir}``.
+COMMAND_KEYS: tuple[str, ...] = ("preflight", "import_config")
+
+#: A11: the extra placeholder of ``import_config`` - the file the operator
+#: picked with Import...
+JSON_FILE_PLACEHOLDER = "json_file"
 
 #: Amendment A9 (2026-11-24): an output's ``label`` is a short name shown in
 #: the result list instead of its key - one line, at most this many characters
@@ -169,6 +188,11 @@ ENGINE_SCHEMA: dict[str, Any] = {
                     # writes; its rules are in core/progress.py, which names
                     # the action and the key in each refusal.
                     "progress": {"type": "object"},
+                    # A11 (2026-11-25): command templates the shell runs
+                    # before a run and to read a config file back; their
+                    # placeholder rules are in _check_action_commands.
+                    "preflight": {"type": "string", "minLength": 1},
+                    "import_config": {"type": "string", "minLength": 1},
                 },
             },
         },
@@ -266,6 +290,12 @@ class Action:
     presets: str | None = None
     #: the action's progress file (amendment A8), or None: no progress display
     progress: ProgressSpec | None = None
+    #: A11: the command template of the engine's own check before a run, or
+    #: None - Run starts the engine at once, as before
+    preflight: str | None = None
+    #: A11: the command template that reads a config file back into form
+    #: values, or None - no Import... button
+    import_config: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "Action":
@@ -283,6 +313,8 @@ class Action:
             progress=(
                 ProgressSpec.from_dict(data["progress"]) if "progress" in data else None
             ),
+            preflight=data.get("preflight"),
+            import_config=data.get("import_config"),
         )
 
     def input(self, key: str) -> IOSpec:
@@ -575,7 +607,85 @@ def _check_semantics(engine: Engine, path: Path) -> None:
                 else:
                     _check_output_texts(action, slot, prefix)
 
+        _check_action_commands(action, prefix)
+
     _check_command_template(engine, prefix)
+
+
+def template_placeholders(template: str) -> set[str]:
+    """The placeholders *template* uses, as written inside the braces:
+    ``{"python", "params_file", "input:cloud"}`` (A11: the shell writes the
+    params file, or asks for an input, only when the command uses it)."""
+    out: set[str] = set()
+    for match in PLACEHOLDER_RE.finditer(template):
+        name, arg = match.group(1), match.group(2)
+        out.add(name if arg is None else "{0}:{1}".format(name, arg))
+    return out
+
+
+def _check_action_commands(action: Action, prefix: str) -> None:
+    """Amendment A11: the rules of an action's ``preflight`` and
+    ``import_config`` templates. Unlike ``run.command`` they belong to one
+    action, so an ``{input:<key>}`` must name one of ITS inputs. The command
+    writes its answer into ``{run_dir}``, so it must be told where;
+    ``{json_file}`` (the file picked with Import...) belongs to
+    ``import_config`` only, which must use it."""
+    input_keys = [slot.key for slot in action.inputs]
+    for key in COMMAND_KEYS:
+        template = getattr(action, key)
+        if template is None:
+            continue
+        where = prefix + "action {0!r}: {1}: ".format(action.id, key)
+        if not template.split():
+            raise ManifestError(where + "the command template is blank")
+        if key == "import_config" and not action.params:
+            raise ManifestError(
+                where + "the action declares no params file - an import fills the form"
+            )
+        names = FIXED_PLACEHOLDERS + ((JSON_FILE_PLACEHOLDER,) if key == "import_config" else ())
+        allowed = ", ".join("{" + name + "}" for name in names) + ", {input:<key>}"
+        for match in PLACEHOLDER_RE.finditer(template):
+            name, arg = match.group(1), match.group(2)
+            if name == "input":
+                if arg is None:
+                    raise ManifestError(where + "'{input}' needs a key, e.g. {input:cloud}")
+                if arg not in input_keys:
+                    raise ManifestError(
+                        where + "{{input:{0}}} names no input of this action (its inputs: "
+                        "{1})".format(arg, ", ".join(input_keys) or "none")
+                    )
+            elif name == JSON_FILE_PLACEHOLDER and arg is None and key != "import_config":
+                raise ManifestError(
+                    where + "'{json_file}' is only allowed in import_config - it is the "
+                    "file the operator picks with Import..."
+                )
+            elif arg is not None or name not in names:
+                raise ManifestError(
+                    where + "unknown placeholder {0!r} (allowed: {1})".format(match.group(0), allowed)
+                )
+        multiple = {slot.key for slot in action.inputs if slot.multiple}
+        for token in template.split():
+            if PLACEHOLDER_RE.fullmatch(token):
+                continue
+            for match in PLACEHOLDER_RE.finditer(token):
+                if match.group(1) == "input" and match.group(2) in multiple:
+                    raise ManifestError(
+                        where + "{{input:{0}}} is a multiple input - give it its own token, "
+                        "not {1!r}".format(match.group(2), token)
+                    )
+        used = template_placeholders(template)
+        if "run_dir" not in used:
+            raise ManifestError(
+                where + "never uses {run_dir} - the command writes its answer into that folder"
+            )
+        if "params_file" in used and not action.params:
+            raise ManifestError(
+                where + "uses {params_file} but the action declares no params file"
+            )
+        if key == "import_config" and JSON_FILE_PLACEHOLDER not in used:
+            raise ManifestError(
+                where + "never uses {json_file} - the command must be told which file to read"
+            )
 
 
 def _check_command_template(engine: Engine, prefix: str) -> None:
@@ -799,6 +909,69 @@ def render_argv(
     :class:`ManifestError`.
     """
     act = engine.action(action) if isinstance(action, str) else action
+    return _render_argv(
+        engine,
+        act,
+        engine.run.command,
+        "run.command",
+        python=python,
+        run_dir=run_dir,
+        params_file=params_file,
+        inputs=inputs,
+    )
+
+
+def render_action_argv(
+    engine: Engine,
+    action: "Action | str",
+    key: str,
+    *,
+    python: PathLike,
+    run_dir: PathLike,
+    params_file: PathLike | None = None,
+    inputs: Mapping[str, Any] | None = None,
+    json_file: PathLike | None = None,
+) -> list[str]:
+    """Fill an action's ``preflight`` or ``import_config`` template (*key*,
+    amendment A11) as an argument list - the rules of :func:`render_argv`,
+    plus ``{json_file}`` for ``import_config``. Raises :class:`ManifestError`
+    when the action declares no such template, or for what render_argv
+    refuses (a missing required input, a params file or json file not given).
+    """
+    if key not in COMMAND_KEYS:
+        raise ValueError("key must be one of {0}, got {1!r}".format(", ".join(COMMAND_KEYS), key))
+    act = engine.action(action) if isinstance(action, str) else action
+    template = getattr(act, key)
+    if template is None:
+        raise ManifestError("{0}/{1}: the action declares no {2}".format(engine.id, act.id, key))
+    return _render_argv(
+        engine,
+        act,
+        template,
+        key,
+        python=python,
+        run_dir=run_dir,
+        params_file=params_file,
+        inputs=inputs,
+        json_file=json_file,
+    )
+
+
+def _render_argv(
+    engine: Engine,
+    act: Action,
+    template: str,
+    what: str,
+    *,
+    python: PathLike,
+    run_dir: PathLike,
+    params_file: PathLike | None,
+    inputs: Mapping[str, Any] | None,
+    json_file: PathLike | None = None,
+) -> list[str]:
+    """The renderer behind :func:`render_argv` (``run.command``) and
+    :func:`render_action_argv` (the A11 templates); *what* names the template
+    in an error."""
     values: dict[str, Any] = dict(inputs or {})
 
     _MISSING_OPTIONAL = object()
@@ -814,10 +987,18 @@ def render_argv(
         if name == "params_file":
             if params_file is None:
                 raise ManifestError(
-                    "{0}/{1}: run.command uses {{params_file}} but no params file was "
-                    "given".format(engine.id, act.id)
+                    "{0}/{1}: {2} uses {{params_file}} but no params file was "
+                    "given".format(engine.id, act.id, what)
                 )
             return str(params_file)
+        if name == JSON_FILE_PLACEHOLDER and arg is None and what == "import_config":
+            if json_file is None:
+                raise ManifestError(
+                    "{0}/{1}: import_config uses {{json_file}} but no file was given".format(
+                        engine.id, act.id
+                    )
+                )
+            return str(json_file)
         if name == "input":
             try:
                 slot = act.input(arg)
@@ -852,7 +1033,7 @@ def render_argv(
         )
 
     argv: list[str] = []
-    for token in engine.run.command.split():
+    for token in template.split():
         match = PLACEHOLDER_RE.fullmatch(token)
         if match is not None:
             value = fill(match, whole_token=True)

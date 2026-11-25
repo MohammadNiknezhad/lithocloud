@@ -16,6 +16,8 @@ form_state the last state of each action's form, per project (A5)
 results    an artifact's output slot, label and caption; runs with their
            key results first (A9)
 progress   an action's progress block and the reader of the engine's file (A8)
+engine_check the engine's check before a run and its reader of a config file:
+           scratch folders and the two answer files (A11)
 """
 
 from .artifacts import (
@@ -24,6 +26,20 @@ from .artifacts import (
     read_provenance,
     scan_project,
     write_provenance,
+)
+from .engine_check import (
+    CheckWarning,
+    ContractError,
+    Fix,
+    ImportResult,
+    PreflightResult,
+    make_check_dir,
+    parse_import,
+    parse_preflight,
+    purge_stale_check_dirs,
+    read_config_bytes,
+    read_contract_file,
+    remove_check_dir,
 )
 from .form_state import (
     FORM_STATE_DIRNAME,
@@ -43,6 +59,7 @@ from .form_state import (
 )
 from .manifest import (
     ARTIFACT_TYPES,
+    COMMAND_KEYS,
     Action,
     Engine,
     IOSpec,
@@ -52,8 +69,10 @@ from .manifest import (
     discover_engines,
     find_engines,
     load_manifest,
+    render_action_argv,
     render_argv,
     render_command,
+    template_placeholders,
 )
 from .params import (
     FIELD_TYPES,
@@ -113,6 +132,7 @@ from .runs import (
 __all__ = [
     # manifest
     "ARTIFACT_TYPES",
+    "COMMAND_KEYS",
     "Action",
     "Engine",
     "IOSpec",
@@ -122,8 +142,10 @@ __all__ = [
     "discover_engines",
     "find_engines",
     "load_manifest",
+    "render_action_argv",
     "render_argv",
     "render_command",
+    "template_placeholders",
     # params
     "FIELD_TYPES",
     "PARAMS_SCHEMA_VERSION",
@@ -199,4 +221,17 @@ __all__ = [
     "output_key",
     "output_spec",
     "result_entry",
+    # engine check (A11)
+    "CheckWarning",
+    "ContractError",
+    "Fix",
+    "ImportResult",
+    "PreflightResult",
+    "make_check_dir",
+    "parse_import",
+    "parse_preflight",
+    "purge_stale_check_dirs",
+    "read_config_bytes",
+    "read_contract_file",
+    "remove_check_dir",
 ]
