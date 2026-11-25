@@ -36,13 +36,14 @@ and reports once, through :attr:`EngineCommand.finished`, with a
 from __future__ import annotations
 
 import locale
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QProcess, QTimer, Signal
 
 from lithocloud.core import (
     Action,
@@ -82,8 +83,33 @@ KINDS = ("preflight", "preview", "import")
 #: parent, until they end - destroying a running QProcess would kill and wait
 #: for it on the GUI thread (review PROCESS-2).
 _DETACHED: set = set()
+_RELEASE_ON_QUIT = [False]
 
 _CONTINUATION = bytes(range(0x80, 0xC0))
+_LINE_BREAK = re.compile(rb"[\r\n]")
+
+
+def _let_go(proc: QProcess) -> None:
+    """Destroying a QProcess whose process still runs kills it and waits up
+    to 30 s on the GUI thread: tell it the process is over first (it was
+    killed already; Windows ends it when it can)."""
+    try:
+        proc.setProcessState(QProcess.ProcessState.NotRunning)
+    except (AttributeError, RuntimeError):
+        pass
+
+
+def release_detached() -> None:
+    """The studio is quitting: let go of every process a kill could not end,
+    so that leaving never waits for one (fix-check FC-PROCESS-2). Their
+    folders are left to the purge of folders a day old."""
+    for proc in list(_DETACHED):
+        try:
+            proc.finished.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        _let_go(proc)
+    _DETACHED.clear()
 
 
 @dataclass
@@ -286,7 +312,8 @@ class EngineCommand(QObject):
                 except (RuntimeError, TypeError):
                     pass
             self._kill_tree()
-            self._proc.waitForFinished(2000)
+            if not self._proc.waitForFinished(2000):
+                _let_go(self._proc)            # never a second, 30 s wait when it is destroyed
         remove_check_dir(self.folder)
 
     # -- internals ----------------------------------------------------------- #
@@ -398,9 +425,12 @@ class EngineCommand(QObject):
         data = bytes(self._output)
         if self._trimmed:
             # the cut may fall inside a character or a line: start at the
-            # next line (review PROCESS-1)
-            cut = data.find(b"\n")
-            data = data[cut + 1:] if cut >= 0 else data.lstrip(_CONTINUATION)
+            # next line break (\r too: progress lines), unless nothing but the
+            # break would be left - then keep the long last line's tail
+            # (review PROCESS-1, fix-check FC-PROCESS-1)
+            match = _LINE_BREAK.search(data)
+            rest = data[match.end():] if match is not None else b""
+            data = rest if rest.strip() else data.lstrip(_CONTINUATION)
         text = decode_output(data) if data else ""
         if self._adapter_text:
             if text and not text.endswith("\n"):
@@ -443,6 +473,10 @@ class EngineCommand(QObject):
                 pass
         proc.setParent(None)
         _DETACHED.add(proc)
+        app = QCoreApplication.instance()
+        if app is not None and not _RELEASE_ON_QUIT[0]:
+            app.aboutToQuit.connect(release_detached)
+            _RELEASE_ON_QUIT[0] = True
         folder = self.folder
 
         def ended(*_args) -> None:
@@ -473,6 +507,10 @@ class EngineCommand(QObject):
             outcome = CommandOutcome(
                 kind=self.kind, status="failed", reason="its answer could not be read - {0!r}".format(exc)
             )
+            try:
+                outcome.output = self._output_text()
+            except Exception:  # noqa: BLE001
+                pass
         if self._detach_process():
             pass                               # its folder goes when it ends
         elif not remove_check_dir(self.folder):

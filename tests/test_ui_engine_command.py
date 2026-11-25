@@ -166,8 +166,8 @@ def test_apply_values_refuses_and_changes_nothing(form: ParamForm) -> None:
         ({"ratio": 1e-7}, "key 'ratio': the form cannot hold 1e-07 - its box shows 6 decimals"),
         ({"ratio": 34.12345678}, "key 'ratio': the form cannot hold 34.12345678 - its box shows 6 decimals"),
         ({"name": "x" * 40000}, "key 'name': the form cannot hold a text of 40000 characters - its box takes 32767"),
-        ({"name": "\U0001f600" * 16384}, "key 'name': the form cannot hold a text of 32768 characters - its box "
-                                         "takes 32767"),
+        ({"name": "\U0001f600" * 16384}, "key 'name': the form cannot hold a text of 16384 characters (32768 as "
+                                         "the box counts them) - its box takes 32767"),
     ],
 )
 def test_unfit_names_what_a_widget_cannot_hold(form: ParamForm, values, problem: str) -> None:
@@ -198,12 +198,21 @@ def test_a_cancel_before_the_process_has_started(qtbot, engine, tmp_path: Path, 
 
     monkeypatch.setattr(engine_command, "QProcess", LateStart)
     monkeypatch.setattr(engine_command, "TIMEOUT_S", 30.0)
+    kills: list[int] = []
+    real_kill = EngineCommand._kill_tree
+
+    def recorded(self) -> None:
+        kills.append(int(self._proc.processId() or 0))
+        real_kill(self)
+
+    monkeypatch.setattr(EngineCommand, "_kill_tree", recorded)
     call = command(engine, tmp_path, params={**load_params(engine.params_path("checked")).validate({}),
                                              "case": "sleep"})
     with qtbot.waitSignal(call.finished, timeout=5000) as blocker:
         call.start()
     assert blocker.args[0].status == "cancelled"
     proc = started[0]
+    assert len(kills) == 1 and kills[0] != 0         # killed as soon as it started (fix-check FC-PROCESS-3)
     qtbot.waitUntil(lambda: proc.state() == QProcess.ProcessState.NotRunning, timeout=10000)
 
 
@@ -228,3 +237,52 @@ def test_a_process_a_kill_cannot_end_is_left_to_end_on_its_own(qtbot, engine, tm
     assert proc.state() != proc.ProcessState.NotRunning                      # not killed with the command
     proc.kill()                                                              # end it now
     qtbot.waitUntil(lambda: not engine_command._DETACHED and not folder.exists(), timeout=10000)
+
+
+def _kill_pid(pid: int) -> None:
+    import subprocess
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def test_quitting_lets_go_of_a_process_a_kill_cannot_end(qtbot, engine, tmp_path: Path, monkeypatch) -> None:
+    """Fix-check FC-PROCESS-2: leaving the studio never waits for it."""
+    import time
+    from PySide6.QtWidgets import QApplication
+
+    monkeypatch.setattr(engine_command, "KILL_GRACE_S", 0.5)
+    monkeypatch.setattr(EngineCommand, "_kill_tree", lambda self: None)
+    call = command(engine, tmp_path, params={**load_params(engine.params_path("checked")).validate({}),
+                                             "case": "sleep"})
+    with qtbot.waitSignal(call.finished, timeout=20000):
+        call.start()
+        call.cancel()
+    proc = next(iter(engine_command._DETACHED))
+    pid = int(proc.processId())
+    assert engine_command._RELEASE_ON_QUIT[0] is True
+    receivers = QApplication.instance().receivers("2aboutToQuit()")
+    assert receivers >= 1
+    try:
+        engine_command.release_detached()
+        assert not engine_command._DETACHED and proc.state() == proc.ProcessState.NotRunning
+        began = time.monotonic()
+        proc.deleteLater()
+        qtbot.wait(50)
+        assert time.monotonic() - began < 5                              # no 30 s wait
+    finally:
+        _kill_pid(pid)
+
+
+def test_abandon_lets_go_of_a_process_a_kill_cannot_end(qtbot, engine, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(EngineCommand, "_kill_tree", lambda self: None)
+    call = command(engine, tmp_path, params={**load_params(engine.params_path("checked")).validate({}),
+                                             "case": "sleep"})
+    call.start()
+    proc = call._proc
+    pid = int(proc.processId())
+    try:
+        call.abandon()                                                   # waits 2 s, then lets go
+        assert proc.state() == proc.ProcessState.NotRunning                  # destroying it will not wait
+        assert not call.folder.exists()
+    finally:
+        _kill_pid(pid)

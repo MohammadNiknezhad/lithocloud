@@ -120,7 +120,7 @@ def test_reads_utf8_json_with_or_without_a_bom(tmp_path: Path) -> None:
         (b"{\"ok\": NaN}", "preflight.json is not valid JSON - NaN is not a JSON number"),
         (b"[Infinity]", "preflight.json is not valid JSON - Infinity is not a JSON number"),
         (b"[" * 100_000 + b"]" * 100_000, "preflight.json is nested too deeply"),
-        (b"[" + b"9" * 5000 + b"]", "preflight.json cannot be read as JSON - "),
+        (b"[" + b"9" * 5000 + b"]", "preflight.json is not valid JSON - a whole number of 5000 digits is too large"),
         (b'{"ok": true, "ok": false}', "preflight.json is not valid JSON - the key 'ok' is given twice"),
         (b'{"ok": true, "notes": ["\\ud800"]}', r"preflight.json holds a lone surrogate"),
         (b'{"\\udfff": 1}', r"holds a lone surrogate"),
@@ -543,3 +543,39 @@ def test_load_import_reads_and_checks(tmp_path: Path) -> None:
 def test_a_refused_import_keeps_the_values_the_params_accepted() -> None:
     result = parse_import({"values": {"steps": 0, "seconds": 2}}, SPEC)
     assert result.refused and result.accepted == {"seconds": 2.0} and result.values is None
+
+
+# -- fix-check of V8 -------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"ok": false, "errors": ["Blocked."], "x": ' + "9" * 5000 + "}",                    # past int()'s limit
+        '{"ok": false, "errors": ["Blocked."], "warnings": [{"text": "w", "fix": {"label": "L", "set": '
+        '{"steps": -' + "1" * 4400 + "}}}]}",
+        '{"ok": false, "errors": ["Blocked."], "warnings": [{"text": "w", "ok": 1, "ok": 2}]}',  # nested 'ok'
+        '{"ok": false, "errors": ["Blocked."], "details": {"errors": 1, "errors": 2}}',          # nested 'errors'
+    ],
+)
+def test_errors_win_over_these_too(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "preflight.json"
+    path.write_text(text, encoding="utf-8")
+    result = load_preflight(path, SPEC)
+    assert result.errors == ("Blocked.",) and result.malformed
+
+
+def test_a_huge_whole_number_is_refused_before_int_is_asked(tmp_path: Path) -> None:
+    path = write(tmp_path, "preflight.json", b'{"ok": true, "x": ' + b"7" * 311 + b"}")
+    with pytest.raises(ContractError, match="a whole number of 311 digits is too large for a number"):
+        read_contract_file(path)
+    assert read_contract_file(write(tmp_path, "b.json", b'{"x": ' + b"1" + b"0" * 307 + b"}")) == {"x": 10 ** 307}
+
+
+def test_read_config_bytes_never_raises_for_a_link_loop(tmp_path: Path, monkeypatch) -> None:
+    def loop(self, strict=False):
+        raise RuntimeError("Symlink loop from {0!r}".format(str(self)))
+
+    monkeypatch.setattr(EC.Path, "resolve", loop)
+    data, why = read_config_bytes(PreflightResult(ok=True, config_file="ja/config.json"), tmp_path)
+    assert data is None and why.startswith("The config file 'ja/config.json' cannot be read - Symlink loop")

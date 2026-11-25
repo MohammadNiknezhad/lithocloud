@@ -519,3 +519,14 @@ def test_a_held_back_refresh_keeps_the_outcomes_line(qtbot, fake: Fake) -> None:
     fake.panel.set_artifacts([])                                         # held back: the dialog is open
     fake.panel.preflight_dialog.cancel_button.click()
     assert fake.panel._status.text() == "The run was not started."
+
+
+@pytest.mark.parametrize("case, last", [("cr_progress", "ERROR: tile 3999 has no points"), ("long_line", "x END")])
+def test_a_cut_output_keeps_its_last_line(fake: Fake, case: str, last: str) -> None:
+    """Fix-check FC-PROCESS-1: progress lines ending in \\r, or one line longer
+    than the kept 64 KB, still leave the last line in the log."""
+    fake.set_case(case)
+    outcome = fake.run()
+    assert outcome.output.splitlines()[-1].endswith(last)
+    assert fake.logs[-1].endswith(last)
+    fake.panel.preflight_dialog.reject()

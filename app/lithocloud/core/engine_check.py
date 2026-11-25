@@ -208,35 +208,55 @@ def _finite_float(text: str) -> float:
     return number
 
 
+#: More digits than any whole number a float can hold (1.8e308 has 309):
+#: refused before int() - which stops at 4300 digits (fix-check FC-CORE-1)
+_MAX_DIGITS = 310
+
+
 def _whole_number(text: str) -> int:
     """A JSON integer, refused when a float cannot hold it (review CORE-3)."""
+    digits = len(text.lstrip("-"))
+    too_large = _Refused("a whole number of {0} digits is too large for a number".format(digits))
+    if digits > _MAX_DIGITS:
+        raise too_large
     number = int(text)
     try:
         float(number)
     except OverflowError:
-        raise _Refused("a whole number of {0} digits is too large for a number".format(
-            len(text.lstrip("-")))) from None
+        raise too_large from None
     return number
+
+
+def _loose_int(text: str) -> Any:
+    """A JSON integer for the lenient reading: never refused (a number too
+    long for int() becomes infinity - only ok and errors are read then)."""
+    try:
+        return int(text)
+    except ValueError:
+        return float("inf")
 
 
 def _loose(text: str) -> "tuple[Any, frozenset[str]]":
     """*text* read as Python reads JSON - NaN, any number, a key given twice
-    (the last wins) - and the keys given twice; ``(None, ...)`` when even
-    that fails."""
-    twice: set[str] = set()
+    (the last wins) - and the keys the TOP-LEVEL object gives twice (the
+    hook builds the outermost object last; fix-check FC-CORE-2); ``(None,
+    ...)`` when even that fails."""
+    last: list[frozenset[str]] = [frozenset()]
 
     def pairs(items: list) -> dict:
         out: dict = {}
+        twice = set()
         for key, value in items:
             if key in out:
                 twice.add(key)
             out[key] = value
+        last[0] = frozenset(twice)
         return out
 
     try:
-        return json.loads(text, object_pairs_hook=pairs), frozenset(twice)
+        return json.loads(text, object_pairs_hook=pairs, parse_int=_loose_int), last[0]
     except (ValueError, RecursionError):
-        return None, frozenset(twice)
+        return None, frozenset()
 
 
 def _no_duplicates(pairs: list) -> dict:
@@ -608,5 +628,5 @@ def read_config_bytes(result: PreflightResult, folder: PathLike) -> "tuple[bytes
                 name, MAX_CONFIG_BYTES // (1024 * 1024)
             )
         return path.read_bytes(), ""
-    except (OSError, ValueError) as exc:      # ValueError: a name no path can hold
+    except (OSError, ValueError, RuntimeError) as exc:   # a name no path can hold; a link loop
         return None, "The config file {0!r} cannot be read - {1}".format(name, exc)

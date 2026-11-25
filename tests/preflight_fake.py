@@ -24,7 +24,7 @@ CASES = [
     "clean", "error", "warn", "warn_fix", "warn_fix_slow", "badfix", "hugefix", "roundfix", "emptyfix",
     "errors_win", "garbage", "nofile", "exit3", "adapter", "mismatch", "sleep", "slow_clean", "ask",
     "big_output", "config", "nulconfig", "errors_win_nan", "adapter_accent", "adapter_markup", "big_accent",
-    "confirmfix",
+    "confirmfix", "cr_progress", "long_line",
 ]
 
 MANIFEST = """
@@ -172,6 +172,18 @@ def preflight(params_file, out, extra):
         sys.stdout.flush()
         sys.stdout.buffer.write("\u00e9".encode("utf-8") * 40001 + b"\n")
         sys.stdout.buffer.write("fin: d\u00e9j\u00e0 vu!\n".encode("utf-8"))
+        sys.stdout.buffer.flush()
+        sys.exit(1)
+    elif case == "cr_progress":
+        sys.stdout.flush()
+        for tile in range(1, 4001):
+            sys.stdout.buffer.write("\rchecking tile {0}/4000".format(tile).encode("ascii"))
+        sys.stdout.buffer.write(b"\rERROR: tile 3999 has no points\n")
+        sys.stdout.buffer.flush()
+        sys.exit(1)
+    elif case == "long_line":
+        sys.stdout.flush()
+        sys.stdout.buffer.write(b"x" * 70000 + b" END\n")
         sys.stdout.buffer.flush()
         sys.exit(1)
     elif case == "confirmfix":

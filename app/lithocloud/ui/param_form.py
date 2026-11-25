@@ -700,8 +700,9 @@ class ParamForm(QWidget):
             elif field.type == "str" and isinstance(value, str):
                 length = len(value.encode("utf-16-le", errors="surrogatepass")) // 2   # as the box counts
                 if length > widget.maxLength():
-                    problems.append("key {0!r}: the form cannot hold a text of {1} characters - its box "
-                                    "takes {2}".format(key, length, widget.maxLength()))
+                    counted = "" if length == len(value) else " ({0} as the box counts them)".format(length)
+                    problems.append("key {0!r}: the form cannot hold a text of {1} characters{2} - its box "
+                                    "takes {3}".format(key, len(value), counted, widget.maxLength()))
         return problems
 
     def reset_to_defaults(self) -> None:
