@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QRect, QSettings, QTimer
 from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel
@@ -325,3 +325,103 @@ def test_an_empty_confirm_tuple_is_asked_about(qtbot, tmp_path: Path) -> None:
     QTimer.singleShot(0, fill_it)
     panel._run_button.click()
     assert seen == ["Reference point is empty. Needed to orient the normals."] and sent == []
+
+
+# -- review fixes -------------------------------------------------------------------- #
+
+
+def test_a_pasted_number_with_spaces_or_a_line_break_is_taken(form: ParamForm) -> None:
+    """Review W3: a spreadsheet cell copied to the clipboard ends in a line break."""
+    box = form.widget("ref").boxes[0]
+    box.insert("607760.5\r\n")
+    assert box.text() == "607760.5"
+    box.clear()
+    box.insert("  -10 ")
+    assert box.text() == "-10"
+
+
+def test_a_thousands_separator_is_refused_as_it_is_typed(qtbot, form: ParamForm) -> None:
+    box = form.widget("ref").boxes[1]
+    QTest.keyClicks(box, "5,047,840.25")
+    assert box.text() == "5047840.25" and form.widget("ref").box_problem(1) is None
+
+
+def test_a_partial_tuple_survives_a_rebuild_within_the_session(qtbot, tmp_path: Path) -> None:
+    """Review W1: the check refused it, so a job ending emptied the boxes."""
+    panel, _sent = make_panel(qtbot, tmp_path, POINT)
+    point = panel.form.widget("ref")
+    point.boxes[0].setText("607760")
+    point.boxes[2].setText("-")
+    panel.set_artifacts([])
+    point = panel.form.widget("ref")
+    assert [box.text() for box in point.boxes] == ["607760", "", "-"] and panel.state_note == ""
+
+
+def test_a_hidden_partial_tuple_blocks_run_and_says_where_it_is(qtbot, tmp_path: Path) -> None:
+    """Review TD-1 (Mohammad, 2026-11-25)."""
+    folder = tmp_path / "engines" / "hid"
+    write_manifest(folder, MANIFEST.replace("id: tup", "id: hid").replace("    presets: presets_run.json\n", ""))
+    params = {"version": 2, "fields": [
+        {"key": "mode", "label": "Face", "type": "choice", "default": "fitted", "choices": ["fitted", "given"],
+         "choice_labels": ["Fitted", "Given by hand"]},
+        {**FACE, "default": None, "visible_when": {"field": "mode", "in": ["given"]}}]}
+    (folder / "params_run.json").write_text(json.dumps(params), encoding="utf-8")
+    panel = EnginePanel()
+    qtbot.addWidget(panel)
+    panel.set_engines([load_manifest(folder)])
+    panel.resize(620, 700)
+    panel.show()
+    sent: list = []
+    panel.run_requested.connect(sent.append)
+    panel.form.widget("mode").setCurrentIndex(1)
+    panel.form.widget("face").boxes[0].setText("45")
+    panel.form.widget("mode").setCurrentIndex(0)                             # hides it: the value is kept
+    panel._run_button.click()
+    assert sent == [] and panel._status.text() == (
+        "Global face: fill all 2 boxes (Dip, Dip direction) or none - Dip direction is empty - the field is "
+        "hidden; it shows when Face is Given by hand")
+    assert panel.focusWidget() not in panel.form.widget("face").boxes
+
+
+def test_a_browse_explanation_goes_with_the_next_edit(form: ParamForm, tmp_path: Path) -> None:
+    """Review W7."""
+    point = form.widget("ref")
+    assert not point.fill_from_file(tmp_path / "gone.txt") and point.message
+    point.boxes[0].setText("1")
+    assert point.message == "" and not point._message.isVisible()
+
+
+@pytest.mark.parametrize("text, numbers", [
+    ("3D point\n1st station\n607760.5 5047840.25 -10\n", [607760.5, 5047840.25, -10.0]),   # first word: not a number
+    ("1e3 2 3\n", [1000.0, 2.0, 3.0]),
+])
+def test_a_line_counts_when_its_first_word_is_a_number(text: str, numbers: list) -> None:
+    """Mohammad, 2026-11-25 (review TD-4)."""
+    assert first_numbers(text, 3) == (numbers, "")
+
+
+def test_browse_reads_a_utf16_file(form: ParamForm, tmp_path: Path) -> None:
+    """Review W5 / TD-5: Windows PowerShell 5.1 and Excel's Unicode text write UTF-16 with a BOM."""
+    path = write(tmp_path, "station.txt", "\ufeff1 2 3\r\n".encode("utf-16-le"))
+    assert form.widget("ref").fill_from_file(path) and form.values()["ref"] == [1.0, 2.0, 3.0]
+
+
+def test_browse_never_uses_a_line_cut_by_the_64_kb_limit(form: ParamForm, tmp_path: Path) -> None:
+    """Review TD-2: a numeric line crossing byte 65536 was read cut short."""
+    line = "607760.5 5047840.25 -10\n"
+    before = "#" * (BROWSE_LIMIT - len(line) - 1) + "\n"
+    assert form.widget("ref").fill_from_file(write(tmp_path, "fits.txt", before + line + "tail\n"))
+    assert form.values()["ref"] == [607760.5, 5047840.25, -10.0]               # ends right at the limit: used
+    crossing = "#" * (BROWSE_LIMIT - 10) + "\n" + line
+    form.widget("ref").set_value(None)
+    assert not form.widget("ref").fill_from_file(write(tmp_path, "cut.txt", crossing))
+    assert form.values()["ref"] is None and "no line in its first 64 KB starts with a number" in form.widget("ref").message
+
+
+def test_a_box_pair_shrinks_rather_than_run_past_the_edge(form: ParamForm) -> None:
+    """Review W2: between a pair's minimum and its hint, the pair is narrowed."""
+    face = form.widget("face")
+    pair = face.boxes[1].parentWidget()
+    width = (pair.minimumSizeHint().width() + pair.sizeHint().width()) // 2
+    for item, rect in face._flow._place(QRect(0, 0, width, 0))[0]:
+        assert rect.right() < width or rect.width() == item.minimumSize().width()

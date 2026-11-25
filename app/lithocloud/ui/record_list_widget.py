@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableWidget,
@@ -79,6 +80,7 @@ class _CellDelegate(QStyledItemDelegate):
 
     def setEditorData(self, editor: QWidget, index: QModelIndex) -> None:  # noqa: N802
         editor.setText(index.data() or "")
+        self._owner._live(editor, index.row(), index.column(), editor.text())    # red from the start (W6)
 
     def setModelData(self, editor: QWidget, model, index: QModelIndex) -> None:  # noqa: N802
         model.setData(index, editor.text().strip())
@@ -143,7 +145,7 @@ class RecordListWidget(QWidget):
         self.table = _Table(self, 0, len(self._columns))
         self.table.setHorizontalHeaderLabels([column.label for column in self._columns])
         for index, column in enumerate(self._columns):
-            self.table.horizontalHeaderItem(index).setToolTip(column.bounds_text())
+            self.table.horizontalHeaderItem(index).setToolTip("{0}: {1}".format(column.label, column.bounds_text()))
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().setVisible(True)                  # the row numbers the messages name
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
@@ -153,9 +155,14 @@ class RecordListWidget(QWidget):
             | QAbstractItemView.EditTrigger.AnyKeyPressed | QAbstractItemView.EditTrigger.SelectedClicked
         )
         self.table.setTabKeyNavigation(True)
-        self.table.setItemDelegate(_CellDelegate(self))
+        delegate = _CellDelegate(self)
+        self.table.setItemDelegate(delegate)
+        delegate.closeEditor.connect(lambda *_args: self._revalidate())     # Escape too (W6)
         self.table.setMinimumHeight(110)
         self.table.setMaximumHeight(180)
+        # never taller than it needs: the form's spare height is not spread
+        # into gaps between the buttons, the table and the message
+        self.table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.currentCellChanged.connect(lambda *_args: self._update_buttons())
 
@@ -163,6 +170,7 @@ class RecordListWidget(QWidget):
         self._message.setWordWrap(True)
         self._message.setObjectName("recordListMessage")
         self._message.setStyleSheet("color: {0};".format(palette.REQUIRED_LABEL))
+        self._message.setVisible(False)
         self._hint = QLabel(hint, self)
         self._hint.setWordWrap(True)
         self._hint.setEnabled(False)                                   # secondary text
@@ -229,6 +237,60 @@ class RecordListWidget(QWidget):
     def message(self) -> str:
         return self._message.text()
 
+    def entry_state(self) -> dict[str, Any]:
+        """Every cell's text as typed - a row still being filled, a text the
+        column cannot take. The engine panel carries it across a rebuild of the
+        form within a session (amendment A5), where the value itself would fall
+        back to the preset because the field's check refuses it (review W1)."""
+        return {"cells": [[self.cell_text(row, column) for column in range(len(self._columns))]
+                          for row in range(self.table.rowCount())]}
+
+    def set_entry_state(self, state: Any) -> bool:
+        """Put back what :meth:`entry_state` returned; anything else is ignored.
+        True when the cells were put back."""
+        cells = state.get("cells") if isinstance(state, dict) else None
+        if not isinstance(cells, list) or any(
+            not isinstance(row, list) or len(row) != len(self._columns) or not all(isinstance(t, str) for t in row)
+            for row in cells
+        ):
+            return False
+        self._updating = True
+        try:
+            self.table.setRowCount(0)
+            for row in cells:
+                self._append_row({})
+                for index, text in enumerate(row):
+                    self.table.item(self.table.rowCount() - 1, index).setText(text)
+        finally:
+            self._updating = False
+        self._revalidate()
+        self._update_buttons()
+        self.changed.emit()
+        return True
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self._fit_columns()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        self._fit_columns()
+
+    def _fit_columns(self) -> None:
+        """Columns share the width while every header label fits; on a narrow
+        panel they take their labels' width and the table scrolls sideways
+        itself, so a label is never cut (review W9)."""
+        header = self.table.horizontalHeader()
+        needed = sum(header.sectionSizeHint(index) for index in range(len(self._columns)))
+        mode = QHeaderView.ResizeMode.Stretch if self.table.viewport().width() >= needed else \
+            QHeaderView.ResizeMode.ResizeToContents
+        if header.sectionResizeMode(0) != mode:
+            header.setSectionResizeMode(mode)
+
+    def columns_fit(self) -> bool:
+        """Whether the columns share the width (every label fits)."""
+        return self.table.horizontalHeader().sectionResizeMode(0) == QHeaderView.ResizeMode.Stretch
+
     # -- problems ------------------------------------------------------------------- #
 
     def cell_problem(self, row: int, column: int, *, missing: bool = True) -> str | None:
@@ -283,7 +345,7 @@ class RecordListWidget(QWidget):
         self._append_row({})
         row = self.table.rowCount() - 1
         self.table.setCurrentCell(row, 0)
-        self._message.setText("")
+        self._revalidate()                       # the table's own problems stay named (W6)
         self._update_buttons()
         self.changed.emit()
         return row
@@ -295,7 +357,7 @@ class RecordListWidget(QWidget):
     def remove_current(self) -> bool:
         row = self.table.currentRow()
         if row < 0:
-            self._message.setText("Select a row in the table to remove it.")
+            self._say("Select a row in the table to remove it.")
             return False
         self.table.removeRow(row)
         self._revalidate()
@@ -348,7 +410,10 @@ class RecordListWidget(QWidget):
                          self.palette().color(QPalette.ColorRole.Text))
         editor.setPalette(colours)
         editor.setToolTip(problem or "")
-        self._message.setText("Row {0}, {1}: {2}".format(row + 1, spec.label, problem) if problem else "")
+        if problem:
+            self._say("Row {0}, {1}: {2}".format(row + 1, spec.label, problem))
+        else:                                    # back to what the table itself holds (W6)
+            self._say(self._first_problem_text(skip=(row, column)))
 
     def _on_item_changed(self, _item: QTableWidgetItem) -> None:
         if self._updating:
@@ -373,7 +438,22 @@ class RecordListWidget(QWidget):
                         first = "Row {0}, {1}: {2}".format(row + 1, column.label, problem)
         finally:
             self._updating = was
-        self._message.setText(first or "")
+        self._say(first or "")
+
+    def _first_problem_text(self, *, skip: "tuple[int, int] | None" = None) -> str:
+        """The message for the first cell the table marks now ('' for none)."""
+        for row in range(self.table.rowCount()):
+            for index, column in enumerate(self._columns):
+                if (row, index) == skip:
+                    continue
+                problem = self.cell_problem(row, index, missing=self._show_missing)
+                if problem:
+                    return "Row {0}, {1}: {2}".format(row + 1, column.label, problem)
+        return ""
+
+    def _say(self, text: str) -> None:
+        self._message.setText(text)
+        self._message.setVisible(bool(text))
 
     def _update_buttons(self) -> None:
         row, count = self.table.currentRow(), self.table.rowCount()

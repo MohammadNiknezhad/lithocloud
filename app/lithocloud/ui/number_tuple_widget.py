@@ -13,10 +13,15 @@ field's own check (``core.params``) refuses a partial tuple, naming the empty
 boxes, when Run is pressed.
 
 Browse (when the field declares it) reads at most the first 64 KB of a small
-text file, skips the lines that do not start with a number and takes the
-first ``count`` numbers of the first line that does (separated by commas,
+text file (UTF-8, UTF-16 with its BOM, or the locale's encoding; a line cut
+by the 64 KB limit is not used), skips the lines whose first word is not a
+number ('X,Y,Z', '3D point', '# station') and takes the first ``count``
+numbers of the first line whose first word is one (separated by commas,
 semicolons, tabs or spaces). A file that cannot be read, or a line with too
 few numbers, gets one line of explanation and changes nothing.
+
+A box takes a pasted number with spaces or a line break around it (a cell
+copied from a spreadsheet) and refuses thousands separators (review W3).
 """
 
 from __future__ import annotations
@@ -49,8 +54,53 @@ __all__ = ["BROWSE_LIMIT", "BROWSE_TEXT", "NumberTupleWidget", "first_numbers"]
 #: how much of a file Browse reads
 BROWSE_LIMIT = 64 * 1024
 BROWSE_TEXT = "Browse…"
-_STARTS_WITH_NUMBER = re.compile(r"[+-]?(\d|\.\d)")
 _SEPARATORS = re.compile(r"[,;\t ]+")
+_UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
+
+
+class _NumberValidator(QDoubleValidator):
+    """A number in the C locale ('.' decimal point, no thousands separator,
+    scientific notation allowed); spaces or a line break around a pasted
+    number are dropped instead of refusing the whole paste."""
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        number_locale = QLocale.c()
+        number_locale.setNumberOptions(QLocale.NumberOption.RejectGroupSeparator)
+        self.setLocale(number_locale)
+        self.setNotation(QDoubleValidator.Notation.ScientificNotation)
+
+    def validate(self, text: str, pos: int):  # noqa: D401 - Qt override
+        stripped = text.strip()
+        if stripped != text and stripped:
+            result = super().validate(stripped, min(pos, len(stripped)))
+            state = result[0] if isinstance(result, tuple) else result
+            return state, stripped, min(pos, len(stripped))
+        return super().validate(text, pos)
+
+
+def _read_text(data: bytes) -> str:
+    """The text of a file's first bytes: UTF-16 by its BOM, UTF-8 (a character
+    cut by the 64 KB limit is left out), else the locale's encoding."""
+    if data.startswith(_UTF16_BOMS):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        if len(data) == BROWSE_LIMIT and exc.start >= len(data) - 3:
+            try:
+                return data[:exc.start].decode("utf-8-sig")
+            except UnicodeDecodeError:
+                pass
+        return data.decode(locale.getpreferredencoding(False) or "latin-1", errors="replace")
+
+
+def _number(token: str) -> "float | None":
+    try:
+        number = float(token)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _format(number: float) -> str:
@@ -59,19 +109,16 @@ def _format(number: float) -> str:
 
 
 def first_numbers(text: str, count: int) -> "tuple[list[float] | None, str]":
-    """The first *count* numbers of the first line of *text* that starts
-    with a number, or (None, why not)."""
+    """The first *count* numbers of the first line of *text* whose first word
+    is a number (Mohammad, 2026-11-25), or (None, why not)."""
     for line in text.splitlines():
-        stripped = line.strip()
-        if not _STARTS_WITH_NUMBER.match(stripped):
+        tokens = [part for part in _SEPARATORS.split(line.strip()) if part]
+        if not tokens or _number(tokens[0]) is None:
             continue
         numbers: list[float] = []
-        for token in (part for part in _SEPARATORS.split(stripped) if part):
-            try:
-                number = float(token)
-            except ValueError:
-                break
-            if not math.isfinite(number):
+        for token in tokens:
+            number = _number(token)
+            if number is None:
                 break
             numbers.append(number)
             if len(numbers) == count:
@@ -102,10 +149,7 @@ class NumberTupleWidget(QWidget):
             row.setContentsMargins(0, 0, 0, 0)
             label = QLabel(text, pair)
             box = QLineEdit(pair)
-            validator = QDoubleValidator(box)
-            validator.setLocale(QLocale.c())                       # '.' as the decimal point, always
-            validator.setNotation(QDoubleValidator.Notation.ScientificNotation)
-            box.setValidator(validator)
+            box.setValidator(_NumberValidator(box))
             box.setPlaceholderText(text)
             # wide enough to read a projected coordinate such as 5047900.387
             box.setMinimumWidth(box.fontMetrics().horizontalAdvance("-5047900.387") + 12)
@@ -194,6 +238,26 @@ class NumberTupleWidget(QWidget):
             return "{0} is above the maximum {1}".format(number, high)
         return None
 
+    def entry_state(self) -> dict[str, Any]:
+        """Every box's text as typed. The engine panel carries it across a
+        rebuild of the form within a session (amendment A5): a partial tuple
+        would otherwise fall back, its field's check refusing it (review W1)."""
+        return {"boxes": [box.text() for box in self.boxes]}
+
+    def set_entry_state(self, state: Any) -> bool:
+        """Put back what :meth:`entry_state` returned; anything else is ignored."""
+        texts = state.get("boxes") if isinstance(state, dict) else None
+        if not isinstance(texts, list) or len(texts) != len(self.boxes) or not all(isinstance(t, str) for t in texts):
+            return False
+        self._quiet = True
+        try:
+            for box, text in zip(self.boxes, texts):
+                box.setText(text)
+        finally:
+            self._quiet = False
+        self.changed.emit()
+        return True
+
     def focus_target(self) -> QWidget:
         """Focus the first box that cannot stand: a bad text, else an empty
         box of a partial tuple, else the first box; returns it."""
@@ -217,10 +281,9 @@ class NumberTupleWidget(QWidget):
         except OSError as exc:
             self._say("Cannot read {0}: {1}".format(path.name, exc.strerror or exc))
             return False
-        try:
-            text = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = data.decode(locale.getpreferredencoding(False) or "latin-1", errors="replace")
+        text = _read_text(data)
+        if len(data) == BROWSE_LIMIT:            # the last line may be cut: never use it (review TD-2)
+            text = text[: text.rfind("\n") + 1]
         numbers, why = first_numbers(text, len(self.boxes))
         if numbers is None:
             self._say("{0}: {1} - nothing was changed.".format(path.name, why))
@@ -233,7 +296,7 @@ class NumberTupleWidget(QWidget):
 
     def _on_browse(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
-            self, "Read {0} from a file".format(self._name), "", "Text files (*.txt *.csv *.xyz *.pts);;All files (*)"
+            self, "Read {0} from a file".format(self._name), "", "Text files (*.txt *.csv *.xyz);;All files (*)"
         )
         if path:
             self.fill_from_file(path)
@@ -249,6 +312,7 @@ class NumberTupleWidget(QWidget):
         box.setPalette(colours)
         box.setToolTip("{0}: {1}".format(self._labels[index], problem) if problem else "")
         if not self._quiet:
+            self._say("")                        # a Browse explanation goes with the next edit (W7)
             self.changed.emit()
 
     def _say(self, text: str) -> None:

@@ -1,5 +1,7 @@
 """A layout that lines its items up left to right and wraps them onto the next
-line when the width runs out (amendment A10, 2026-11-25).
+line when the width runs out (amendment A10, 2026-11-25). An item alone on a
+line narrower than its size hint shrinks, down to its minimum size, rather
+than run past the edge (review W2).
 
 The A10 widgets use it for their buttons and their number boxes, so a form
 row stays one line on a wide panel and wraps cleanly on a narrow one instead
@@ -92,8 +94,9 @@ class FlowLayout(QLayout):
             hint = item.sizeHint()
             if x > left and x + hint.width() > right:            # no room left on this line
                 x, y, line_height = left, y + line_height + self._gap, 0
-            placed.append((item, QRect(QPoint(x, y), hint)))
-            x += hint.width() + self._gap
+            width = max(min(hint.width(), right - x), item.minimumSize().width())
+            placed.append((item, QRect(QPoint(x, y), QSize(width, hint.height()))))
+            x += width + self._gap
             line_height = max(line_height, hint.height())
         height = (y + line_height - top) if placed else 0
         return placed, height + margins.top() + margins.bottom()

@@ -550,8 +550,9 @@ class ParamForm(QWidget):
 
     def entry_state(self) -> dict[str, Any]:
         """Per list field, what is typed in its entry boxes but not added yet
-        (see the list widgets). Not a value: the engine panel carries it across
-        a rebuild within a session; it is never written to a file."""
+        (see the list widgets) - and, per A10 field, every cell's or box's
+        text as typed. Not a value: the engine panel carries it across a
+        rebuild within a session; it is never written to a file."""
         return {
             key: widget.entry_state()
             for key, widget in self._widgets.items()
@@ -562,10 +563,55 @@ class ParamForm(QWidget):
         """Put back what :meth:`entry_state` returned. Not an edit."""
         if not isinstance(state, dict):
             return
-        for key, entry in state.items():
-            widget = self._widgets.get(key)
-            if widget is not None and hasattr(widget, "set_entry_state"):
-                widget.set_entry_state(entry)
+        self._applying = True
+        try:
+            for key, entry in state.items():
+                widget = self._widgets.get(key)
+                if widget is not None and hasattr(widget, "set_entry_state"):
+                    widget.set_entry_state(entry)
+        finally:
+            self._applying = False
+        self._refresh_visibility()
+
+    def restorable_keys(self, values: Any, state: Any) -> set[str]:
+        """The A10 fields whose stored value in *values* their check refuses
+        (a row still being filled, a partial tuple) but whose typed texts
+        *state* (an :meth:`entry_state`) puts back: a rebuild within a session
+        shows them again, so they are not "no longer valid" (review W1)."""
+        if not isinstance(values, dict) or not isinstance(state, dict):
+            return set()
+        kept = set()
+        for field in self._spec:
+            if field.type not in _TYPED_IN_PLACE or field.key not in values or field.key not in state:
+                continue
+            try:
+                field.check(values[field.key])
+            except Exception:  # noqa: BLE001 - refused: the typed texts bring it back
+                kept.add(field.key)
+        return kept
+
+    def hidden_note(self, key: str) -> str:
+        """Where a hidden field is shown: "the field is hidden; it shows when
+        <controller> is <value>" ('' for a field that is shown)."""
+        if self.is_visible(key):
+            return ""
+        rule = self._spec.field(key).visible_when
+        hidden_by = []
+        while rule is not None:
+            if self._spec.is_virtual(rule.field):
+                hidden_by.append("under the preset {0}".format(" or ".join(map(str, rule.values))))
+                break
+            controller = self._spec.field(rule.field)
+            if controller.type == "bool":
+                wanted = "ticked" if rule.values == (True,) else "not ticked" if rule.values == (False,) else \
+                    "ticked or not"
+                hidden_by.append("when {0} is {1}".format(controller.label, wanted))
+            else:
+                hidden_by.append("when {0} is {1}".format(
+                    controller.label, " or ".join(controller.label_for(value) for value in rule.values)))
+            rule = controller.visible_when if not self._spec.is_visible(controller.key, self._visibility_values()) \
+                else None
+        return "the field is hidden; it shows " + " and ".join(hidden_by)
 
     def values(self) -> dict[str, Any]:
         """Current form values - EVERY field, hidden ones included - validated

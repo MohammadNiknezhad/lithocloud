@@ -864,9 +864,11 @@ class EnginePanel(QWidget):
         # rebuilt, else its remembered state; with neither, the defaults above
         if same and live is not None:
             dropped = self._apply_state(live, offered, live_inputs, live_empty)
-            self._set_note(dropped, keep=note_before)
             if self._form is not None:
+                # an A10 value still being typed comes back through its texts
+                dropped -= len(self._form.restorable_keys(dict(live.values), entry))
                 self._form.set_entry_state(entry)
+            self._set_note(dropped, keep=note_before)
         elif not same:
             remembered = self._store.get(new_key) if new_key is not None else None
             if remembered is not None:
@@ -876,9 +878,12 @@ class EnginePanel(QWidget):
                     slot: [external for external in files if _exists(external)]
                     for slot, files in self._offered.get(new_key, {}).items()
                 }
-                self._set_note(self._apply_state(remembered, offered))
+                dropped = self._apply_state(remembered, offered)
                 if self._form is not None:
-                    self._form.set_entry_state(self._entries.get(new_key))
+                    entries = self._entries.get(new_key)
+                    dropped -= len(self._form.restorable_keys(dict(remembered.values), entries))
+                    self._form.set_entry_state(entries)
+                self._set_note(dropped)
         self._refresh_run_enabled()
 
     # -- remembering and restoring (amendment A5) ---------------------------- #
@@ -1279,9 +1284,13 @@ class EnginePanel(QWidget):
             try:
                 params = self._form.values()
             except ParamsError as exc:
-                self._status.setText(str(exc))
                 key = self._form.problem_key()          # A10: a cell typed in place
-                if key is not None:
+                hidden = self._form.hidden_note(key) if key is not None else ""
+                # a hidden field still blocks Run, never sending what the
+                # operator did not set; it is named, the focus stays (Mohammad,
+                # 2026-11-25)
+                self._status.setText(str(exc) + (" - " + hidden if hidden else ""))
+                if key is not None and not hidden:
                     self._reveal(key)
                 return
 

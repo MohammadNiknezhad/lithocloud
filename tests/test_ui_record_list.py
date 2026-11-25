@@ -94,8 +94,8 @@ def form(qtbot) -> ParamForm:
 def test_one_column_per_declared_column_with_its_label_and_bounds(widget: RecordListWidget) -> None:
     table = widget.table
     assert [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())] == ["Set", "Dip", "Dip direction"]
-    assert table.horizontalHeaderItem(2).toolTip() == "a number at least 0 and below 360"
-    assert table.horizontalHeaderItem(0).toolTip() == "a whole number at least 0; may stay empty"
+    assert table.horizontalHeaderItem(2).toolTip() == "Dip direction: a number at least 0 and below 360"
+    assert table.horizontalHeaderItem(0).toolTip() == "Set: a whole number at least 0; may stay empty"
     assert widget.value() == [] and widget.row_count() == 0
 
 
@@ -148,8 +148,12 @@ def test_the_placeholder_is_painted(widget: RecordListWidget) -> None:
     inked = [image.pixelColor(x, y) for x in range(rect.left(), rect.right()) for y in range(rect.top(), rect.bottom())]
     background = image.pixelColor(rect.left() + 1, rect.top() + 1)
     assert any(colour != background for colour in inked)                     # the dash is drawn
-    empty_required = widget.table.visualRect(widget.table.model().index(0, 1))
-    assert empty_required.isValid()
+    widget.set_cell_text(0, 1, "")                                            # an empty needed cell: no dash
+    image = widget.table.viewport().grab().toImage()
+    rect = widget.table.visualRect(widget.table.model().index(0, 1))
+    background = image.pixelColor(rect.left() + 1, rect.top() + 1)
+    assert all(image.pixelColor(x, y) == background
+               for x in range(rect.left() + 1, rect.right() - 1) for y in range(rect.top() + 1, rect.bottom() - 1))
 
 
 def test_a_cell_is_checked_as_it_is_entered(widget: RecordListWidget) -> None:
@@ -369,3 +373,99 @@ def test_an_empty_confirm_list_is_asked_about(qtbot, tmp_path: Path) -> None:
     QTimer.singleShot(0, fill_it)
     panel._run_button.click()
     assert seen == ["Excluded sets is empty. Leave it empty to keep every set."] and sent == []
+
+
+# -- review fixes -------------------------------------------------------------------- #
+
+
+def test_a_half_typed_table_survives_a_rebuild_within_the_session(qtbot, tmp_path: Path) -> None:
+    """Review W1 / CORE-1: a job ending (set_artifacts) or a switch to another
+    action and back rebuilt the form, and the field's check threw every row away."""
+    panel, _sent = make_panel(qtbot, tmp_path)
+    panel.choose_preset("two")
+    records = panel.form.widget("sets")
+    records.add_row()
+    records.set_cell_text(2, 1, "45")                                       # dip direction still to come
+    records.set_cell_text(0, 1, "abc")                                      # and a bad cell
+    typed = records.entry_state()
+    panel.set_artifacts([])
+    records = panel.form.widget("sets")
+    assert records.entry_state() == typed and panel.state_note == ""
+    assert records.is_marked(0, 1) and panel.current_preset() == ("two", True)
+
+
+def test_the_entry_state_round_trip(widget: RecordListWidget) -> None:
+    widget.set_value(ROWS)
+    widget.add_row()
+    widget.set_cell_text(2, 2, "x")
+    state = widget.entry_state()
+    assert state == {"cells": [["3", "62.0", "135.0"], ["", "10.5", "0.0"], ["", "", "x"]]}
+    widget.set_value([])
+    assert widget.set_entry_state(state) and widget.entry_state() == state and widget.is_marked(2, 2)
+    assert not widget.set_entry_state({"cells": [["only", "two"]]}) and widget.entry_state() == state
+
+
+def test_a_hidden_table_with_a_bad_cell_blocks_run_and_says_where_it_is(qtbot, tmp_path: Path) -> None:
+    """Review TD-1 (Mohammad, 2026-11-25): Run stays refused, the status says the
+    field is hidden and what shows it, and the focus does not move."""
+    folder = tmp_path / "engines" / "hid"
+    write_manifest(folder, MANIFEST.replace("id: rec", "id: hid").replace("    presets: presets_run.json\n", ""))
+    params = {"version": 2, "fields": [
+        {"key": "use", "label": "Use sets", "type": "bool", "default": True},
+        {**FIELD, "visible_when": {"field": "use", "in": [True]}}]}
+    (folder / "params_run.json").write_text(json.dumps(params), encoding="utf-8")
+    panel = EnginePanel()
+    qtbot.addWidget(panel)
+    panel.set_engines([load_manifest(folder)])
+    panel.resize(560, 700)
+    panel.show()
+    sent: list = []
+    panel.run_requested.connect(sent.append)
+    panel.form.widget("sets").add_row()                                     # an empty row by accident
+    panel.form.widget("use").setChecked(False)
+    panel.form.widget("use").setFocus()
+    panel._run_button.click()
+    assert sent == []
+    assert panel._status.text() == "Excluded sets: row 1, Dip: missing - every row needs it - the field is hidden; " \
+                                   "it shows when Use sets is ticked"
+    assert not panel.form.widget("sets").isVisible() and panel.focusWidget() is not panel.form.widget("sets").table
+
+
+def test_the_message_follows_the_table(qtbot, widget: RecordListWidget) -> None:
+    """Review W6: Escape, another row's editor, an editor opened on a bad cell."""
+    widget.set_value(ROWS)
+    widget.set_cell_text(0, 1, "abc")
+    assert widget.message == "Row 1, Dip: expected a number, got 'abc'"
+    widget.table.editItem(widget.table.item(1, 1))
+    editor = widget.table.findChild(QLineEdit)
+    QTest.keyClicks(editor, "5")                                             # a fine text in another row
+    assert widget.message == "Row 1, Dip: expected a number, got 'abc'"      # row 1 is still bad
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: widget.table.findChild(QLineEdit) is None or not widget.table.findChild(QLineEdit).isVisible(),
+                    timeout=2_000)
+    assert widget.message == "Row 1, Dip: expected a number, got 'abc'"
+    widget.table.editItem(widget.table.item(0, 1))
+    editor = [e for e in widget.table.findChildren(QLineEdit) if e.isVisible()][0]
+    assert editor.palette().color(QPalette.ColorRole.Text).name().upper() == palette.REQUIRED_LABEL
+
+
+def test_the_columns_take_their_labels_width_on_a_narrow_panel(qtbot, widget: RecordListWidget) -> None:
+    """Review W9: a header label is never cut; the table scrolls sideways itself."""
+    widget.resize(900, 300)
+    qtbot.waitUntil(widget.columns_fit, timeout=2_000)
+    widget.resize(150, 300)
+    qtbot.waitUntil(lambda: not widget.columns_fit(), timeout=2_000)
+    header = widget.table.horizontalHeader()
+    assert all(header.sectionSize(i) >= header.sectionSizeHint(i) for i in range(3))
+
+
+def test_spare_height_is_not_spread_into_gaps(qtbot) -> None:
+    built = ParamForm(field_spec(), state_key="test/records")
+    qtbot.addWidget(built)
+    built.resize(560, 900)                                                   # far taller than the rows need
+    built.show()
+    records = built.widget("sets")
+    qtbot.waitUntil(lambda: records.table.height() > 0, timeout=2_000)
+    buttons_bottom = max(b.y() + b.height() for b in (records._add, records._remove, records._up, records._down))
+    assert records.table.y() - buttons_bottom <= 12                          # the buttons may wrap: their last line
+    assert not records._message.isVisible()                                  # an empty message takes no room
