@@ -227,11 +227,12 @@ def test_unattended_without_adopt_and_roles_is_refused_with_both_reasons() -> No
     refusal = unattended(form(batch_yes=True))
     assert refusal["kind"] == "unattended"
     text = refusal["text"]
-    assert text.startswith("'Batch mode (--yes)' is refused: the form does not hold what the questions would decide")
-    assert "'Adopt (batch runs)' is empty: this run computes stage 03" in text and "(engine rule S3d)" in text
+    assert text.startswith("'Run unattended (--yes)' is refused: the form does not hold what the questions would "
+                           "decide")
+    assert "'Adopt (unattended runs)' is empty: this run computes stage 03" in text and "(engine rule S3d)" in text
     assert ("'All sets are joints' is not ticked and no 'Declared joint families' or 'Face-surface families' row "
             "is given: this run computes stage 05") in text
-    assert text.endswith("Fill them in, or untick 'Batch mode (--yes)' and answer the questions in the console.")
+    assert text.endswith("Fill them in, or untick 'Run unattended (--yes)' and answer the questions in the console.")
 
 
 @sibling
@@ -243,7 +244,7 @@ def test_unattended_without_adopt_and_roles_is_refused_with_both_reasons() -> No
 def test_unattended_passes_with_adopt_and_a_role_decision(values: dict) -> None:
     assert unattended(form(batch_yes=True, adopt="selected_valid", **values)) is None
     refusal = unattended(form(batch_yes=True, **values))                  # the adoption alone is missing
-    assert "'Adopt (batch runs)' is empty" in refusal["text"] and "row is given" not in refusal["text"]
+    assert "'Adopt (unattended runs)' is empty" in refusal["text"] and "row is given" not in refusal["text"]
 
 
 @sibling
@@ -261,7 +262,7 @@ def test_unattended_asks_only_for_the_decisions_the_run_reaches() -> None:
 @sibling
 def test_main_refuses_unattended_before_launch_and_keeps_the_batch_kmeans_check(tmp_path: Path, monkeypatch) -> None:
     code, run_dir, engine = run_main(tmp_path, monkeypatch, form(batch_yes=True))
-    assert code == 2 and engine.commands == [] and "Adopt (batch runs)" in error_text(run_dir)
+    assert code == 2 and engine.commands == [] and "Adopt (unattended runs)" in error_text(run_dir)
     kmeans = {tick_field(METHODS, "watson"): False, tick_field(METHODS, "spherical_kmeans"): True}
     with pytest.raises(adapter.AdapterError) as caught:
         adapter.build_config_overrides(form(batch_yes=True, **kmeans))
@@ -537,25 +538,32 @@ def test_ctrl_c_at_the_far_question_cancels(tmp_path: Path, monkeypatch) -> None
 @sibling
 def test_b4_asks_only_when_the_engine_reads_the_cloud(tmp_path: Path, monkeypatch) -> None:
     """Only 01_ingest reads the cloud with laspy (EI environment.notes[4]): a
-    continuation that reuses 01 is not refused; one that computes 01 is."""
+    continuation that reuses 01 is not refused; one that computes 01 is - since
+    V6 (follow-up c) only a continuation of a run whose 01 never completed: an
+    explicit 'Redo from' 01_ingest is refused before, as a new run."""
     modules(monkeypatch, "laspy")
     earlier = form(to_stage="04_edges")
-    previous = previous_studio_run(tmp_path, earlier, done=STAGES[:4], cloud=r"D:\clouds\wall.laz")
+    previous = previous_studio_run(tmp_path / "earlier", earlier, done=STAGES[:4], cloud=r"D:\clouds\wall.laz")
+    unfinished = previous_studio_run(tmp_path / "unfinished", earlier, done=(), cloud=r"D:\clouds\wall.laz")
+    (unfinished / "01_ingest").mkdir()               # a failed 01 leaves its folder without _DONE.json (EI outputs.rules[15])
     pin_interface(monkeypatch, tmp_path)
     engine = fake_engine(monkeypatch)
 
-    def redo(name: str, **values):
+    def redo(name: str, continued: Path, **values):
         params = preset_params("audited", "redo_stage", **{"reference_xyz": REFERENCE, **values})
         (tmp_path / "params.json").write_text(json.dumps(params), encoding="utf-8")
         run_dir = tmp_path / name
         run_dir.mkdir()
         code = adapter.main(["redo_stage", "--params", str(tmp_path / "params.json"), "--out", str(run_dir),
-                             "--cloud=", "--previous=" + str(previous / "resolved_run.json")])
+                             "--cloud=", "--previous=" + str(continued / "resolved_run.json")])
         return code, run_dir
 
-    code, run_dir = redo("continue")                                        # Same, Auto: 05-06 only
+    code, run_dir = redo("continue", previous)                              # Same, Auto: 05-06 only
     assert code == 0 and len(engine.commands) == 1
-    code, run_dir = redo("from_01", redo="01_ingest")
+    code, run_dir = redo("from_01", previous, redo="01_ingest")
+    assert code == 2 and len(engine.commands) == 1
+    assert error_text(run_dir) == "ERROR: " + adapter.REDO_FROM_INGEST_MESSAGE + "\n"
+    code, run_dir = redo("computes_01", unfinished)                         # Auto: 01 is still to compute
     assert code == 2 and len(engine.commands) == 1
     assert error_text(run_dir).startswith("ERROR: The cloud wall.laz is a .laz file") and \
         error_text(run_dir).rstrip().endswith("or laszip.")

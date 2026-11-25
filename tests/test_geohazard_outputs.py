@@ -18,7 +18,7 @@ Three levels:
   map built HERE from the brief's own words (key_by_the_brief), not from the
   table;
 * on a real six-stage run of the pipeline (FAM4 cloud, the Working-set preset,
-  batch mode, adopt selected_valid; about two minutes) - and the stereonets
+  unattended, adopt selected_valid; about two minutes) - and the stereonets
   action on that run.
 """
 

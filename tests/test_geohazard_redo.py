@@ -242,10 +242,12 @@ def test_a_05_change_on_a_run_that_never_computed_05_is_no_change(tmp_path: Path
                                          ("ingest_allow_prefix_matching", True)])
 def test_a_change_that_feeds_01_needs_a_new_run(tmp_path: Path, field: str, value) -> None:
     previous = previous_studio_run(tmp_path, run_form())
-    for choice in (adapter.REDO_AUTO, "01_ingest", "03_facets"):
+    for choice in (adapter.REDO_AUTO, "03_facets"):
         message = refused(previous, this_form(redo=choice, **{field: value}))
         assert message.startswith("These changes need a new run: what they need starts at 01_ingest")
         assert "Start a new run with 'Run pipeline'." in message and "(needs 01_ingest" in message
+    # V6 follow-up c: an explicit 01_ingest is refused first, whatever changed
+    assert refused(previous, this_form(redo="01_ingest", **{field: value})) == adapter.REDO_FROM_INGEST_MESSAGE
 
 
 @sibling
@@ -767,3 +769,66 @@ def test_an_empty_reference_left_by_a_redo_is_no_change_at_its_later_stages(tmp_
     assert refused(second, filled).startswith("Nothing to do")
     assert plan(second, {**filled, "redo": "06_hazard"})["redo"] == "06_hazard"
     assert plan(second, this_form(slope_face="global", reference_xyz="607770 5047840 -10"))["redo"] == "03_facets"
+
+
+# --------------------------------------------------------------------------- #
+# Session V6 follow-ups b and c (Mohammad, 2026-11-24)
+# --------------------------------------------------------------------------- #
+
+def after(choice: str, to: str) -> str:
+    return "Redo from {0} comes after Run up to {1}: nothing would be redone. Choose Auto, or a stage up to {1}.".format(
+        choice, to)
+
+
+@sibling
+def test_a_redo_stage_after_run_up_to_is_refused(tmp_path: Path) -> None:
+    """Follow-up b: a --redo stage after --to changes nothing (EI cli.semantics[5])."""
+    previous = previous_studio_run(tmp_path, run_form())
+    for form in (redo_form, this_form):                                       # under both settings
+        for to, choice in (("04_edges", "05_stereonet"), ("03_facets", "06_hazard"), ("02_orientation", "03_facets")):
+            assert refused(previous, form(to_stage=to, redo=choice)) == after(choice, to)
+        assert plan(previous, form(to_stage="05_stereonet", redo="05_stereonet"))["redo"] == "05_stereonet"
+        assert refused(previous, form(to_stage="04_edges")).startswith("Nothing to do")   # Auto: unchanged
+
+
+@sibling
+def test_a_redo_from_01_ingest_is_refused_whatever_changed(tmp_path: Path) -> None:
+    """Follow-up c: like a change that feeds 01_ingest (V3), even when nothing changed."""
+    previous = previous_studio_run(tmp_path, run_form())
+    assert refused(previous, redo_form(redo="01_ingest")) == adapter.REDO_FROM_INGEST_MESSAGE     # nothing changed
+    assert refused(previous, this_form(redo="01_ingest", joint_sets_k_max=6)) == adapter.REDO_FROM_INGEST_MESSAGE
+    assert refused(previous, this_form(redo="01_ingest", random_seed=7)) == adapter.REDO_FROM_INGEST_MESSAGE
+    assert adapter.REDO_FROM_INGEST_MESSAGE.endswith("Start a new run with 'Run pipeline'.")
+    assert "would still check the input against the run being continued" in adapter.REDO_FROM_INGEST_MESSAGE
+    assert plan(previous, this_form(redo="02_orientation", joint_sets_k_max=6))["redo"] == "02_orientation"
+
+
+@sibling
+@pytest.mark.parametrize("case", ["after", "ingest"])
+def test_main_refuses_both_before_launch(tmp_path: Path, monkeypatch, case: str) -> None:
+    previous = previous_studio_run(tmp_path / "previous", run_form())
+    form, text = {
+        "after": (this_form(to_stage="04_edges", redo="06_hazard"), after("06_hazard", "04_edges")),
+        "ingest": (redo_form(redo="01_ingest"), adapter.REDO_FROM_INGEST_MESSAGE),
+    }[case]
+    code, run_dir, engine = _redo_main(tmp_path, monkeypatch, previous, form)
+    assert code == 2 and engine.commands == []
+    assert (run_dir / "adapter_error.txt").read_text(encoding="utf-8") == "ERROR: " + text + "\n"
+    assert not (run_dir / "config_overrides.json").exists()
+
+
+def test_the_redo_help_names_both_refusals() -> None:
+    redo = spec_for("redo_stage").field("redo").help
+    assert "never later than 'Run up to stage' (refused: nothing would be redone)" in redo
+    assert "01_ingest itself is refused: start a new run with 'Run pipeline'" in redo
+
+
+@sibling
+def test_a_redo_stage_after_run_up_to_is_refused_even_when_a_stage_is_still_missing(tmp_path: Path) -> None:
+    """Review F1: the continued run stopped at 03_facets - the engine would still
+    compute 04_edges, so only 'nothing would be redone' is true (Mohammad, 2026-11-24)."""
+    previous = previous_studio_run(tmp_path, run_form(to_stage="03_facets"), done=STAGES[:3])
+    for form in (redo_form, this_form):
+        assert refused(previous, form(to_stage="04_edges", redo="05_stereonet")) == after("05_stereonet", "04_edges")
+        result = plan(previous, form(to_stage="04_edges"))                       # what Auto would do instead
+        assert result["redo"] is None and result["computes"] == ["04_edges"]

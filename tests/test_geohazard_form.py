@@ -15,6 +15,7 @@ tests/geohazard_support.py.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import json
 import re
@@ -159,7 +160,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.6.0"                 # V3: continue / redo, pre-launch checks (V2: 1.5.0)
+    assert engine.version == "1.7.0"                 # V6: progress, results, required reference (V3: 1.6.0)
     assert engine.name == "Geohazard (structure & hazard layers)"                       # spec 1.11
     assert engine.action_ids == ("run", "redo_stage", "stereonets")
     assert engine.action("run").interactive and engine.action("redo_stage").interactive  # prompts need a console
@@ -175,32 +176,27 @@ def test_actions_are_interactive_console_runs(engine) -> None:
     assert "RUN CARD" in engine.action("stereonets").description
 
 
-#: GA1 section 9b.2, the reading paragraph (rules W1-W7), and the W8 sentence
-#: of spec section 1.11 for the overhang status (V2 item 6)
-READING_PARAGRAPH = (
-    "Reading the results: every kinematic result is kinematic susceptibility, not stability. Convex "
-    "edges = blocks in place (forward-hazard reading); concave edges = blocks gone (back-analysis "
-    "reading); uncertain / no-class edges are reported separately, in neither reading. Set "
-    "probabilities are the probability of kinematic instability (orientation only), not a probability "
-    "of failure. Undefined means not tested, never safe: read the undefined counts beside the feasible "
-    "counts. The 06 maps are separate layers, read side by side; there is no combined hazard index."
+#: session V6 item 2e: the reading paragraph V2 put into both run actions is
+#: two lines pointing to the captions (the full wording sits beside each result)
+READING_POINTER = (
+    "Reading the results: each result's caption (above the result and in the result list's tooltip) "
+    "gives the rules for reading it."
 )
-W8_SENTENCE = (
-    "With an overhang tolerance above 0, a face leaning out by up to the tolerance is tested as a "
-    "vertical face (status overhang_as_vertical, shown with the measured face dip): planar sliding as "
-    "on the true face (while the planar window is below 90 deg), wedge and flexural toppling a lower "
-    "bound - cases can be missed, none is added; direct toppling unchanged; free fall and forward "
-    "rotation are not assessed."
-)
+#: words of the V2 paragraph (W1-W4, W7, W8) that only the captions say now
+PARAGRAPH_WORDS = ("blocks in place", "blocks gone", "no-class", "probability of kinematic instability",
+                   "never safe", "overhang_as_vertical", "lower bound")
 
 
-def test_the_reading_paragraph_and_w8_are_in_the_engine_and_both_action_descriptions(engine) -> None:
-    for text in (engine.description, engine.action("run").description, engine.action("redo_stage").description):
-        flat = " ".join(text.split())
-        assert READING_PARAGRAPH + " " + W8_SENTENCE in flat, text
-    assert "Reading the results" not in engine.action("stereonets").description   # no kinematic result there
+def test_the_descriptions_point_to_the_captions_and_the_card_keeps_w5_and_w6(engine) -> None:
+    for action in RUN_ACTIONS:
+        flat = " ".join(engine.action(action).description.split())
+        assert flat.endswith(READING_POINTER), action
+        assert not [words for words in PARAGRAPH_WORDS if words in flat], action
+    card = " ".join(engine.description.split())
     assert "(kinematic susceptibility, not stability), hazard layers (read side by side; no combined hazard " \
-           "index)" in " ".join(engine.description.split())                     # GA1 9b.2, the engine card
+           "index)" in card                                                     # W5 and W6 stay on the card
+    assert "Reading the results" not in card and not [words for words in PARAGRAPH_WORDS if words in card]
+    assert "Reading the results" not in engine.action("stereonets").description   # no kinematic result there
 
 
 def test_the_cloud_input_is_required_and_the_redo_input_is_the_run_card(engine) -> None:
@@ -231,6 +227,9 @@ def test_run_and_redo_share_identical_fields() -> None:
     assert run.keys == redo.keys[2:]
     for key in run.keys:
         a, b = run.field(key), redo.field(key)
+        if key == "reference_xyz":           # V6: the run form alone asks about it before Run (A13)
+            assert (a.required, b.required, b.required_note) == ("confirm", False, None) and a.required_note
+            a = dataclasses.replace(a, required=False, required_note=None)
         assert a == b, key                   # type, default, bounds, help, label, group, visibility
 
 
@@ -857,7 +856,7 @@ LABELS_1_3_2 = {
     "joint_sets_em_min_recoveries": "EM min recoveries",
     "joint_sets_em_final_window": "EM final window",
     "joint_sets_kappa_precision_deg": "Declared precision (deg)",
-    "adopt": "Adopt (batch runs)",
+    "adopt": "Adopt (unattended runs)",             # V6, after the review (Mohammad, 2026-11-24)
     "kinematics_declared_joint_families": "Declared joint families",
     "kinematics_face_surface_families": "Face-surface families",
     "kinematics_interactive_role_tolerance_deg": "Role tolerance (deg)",
@@ -918,7 +917,7 @@ LABELS_1_3_2 = {
     "kinematics_allow_legacy_kinematics": "Allow legacy kinematics",
     "hazard_legacy_mode": "Legacy hazard",
     "hazard_allow_legacy_hazard": "Allow legacy hazard",
-    "batch_yes": "Batch mode (--yes)",
+    "batch_yes": "Run unattended (--yes)",          # V6 follow-up a (Mohammad, 2026-11-24)
     "tag": "Run tag",
 }
 

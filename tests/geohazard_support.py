@@ -44,14 +44,15 @@ PRESETS_FILE = ENGINE_DIR / "presets_run.json"
 REFERENCE = "607760.0 5047840.0 -10.0"
 CLOUD = r"D:\clouds\francon south face.txt"
 
-#: the registered output keys of the run and redo actions, in engine.yaml's order
-#: (session V2 item 5; labeled_cloud only when 'Register the labeled cloud' is ticked)
+#: the registered output keys of the run and redo actions, in engine.yaml's order: the
+#: briefing's order of GA1 9.2, the records last (session V2 item 5, session V6 item 2;
+#: labeled_cloud only when 'Register the labeled cloud' is ticked)
 OUTPUT_KEYS = (
-    "run_card", "run_manifest", "config_used", "stage_reports", "ingest", "orientation",
-    "facets", "joint_sets", "joint_set_search", "joint_set_figures", "joint_set_edge_free", "edges",
-    "kinematics", "kinematic_tables", "stereonet_figures", "set_probability", "direct_toppling",
-    "edge_clouds", "hazard_tables", "hazard_maps", "layer_guide", "edge_free_stereonets", "dips_export",
-    "labeled_cloud",
+    "joint_set_figures", "joint_set_search", "joint_set_edge_free", "joint_sets", "facets",
+    "edge_free_stereonets", "dips_export", "edges", "stereonet_figures", "kinematic_tables",
+    "set_probability", "direct_toppling", "kinematics", "edge_clouds", "hazard_maps", "hazard_tables",
+    "layer_guide", "labeled_cloud", "run_card", "run_manifest", "config_used", "stage_reports", "ingest",
+    "orientation",
 )
 #: the two actions that start the pipeline (and have the form and the presets)
 RUN_ACTIONS = ("run", "redo_stage")

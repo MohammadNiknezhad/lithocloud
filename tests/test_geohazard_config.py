@@ -625,7 +625,7 @@ def test_batch_kmeans_without_adopt_is_refused_before_launch(params: dict) -> No
     with pytest.raises(adapter.AdapterError) as info:
         build(params_with_reference(**params))
     assert str(info.value) == adapter.BATCH_KMEANS_MESSAGE == (
-        "Batch mode with spherical K-means as the downstream source needs 'adopt' "
+        "Running unattended (--yes) with spherical K-means as the downstream source needs 'adopt' "
         "(e.g. {\"method\": \"spherical_kmeans\", \"K\": 4}); otherwise the run would stop "
         "after stage 03.")
 
@@ -649,7 +649,7 @@ def test_the_batch_check_fires_only_in_its_case(params: dict) -> None:
 def test_a_batch_redo_is_checked_only_when_it_reruns_stage_03(redo: str, refused: bool) -> None:
     params = params_with_reference("redo_stage", redo=redo, batch_yes=True, **KMEANS_ONLY)
     if refused:
-        with pytest.raises(adapter.AdapterError, match="Batch mode with spherical K-means"):
+        with pytest.raises(adapter.AdapterError, match=r"Running unattended \(--yes\) with spherical K-means"):
             build(params)
     else:
         assert build(params)["joint_sets"]["downstream_source"] == "spherical_kmeans"

@@ -200,7 +200,7 @@ def test_engine_yaml_states_the_generator_rule(engine) -> None:
     assert "edit the overlay (form_overlay.json), never the generated JSON" in head
     assert all(name in head for name in generator.GENERATED)
     assert "engine_interface.json" in head and generator.INTERFACE_SCHEMA in head
-    assert engine.version == "1.6.0"
+    assert engine.version == "1.7.0"
     source = [line for line in text.splitlines() if line.startswith("# source:")]
     assert len(source) == 1 and "../geohazard-pipeline at 53e43ff" in source[0]
     assert "dd806ff" not in text                                              # the pin of plug 1.3.2 is gone
@@ -319,12 +319,18 @@ def test_the_redo_form_is_the_run_form_plus_its_own_leading_fields() -> None:
     run, redo = json.loads(run_text), json.loads(redo_text)
     own = [name for name, option in OVERLAY["run_options"].items() if option.get("action") == "redo_stage"]
     assert own == [adapter.option_field("settings"), adapter.option_field("redo")] == ["settings", "redo"]
-    assert redo["fields"][len(own):] == run["fields"]
+    # V6: the required marks (A13) are the run form's alone - the redo form's
+    # fields are ignored under 'Same as the continued run'
+    assert [field["key"] for field in run["fields"] if "required" in field] == ["reference_xyz"]
+    unmarked = [{name: value for name, value in field.items() if name not in ("required", "required_note")}
+                for field in run["fields"]]
+    assert redo["fields"][len(own):] == unmarked
     assert {name: value for name, value in redo.items() if name != "fields"} == {"version": run["version"]}
     assert [field["key"] for field in redo["fields"][:len(own)]] == own
     assert all(field["key"] not in own for field in run["fields"])
-    # the same text but for those fields (CRLF aside)
-    assert json.dumps({**redo, "fields": redo["fields"][len(own):]}, indent=2, ensure_ascii=False) + "\n" == run_text
+    # the same text but for those fields and the marks (CRLF aside)
+    assert json.dumps({**redo, "fields": redo["fields"][len(own):]}, indent=2, ensure_ascii=False) + "\n" == \
+        json.dumps({**run, "fields": unmarked}, indent=2, ensure_ascii=False) + "\n"
     assert json.dumps(redo, indent=2, ensure_ascii=False) + "\n" == redo_text
 
 
@@ -938,7 +944,7 @@ def test_an_overlay_entry_that_is_not_an_object_is_refused(inputs: Inputs) -> No
 def test_an_unknown_or_missing_overlay_section_is_refused(inputs: Inputs) -> None:
     required = generator.OVERLAY_SECTIONS - {"schema", "interface_schema", "about"}
     assert required == {"defaults", "groups", "stage_of_block", "stage_rules", "presets", "run_options", "controls",
-                        "keys", "launch", "outputs", "preflight"}
+                        "keys", "launch", "outputs", "preflight", "progress_block"}
     assert set(OVERLAY) == generator.OVERLAY_SECTIONS
     inputs.overlay["extras"] = {}
     inputs.refused("unknown section(s) ['extras']")
@@ -1715,7 +1721,8 @@ def test_everything_else_the_overlay_names_exists_in_the_interface() -> None:
     assert placed <= set(OVERLAY["stage_of_block"])      # every block that holds a field has its stage
 
     named_stages = list(OVERLAY["stage_of_block"].values())
-    named_stages += [value for trail, value in leaves(OVERLAY) if trail[-1] in ("earliest_stage", "stage")]
+    named_stages += [value for trail, value in leaves(OVERLAY) if trail[-1] in ("earliest_stage", "stage")
+                     and trail[:2] != ("progress_block", "fields")]          # there 'stage' is a display slot
     assert len(named_stages) > len(OVERLAY["stage_of_block"])
     assert set(named_stages) <= set(stages) | set(generator.STAGE_MARKS)
 
@@ -1771,7 +1778,11 @@ def test_every_field_label_in_the_overlay_has_at_most_28_characters() -> None:
         assert ": " not in label, (trail, label)         # G3c: no "Section:" prefix
     others = {trail for trail, _value in labels} - {trail for trail, _value in of_fields}
     assert others == {("defaults", "label")} | {("presets", "list", name, "label")
-                                                 for name in OVERLAY["presets"]["list"]}
+                                                 for name in OVERLAY["presets"]["list"]} \
+        | {("outputs", "keys", key, "label") for key in OVERLAY["outputs"]["keys"]} \
+        | {("outputs", "adapter_keys", key, "label") for key in OVERLAY["outputs"]["adapter_keys"]}
+    # the outputs' labels name results in the shell's list, not fields (40 characters, A9):
+    # tests/test_geohazard_results.py
 
 
 @sibling
@@ -2010,6 +2021,8 @@ REQUIRED_EXAMPLES = {
     "launch.plug_environment.*": lambda o: o["launch"]["plug_environment"]["PYTHONDONTWRITEBYTECODE"],
     "outputs": lambda o: o["outputs"],
     "outputs.keys.*": lambda o: o["outputs"]["keys"]["facets"],
+    "outputs.adapter_keys.*": lambda o: o["outputs"]["adapter_keys"]["stereonets_report"],
+    "progress_block": lambda o: o["progress_block"],
     "preflight": lambda o: o["preflight"],
     "preflight.warnings": lambda o: o["preflight"]["warnings"],
 }
@@ -2244,8 +2257,8 @@ OUTPUT_DOCTORS = {
                               ["outputs.keys.labeled_cloud", "a table of the engine interface"]),
     "a type the shell does not have": (lambda o: o["outputs"]["keys"]["facets"].update(type="csv"),
                                        ["outputs.keys.facets", "type 'csv'"]),
-    "an unknown output attribute": (lambda o: o["outputs"]["keys"]["facets"].update(caption="W5"),
-                                    ["outputs.keys.facets", "unknown attribute(s) ['caption']"]),
+    "an unknown output attribute": (lambda o: o["outputs"]["keys"]["facets"].update(tooltip="W5"),
+                                    ["outputs.keys.facets", "unknown attribute(s) ['tooltip']"]),
     "an empty file list": (lambda o: o["outputs"]["keys"]["facets"].update(files=[]),
                            ["outputs.keys.facets", "files must be a non-empty list"]),
     "only_when on a CLI option": (lambda o: o["outputs"]["keys"]["labeled_cloud"].update(only_when="batch_yes"),
@@ -2283,9 +2296,251 @@ def test_an_output_the_interface_or_the_shell_cannot_carry_is_refused(case: str,
 def test_an_interface_output_with_a_placeholder_the_rules_do_not_expand_is_refused(inputs: Inputs) -> None:
     inputs.interface["outputs"]["rules"] = [rule.replace("<mode>", "<grid>")
                                             for rule in inputs.interface["outputs"]["rules"]]
-    inputs.refused("06_hazard/grid_cells_<mode>.csv", "the placeholder <mode>")
+    inputs.refused("06_hazard/map_<mode>_<name>.png", "the placeholder <mode>")   # the first in the outputs' order
 
 
 def test_the_stereonets_form_has_no_field() -> None:
     assert json.loads((ENGINE_DIR / "params_stereonets.json").read_text(encoding="utf-8")) == {"version": 2, "fields": []}
     assert spec_for("stereonets").keys == ()
+
+
+# --------------------------------------------------------------------------- #
+# Session V6: labels, captions, 'optional', the progress block, the required mark
+# --------------------------------------------------------------------------- #
+
+def _keys(o):
+    return o["outputs"]["keys"]
+
+
+def _wording(o):
+    return o["outputs"]["wording"]
+
+
+V6_DOCTORS = {
+    "an output without a label": (lambda o: _keys(o)["facets"].pop("label"), ["outputs.keys.facets needs 'label'"]),
+    "a label over 40 characters": (lambda o: _keys(o)["facets"].update(label="F" * 41),
+                                   ["outputs.keys.facets", "at most 40 characters"]),
+    "a label of two lines": (lambda o: _keys(o)["facets"].update(label="Facets\nper set"),
+                             ["outputs.keys.facets", "one line"]),
+    "a label with spaces around it": (lambda o: _keys(o)["facets"].update(label=" Facets"),
+                                      ["outputs.keys.facets", "without surrounding spaces"]),
+    "a first that is not a boolean": (lambda o: _keys(o)["facets"].update(first="yes"),
+                                      ["outputs.keys.facets", "first must be true or false"]),
+    "a typed optional": (lambda o: _keys(o)["run_card"].update(optional=True),
+                         ["outputs.keys.run_card", "unknown attribute(s) ['optional']"]),
+    "a caption id the wording lacks": (lambda o: _keys(o)["facets"].update(caption={"use": ["W9"]}),
+                                       ["outputs.keys.facets.caption.use names ['W9']"]),
+    "a caption that is a text": (lambda o: _keys(o)["facets"].update(caption="W5"),
+                                 ["outputs.keys.facets.caption must be {use[, w8_dip]}"]),
+    "a caption with another attribute": (lambda o: _keys(o)["facets"].update(caption={"use": ["W5"], "text": "x"}),
+                                         ["outputs.keys.facets.caption must be {use[, w8_dip]}"]),
+    "a rule named twice": (lambda o: _keys(o)["edge_clouds"].update(caption={"use": ["W1", "W1"]}),
+                           ["outputs.keys.edge_clouds.caption.use must list wording ids, each once"]),
+    "rules out of order": (lambda o: _keys(o)["stereonet_figures"]["caption"].update(use=["W2", "W1", "W3", "W5"]),
+                           ["outputs.keys.stereonet_figures.caption.use: the rules come first, in the order W1-W8"]),
+    "a sentence before a rule": (lambda o: _keys(o)["joint_sets"]["caption"].update(use=["joint_set_model", "W5"]),
+                                 ["outputs.keys.joint_sets.caption.use: the rules come first"]),
+    "W8 without its columns": (lambda o: _keys(o)["set_probability"]["caption"].pop("w8_dip"),
+                               ["outputs.keys.set_probability.caption: W8 goes with w8_dip"]),
+    "columns without W8": (lambda o: _keys(o)["stereonet_figures"]["caption"].update(w8_dip="dip_deg in sectors.csv"),
+                           ["outputs.keys.stereonet_figures.caption: W8 goes with w8_dip"]),
+    "empty columns": (lambda o: _keys(o)["set_probability"]["caption"].update(w8_dip=" "),
+                      ["outputs.keys.set_probability.caption.w8_dip must name the columns"]),
+    "a missing rule": (lambda o: _wording(o).pop("W4"), ["outputs.wording.W4 must be a text"]),
+    "a rule with spaces around it": (lambda o: _wording(o).update(W5=" kinematic susceptibility, not stability"),
+                                     ["outputs.wording.W5 must be a text without surrounding spaces"]),
+    "no words to put W8 after": (lambda o: _wording(o).pop("W8_when"), ["outputs.wording.W8_when must be a text"]),
+    "a plug sentence without its full stop": (lambda o: _wording(o).update(not_reusable="Not a reusable config file"),
+                                              ["outputs.wording.not_reusable", "ends with '.'"]),
+    "a wording entry no caption uses": (lambda o: _wording(o).update(spare="An extra sentence."),
+                                        ["outputs.wording: spare is used by no output's caption"]),
+    "a rule no caption uses": (lambda o: _keys(o)["set_probability"]["caption"].update(use=["W5", "W7", "W8"]),
+                               ["outputs.wording: W4 is used by no output's caption"]),
+    "an action left out of computed_by_every_run": (lambda o: o["outputs"]["computed_by_every_run"].pop("redo_stage"),
+                                                    ["outputs.computed_by_every_run must give the stages of run and "
+                                                     "redo_stage"]),
+    "computed_by_every_run without its reason": (lambda o: o["outputs"]["computed_by_every_run"].update(reason=""),
+                                                 ["outputs.computed_by_every_run", "with its reason"]),
+    "computed_by_every_run naming no stage": (lambda o: o["outputs"]["computed_by_every_run"].update(run=["07_report"]),
+                                              ["outputs.computed_by_every_run.run must list stages"]),
+    "an adapter key the adapter does not write": (lambda o: o["outputs"]["adapter_keys"].update(
+        stereonets_record=o["outputs"]["adapter_keys"].pop("stereonets_report")),
+        ["outputs.adapter_keys.stereonets_record", "no constant of adapter.py names it"]),
+    "an adapter key that outputs.keys registers": (lambda o: o["outputs"]["adapter_keys"].update(
+        facets=dict(o["outputs"]["adapter_keys"]["stereonets_report"])), ["outputs.adapter_keys.facets", "outputs.keys"]),
+    "an adapter key of a run action": (lambda o: o["outputs"]["adapter_keys"]["stereonets_report"].update(action="run"),
+                                       ["outputs.adapter_keys.stereonets_report", "action must name the action"]),
+    "an adapter key with a typed optional": (lambda o: o["outputs"]["adapter_keys"]["stereonets_report"].update(
+        optional=True), ["outputs.adapter_keys.stereonets_report has unknown attribute(s) ['optional']"]),
+    "an adapter key without its label": (lambda o: o["outputs"]["adapter_keys"]["stereonets_report"].pop("label"),
+                                         ["outputs.adapter_keys.stereonets_report needs 'label'"]),
+}
+
+
+@sibling
+@pytest.mark.parametrize("case", V6_DOCTORS)
+def test_a_result_text_the_shell_cannot_show_is_refused(case: str, inputs: Inputs) -> None:
+    doctor, fragments = V6_DOCTORS[case]
+    doctor(inputs.overlay)
+    inputs.refused(*fragments)
+
+
+@sibling
+def test_optional_is_derived_from_the_interface(inputs: Inputs) -> None:
+    """A file written whenever its folder is (EI when) makes its output required
+    for an action whose every run writes that folder; anything conditional makes
+    it optional."""
+    def optional(builder, key):
+        return next(entry["optional"] for entry in builder.table["outputs"] if entry["key"] == key)
+
+    built = inputs.build()
+    assert optional(built, "ingest") == {"run": False, "redo_stage": True}
+    assert optional(built, "stage_reports") == {"run": False, "redo_stage": False}   # one of the six always runs
+    assert optional(built, "orientation") == {"run": True, "redo_stage": True}
+    doctored = Inputs()
+    doctored.overlay["outputs"]["computed_by_every_run"]["run"] = []
+    assert optional(doctored.build(), "ingest") == {"run": True, "redo_stage": True}
+    doctored = Inputs()
+    doctored.overlay["outputs"]["computed_by_every_run"]["redo_stage"] = ["04_edges"]
+    assert optional(doctored.build(), "edges") == {"run": True, "redo_stage": False}
+    doctored = Inputs()
+    for folder in doctored.interface["outputs"]["folders"]:
+        for item in folder["files"]:
+            if item["path"] == "config_used.json":
+                item["when"] = {**(item.get("when") or {}), "requires": {"stereonets.enabled": True}}
+    assert optional(doctored.build(), "config_used") == {"run": True, "redo_stage": True}
+    doctored = Inputs()
+    doctored.overlay["outputs"]["keys"]["run_card"].update(skip_when_present="analysis/stereonets/FAILED.json",
+                                                           reason="a test")
+    assert optional(doctored.build(), "run_card") == {"run": True, "redo_stage": True}
+
+
+@sibling
+def test_a_caption_is_composed_from_the_wording(inputs: Inputs) -> None:
+    built = inputs.build()
+    caption = next(entry["caption"] for entry in built.table["outputs"] if entry["key"] == "set_probability")
+    wording = inputs.overlay["outputs"]["wording"]
+    assert caption == " ".join([
+        generator.Builder.rule_sentence(wording["W4"]), generator.Builder.rule_sentence(wording["W5"]),
+        generator.Builder.rule_sentence(wording["W7"]),
+        "When the overhang tolerance is above 0: " + wording["W8"] + " (face_dip and face_dipdir in set_probability.csv)."])
+    inputs.overlay["outputs"]["wording"]["W5"] = "kinematic susceptibility only"      # typed once: every caption follows
+    rebuilt = inputs.build()
+    assert all("Kinematic susceptibility only." in entry["caption"] for entry in rebuilt.table["outputs"]
+               if "W5" in inputs.overlay["outputs"]["keys"][entry["key"]].get("caption", {}).get("use", []))
+
+
+PROGRESS_DOCTORS = {
+    "a slot the shell lacks": (lambda o: o["progress_block"]["fields"].update(percent="fraction"),
+                               ["progress_block.fields: ['percent'] is not a display slot of the shell"]),
+    "a key the progress file lacks": (lambda o: o["progress_block"]["fields"].update(step="activity"),
+                                      ["progress_block.fields: ['activity'] is not a key of the engine's progress file"]),
+    "a key mapped twice": (lambda o: o["progress_block"]["fields"].update(detail="task"),
+                           ["progress_block.fields: a key of the progress file is mapped twice"]),
+    "no state slot": (lambda o: o["progress_block"]["fields"].pop("state"),
+                      ["progress_block.fields must map the slot 'state'"]),
+    "a state the engine never writes": (lambda o: o["progress_block"].update(terminal=["finished", "done"]),
+                                        ["progress_block.terminal must list states of EI progress.states"]),
+    "no terminal state": (lambda o: o["progress_block"].update(terminal=[]),
+                          ["progress_block.terminal must list states"]),
+    "a file two folders down": (lambda o: o["progress_block"].update(file="*/*/progress.json"),
+                                ["progress_block.file must be \"*/progress.json\""]),
+    "a file in the job folder": (lambda o: o["progress_block"].update(file="progress.json"),
+                                 ["progress_block.file must be \"*/progress.json\""]),
+    "another file": (lambda o: o["progress_block"].update(file="*/status.json"),
+                     ["progress_block.file must be \"*/progress.json\""]),
+    "a poll interval (the shell's default stays)": (lambda o: o["progress_block"].update(poll_ms=500),
+                                                    ["progress_block has unknown attribute(s) ['poll_ms']"]),
+    "the stereonets action": (lambda o: o["progress_block"].update(actions=["run", "stereonets"]),
+                              ["progress_block.actions must list actions of"]),
+    "progress.file written by the plug": (lambda o: o["keys"]["progress.file"].update(
+        place="hidden", reason="a test"), ["progress_block", "the plug must never write it"]),
+}
+
+
+@sibling
+@pytest.mark.parametrize("case", PROGRESS_DOCTORS)
+def test_a_progress_block_the_engine_does_not_write_is_refused(case: str, inputs: Inputs) -> None:
+    doctor, fragments = PROGRESS_DOCTORS[case]
+    doctor(inputs.overlay)
+    inputs.refused(*fragments)
+
+
+@sibling
+def test_the_progress_block_follows_the_interface(inputs: Inputs) -> None:
+    block = inputs.build().table["progress"]["block"]
+    assert (block["schema"], block["stages"]) == (inputs.interface["progress"]["schema"],
+                                                  inputs.interface["cli"]["stages"])
+    inputs.interface["progress"]["keys"] = [key for key in inputs.interface["progress"]["keys"]
+                                            if key["name"] != "method"]
+    inputs.refused("progress_block.fields: ['method'] is not a key of the engine's progress file")
+    renamed = Inputs()
+    renamed.interface["progress"]["file"] = "status.json"
+    renamed.refused("progress_block.file must be \"*/status.json\"")
+    off = Inputs()
+    off.ei("progress.file")["default"] = False
+    off.refused("its interface default must be true")
+
+
+REQUIRED_DOCTORS = {
+    "a mark on a choice": (lambda o: o["keys"]["orientation.reference"]["fields"]["mode"].update(required=True),
+                           ["fields.mode: 'required' is not allowed on a choice field"]),
+    "a note without confirm": (lambda o: o["keys"]["orientation.reference"]["fields"]["xyz"].update(required=True),
+                               ["fields.xyz: 'required_note' goes with \"required\": \"confirm\" only"]),
+    "another value": (lambda o: o["keys"]["orientation.reference"]["fields"]["xyz"].update(required="yes"),
+                      ["fields.xyz: 'required' must be true, false or \"confirm\", got 'yes'"]),
+    "an empty note": (lambda o: o["keys"]["orientation.reference"]["fields"]["xyz"].update(required_note=" "),
+                      ["fields.xyz: 'required_note' must be a non-empty sentence"]),
+    "an unknown sub-field attribute": (lambda o: o["keys"]["orientation.reference"]["fields"]["xyz"].update(
+        tooltip="x"), ["keys.orientation.reference.fields.xyz has unknown attribute(s) ['tooltip']"]),
+}
+
+
+@sibling
+@pytest.mark.parametrize("case", REQUIRED_DOCTORS)
+def test_a_required_mark_the_shell_refuses_is_refused(case: str, inputs: Inputs) -> None:
+    doctor, fragments = REQUIRED_DOCTORS[case]
+    doctor(inputs.overlay)
+    inputs.refused(*fragments)
+
+
+@sibling
+def test_the_required_mark_reaches_the_run_form_only(inputs: Inputs) -> None:
+    xyz = inputs.overlay["keys"]["orientation.reference"]["fields"]["xyz"]
+    xyz.update(required=True)
+    xyz.pop("required_note")
+    files = inputs.build().files()
+    run = json.loads(files["params_run.json"])["fields"]
+    redo = json.loads(files["params_redo.json"].decode("utf-8"))["fields"]
+    assert [(f["key"], f["required"], "required_note" in f) for f in run if "required" in f] == \
+        [("reference_xyz", True, False)]
+    assert not [f for f in redo if "required" in f]
+
+
+V6_REVIEW_DOCTORS = {
+    "a caption id that is a list": (lambda o: _keys(o)["facets"].update(caption={"use": [["W1"]]}),
+                                    ["outputs.keys.facets.caption.use must list wording ids"]),
+    "an action that is a list": (lambda o: o["progress_block"].update(actions=[["run"]]),
+                                 ["progress_block.actions must list actions"]),
+    "a state that is a list": (lambda o: o["progress_block"].update(terminal=[["finished"]]),
+                               ["progress_block.terminal must list states"]),
+    "a state that is an object": (lambda o: o["progress_block"].update(terminal=[{"s": 1}]),
+                                  ["progress_block.terminal must list states"]),
+    "a null terminal_reason": (lambda o: o["progress_block"].update(terminal_reason=None),
+                               ["progress_block.terminal must list states", "terminal_reason"]),
+    "a null file_reason": (lambda o: o["progress_block"].update(file_reason=None),
+                           ["progress_block.file must be", "file_reason"]),
+    "a null computed_by_every_run reason": (lambda o: o["outputs"]["computed_by_every_run"].update(reason=None),
+                                            ["outputs.computed_by_every_run", "with its reason"]),
+    "a null adapter key reason": (lambda o: o["outputs"]["adapter_keys"]["stereonets_report"].update(reason=None),
+                                  ["outputs.adapter_keys.stereonets_report needs its reason"]),
+}
+
+
+@sibling
+@pytest.mark.parametrize("case", V6_REVIEW_DOCTORS)
+def test_a_malformed_v6_entry_is_a_named_refusal(case: str, inputs: Inputs) -> None:
+    """Review G1 / G3: never a TypeError, never a null that passes for a reason."""
+    doctor, fragments = V6_REVIEW_DOCTORS[case]
+    doctor(inputs.overlay)
+    inputs.refused(*fragments)
