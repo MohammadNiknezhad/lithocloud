@@ -31,8 +31,10 @@ Rules (Mohammad's decisions of 2026-11-25 are marked M):
   blocked and the malformed part is named (M, "errors win").
 * Anything else that does not match - and a missing file, text that is not
   UTF-8, a key given twice, a lone surrogate, NaN or a number too large for a
-  float - is a :class:`ContractError`, which the shell reports as "the check
-  could not run"; it never raises past it.
+  float (a decimal or a whole number) - is a :class:`ContractError`, which the
+  shell reports as "the check could not run"; it never raises past it. Errors
+  win over these too: :func:`load_preflight` reads such a file once more,
+  leniently, for ``ok`` false and its errors.
 * A fix's ``set`` and an import's ``values`` are checked against the action's
   params like a preset's values: a fix that fails is not offered and its
   warning says why; an import that fails is refused whole, every bad key named
@@ -70,6 +72,8 @@ __all__ = [
     "PreflightResult",
     "checks_root",
     "make_check_dir",
+    "load_import",
+    "load_preflight",
     "parse_import",
     "parse_preflight",
     "purge_stale_check_dirs",
@@ -103,7 +107,17 @@ STALE_AFTER_S = 24 * 3600
 class ContractError(ValueError):
     """The answer file is missing, unreadable or does not match the contract.
     The message is one line saying why; the shell shows it as the reason the
-    check could not run."""
+    check could not run.
+
+    For a file refused for a token JSON allows but the contract does not (NaN,
+    a number too large, a key given twice, a lone surrogate), :attr:`loose` is
+    the file read leniently - None otherwise - and :attr:`loose_twice` the
+    keys it gives twice, so that the engine's errors can still win."""
+
+    def __init__(self, message: str, *, loose: Any = None, loose_twice: "frozenset[str]" = frozenset()) -> None:
+        super().__init__(message)
+        self.loose = loose
+        self.loose_twice = loose_twice
 
 
 # --------------------------------------------------------------------------- #
@@ -194,6 +208,37 @@ def _finite_float(text: str) -> float:
     return number
 
 
+def _whole_number(text: str) -> int:
+    """A JSON integer, refused when a float cannot hold it (review CORE-3)."""
+    number = int(text)
+    try:
+        float(number)
+    except OverflowError:
+        raise _Refused("a whole number of {0} digits is too large for a number".format(
+            len(text.lstrip("-")))) from None
+    return number
+
+
+def _loose(text: str) -> "tuple[Any, frozenset[str]]":
+    """*text* read as Python reads JSON - NaN, any number, a key given twice
+    (the last wins) - and the keys given twice; ``(None, ...)`` when even
+    that fails."""
+    twice: set[str] = set()
+
+    def pairs(items: list) -> dict:
+        out: dict = {}
+        for key, value in items:
+            if key in out:
+                twice.add(key)
+            out[key] = value
+        return out
+
+    try:
+        return json.loads(text, object_pairs_hook=pairs), frozenset(twice)
+    except (ValueError, RecursionError):
+        return None, frozenset(twice)
+
+
 def _no_duplicates(pairs: list) -> dict:
     out: dict = {}
     for key, value in pairs:
@@ -248,10 +293,14 @@ def read_contract_file(path: PathLike) -> Any:
             text,
             parse_constant=_no_constant,
             parse_float=_finite_float,
+            parse_int=_whole_number,
             object_pairs_hook=_no_duplicates,
         )
     except _Refused as exc:
-        raise ContractError("{0} is not valid JSON - {1}".format(name, exc)) from None
+        loose, twice = _loose(text)
+        raise ContractError(
+            "{0} is not valid JSON - {1}".format(name, exc), loose=loose, loose_twice=twice
+        ) from None
     except json.JSONDecodeError as exc:
         raise ContractError(
             "{0} is not valid JSON - {1} (line {2}, column {3})".format(name, exc.msg, exc.lineno, exc.colno)
@@ -261,7 +310,9 @@ def read_contract_file(path: PathLike) -> Any:
     except ValueError as exc:      # e.g. an integer with more digits than Python reads
         raise ContractError("{0} cannot be read as JSON - {1}".format(name, exc)) from None
     if _lone_surrogate(decoded):
-        raise ContractError("{0} holds a lone surrogate (\\ud800-\\udfff), which is not text".format(name))
+        raise ContractError(
+            "{0} holds a lone surrogate (\\ud800-\\udfff), which is not text".format(name), loose=decoded
+        )
     return decoded
 
 
@@ -319,6 +370,9 @@ class ImportResult:
     notes: tuple[str, ...] = ()
     error: str | None = None
     problems: tuple[str, ...] = ()
+    #: with ``problems``: the values the params did accept, so that the
+    #: shell can name every bad key - those its form cannot hold too
+    accepted: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def refused(self) -> bool:
@@ -385,6 +439,11 @@ def _check_values(values: Mapping[str, Any], spec: "ParamSpec | None") -> tuple[
 def _config_file(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ContractError("{0}: 'config_file' must name a file in the folder".format(name))
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ContractError(
+            "{0}: 'config_file' {1!r} holds a control character - it must name a file in the "
+            "folder".format(name, value)
+        )
     rooted = value[:1] in ("/", "\\") or Path(value).is_absolute() or bool(PureWindowsPath(value).drive)
     if rooted or ":" in value or ".." in PureWindowsPath(value).parts:
         raise ContractError(
@@ -488,8 +547,43 @@ def parse_import(data: Any, spec: "ParamSpec | None") -> ImportResult:
         values = {key: value for key, value in values.items() if key != PRESET_FIELD_KEY}
     checked, problems = _check_values(values, spec)
     if problems:
-        return ImportResult(notes=notes, problems=tuple(problems))
+        return ImportResult(notes=notes, problems=tuple(problems), accepted=checked)
     return ImportResult(values=checked, notes=notes)
+
+
+def _errors_win(data: Any, twice: "frozenset[str]", reason: str) -> "PreflightResult | None":
+    """A ``preflight.json`` refused for a token (NaN, a key given twice, ...)
+    whose ``ok`` is false and whose errors are good texts: those errors stand
+    (Mohammad, 2026-11-25), the reason is named. None otherwise - also when
+    ``ok`` or ``errors`` itself is given twice."""
+    if not isinstance(data, dict) or twice & {"ok", "errors"} or data.get("ok") is not False:
+        return None
+    errors = data.get("errors")
+    if not isinstance(errors, list) or not errors:
+        return None
+    for text in errors:
+        if not isinstance(text, str) or not text.strip() or _lone_surrogate(text):
+            return None
+    return PreflightResult(ok=False, errors=tuple(errors), malformed=reason)
+
+
+def load_preflight(path: PathLike, spec: "ParamSpec | None") -> PreflightResult:
+    """Read and check a ``preflight.json``: :func:`read_contract_file` then
+    :func:`parse_preflight`, the engine's errors winning over a malformed rest
+    - also one refused for a token. Raises :class:`ContractError`."""
+    try:
+        data = read_contract_file(path)
+    except ContractError as exc:
+        salvaged = _errors_win(exc.loose, exc.loose_twice, str(exc))
+        if salvaged is None:
+            raise
+        return salvaged
+    return parse_preflight(data, spec)
+
+
+def load_import(path: PathLike, spec: "ParamSpec | None") -> ImportResult:
+    """Read and check an ``import.json``. Raises :class:`ContractError`."""
+    return parse_import(read_contract_file(path), spec)
 
 
 def read_config_bytes(result: PreflightResult, folder: PathLike) -> "tuple[bytes | None, str]":
@@ -514,5 +608,5 @@ def read_config_bytes(result: PreflightResult, folder: PathLike) -> "tuple[bytes
                 name, MAX_CONFIG_BYTES // (1024 * 1024)
             )
         return path.read_bytes(), ""
-    except OSError as exc:
-        return None, "The config file {0} cannot be read - {1}".format(name, exc)
+    except (OSError, ValueError) as exc:      # ValueError: a name no path can hold
+        return None, "The config file {0!r} cannot be read - {1}".format(name, exc)

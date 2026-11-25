@@ -18,6 +18,8 @@ from lithocloud.core.engine_check import (
     ImportResult,
     PreflightResult,
     checks_root,
+    load_import,
+    load_preflight,
     make_check_dir,
     parse_import,
     parse_preflight,
@@ -466,3 +468,78 @@ def test_remove_takes_a_read_only_file_too(tmp_path: Path) -> None:
     locked.write_text("{}", encoding="utf-8")
     locked.chmod(0o444)
     assert remove_check_dir(folder) is True and not folder.exists()
+
+
+# -- review of V8: control characters, errors win at the token level, whole numbers ----- #
+
+
+@pytest.mark.parametrize("name", ["config\u0000.json", "a\nb.json", "c\x7f.json", "\tc.json"])
+def test_a_control_character_in_config_file_is_refused(name: str) -> None:
+    with pytest.raises(ContractError, match="'config_file' .* holds a control character"):
+        parse_preflight({"ok": True, "config_file": name}, SPEC)
+    result = parse_preflight({"ok": False, "errors": ["e"], "config_file": name}, SPEC)
+    assert result.errors == ("e",) and "holds a control character" in result.malformed
+
+
+def test_read_config_bytes_never_raises_for_a_name_no_path_can_hold(tmp_path: Path) -> None:
+    data, why = read_config_bytes(PreflightResult(ok=True, config_file="a\x00b.json"), tmp_path)
+    assert data is None and why.startswith("The config file 'a\\x00b.json' cannot be read - ")
+
+
+@pytest.mark.parametrize(
+    "text, reason",
+    [
+        ('{"ok": false, "errors": ["Blocked."], "warnings": [{"text": "w", "fix": {"label": "L", '
+         '"set": {"seconds": NaN}}}]}', "preflight.json is not valid JSON - NaN is not a JSON number"),
+        ('{"ok": false, "errors": ["Blocked."], "notes": [Infinity]}', "Infinity is not a JSON number"),
+        ('{"ok": false, "errors": ["Blocked."], "notes": [1e400]}', "1e400 is too large for a number"),
+        ('{"ok": false, "errors": ["Blocked."], "warnings": [{"text": "a", "text": "b"}]}',
+         "the key 'text' is given twice"),
+        ('{"ok": false, "errors": ["Blocked."], "notes": ["\\ud800"]}', "holds a lone surrogate"),
+        ('{"ok": false, "errors": ["Blocked."], "x": ' + "9" * 400 + "}",
+         "a whole number of 400 digits is too large for a number"),
+    ],
+)
+def test_errors_win_over_a_token_the_contract_refuses(tmp_path: Path, text: str, reason: str) -> None:
+    path = tmp_path / "preflight.json"
+    path.write_text(text, encoding="utf-8")
+    result = load_preflight(path, SPEC)
+    assert result.errors == ("Blocked.",) and not result.ok and reason in result.malformed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"ok": true, "notes": [NaN]}',                                   # ok is not false
+        '{"ok": false, "ok": false, "errors": ["e"]}',                    # 'ok' given twice
+        '{"ok": false, "errors": ["e"], "errors": ["f"]}',                # 'errors' given twice
+        '{"ok": false, "errors": ["\\ud800"]}',                          # an error that is not text
+        '{"ok": false, "errors": [], "notes": [NaN]}',                    # no error
+        '{"ok": false, "errors": [NaN]}',
+        '[NaN]',
+    ],
+)
+def test_errors_do_not_win_without_good_errors(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "preflight.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ContractError):
+        load_preflight(path, SPEC)
+
+
+def test_a_whole_number_a_float_cannot_hold_is_refused(tmp_path: Path) -> None:
+    path = write(tmp_path, "preflight.json", b'{"ok": true, "x": 1' + b"0" * 400 + b"}")
+    with pytest.raises(ContractError, match="a whole number of 401 digits is too large for a number"):
+        read_contract_file(path)
+    assert read_contract_file(write(tmp_path, "b.json", b'{"n": -1' + b"0" * 300 + b"}")) == {"n": -10 ** 300}
+
+
+def test_load_import_reads_and_checks(tmp_path: Path) -> None:
+    path = write(tmp_path, "import.json", {"values": {"steps": 3}, "notes": ["n"]})
+    assert load_import(path, SPEC) == ImportResult(values={"steps": 3}, notes=("n",))
+    with pytest.raises(ContractError, match="the command wrote no import.json"):
+        load_import(tmp_path / "import.json.missing" / "import.json", SPEC)
+
+
+def test_a_refused_import_keeps_the_values_the_params_accepted() -> None:
+    result = parse_import({"values": {"steps": 0, "seconds": 2}}, SPEC)
+    assert result.refused and result.accepted == {"seconds": 2.0} and result.values is None
