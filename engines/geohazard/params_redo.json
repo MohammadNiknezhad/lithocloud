@@ -14,7 +14,7 @@
         "Same as the continued run",
         "This form"
       ],
-      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Batch mode (--yes)' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
+      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Run unattended (--yes)' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
     },
     {
       "key": "redo",
@@ -39,7 +39,7 @@
         "05_stereonet",
         "06_hazard"
       ],
-      "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list). A change that feeds 01_ingest needs a new run. --redo: recompute this stage and everything after it, reusing earlier stages from --resume (e.g. --redo 05_stereonet to retry a new friction angle)"
+      "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list), and never later than 'Run up to stage' (refused: nothing would be redone). A change that feeds 01_ingest needs a new run, and 01_ingest itself is refused: start a new run with 'Run pipeline'. --redo: recompute this stage and everything after it, reusing earlier stages from --resume (e.g. --redo 05_stereonet to retry a new friction angle)"
     },
     {
       "key": "to_stage",
@@ -159,7 +159,7 @@
           "working_set"
         ]
       },
-      "help": "No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in a batch run. joint_sets.methods [spherical_kmeans]: Joint-set methods fitted in 03 on the same facet table (watson, spherical_kmeans, gmm). At least one box of this list must be ticked; the list is written in the pipeline's own order."
+      "help": "No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in an unattended run. joint_sets.methods [spherical_kmeans]: Joint-set methods fitted in 03 on the same facet table (watson, spherical_kmeans, gmm). At least one box of this list must be ticked; the list is written in the pipeline's own order."
     },
     {
       "key": "joint_sets_method_gmm",
@@ -846,7 +846,7 @@
     },
     {
       "key": "adopt",
-      "label": "Adopt (batch runs)",
+      "label": "Adopt (unattended runs)",
       "type": "str",
       "default": "",
       "help": "Joint-set adoption for a run without the review prompt (--yes). 'selected_valid' (the Watson selected valid model) or {\"K\": N} (the Watson search fit at K = N): Watson forms, only with watson as the downstream source. {\"method\": m, \"K\": N} or {\"method\": m, \"criterion\": c}: m must be the downstream source (a ticked method), N a valid K of its search, c a ticked criterion. Leave empty to decide at the review. joint_sets.adopt: Model the set ids carry when no operator decides on an unresolved fit (null stops; \"selected_valid\", {K}, {method, K}, {method, criterion}); 04-06 read it when 03 has no model.",
@@ -1549,7 +1549,7 @@
           "working_set"
         ]
       },
-      "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Ignored in batch mode ([] would stop a --yes run).",
+      "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Ignored when the run is unattended ([] would stop a --yes run).",
       "group": "Advanced: stereonet"
     },
     {
@@ -2037,10 +2037,10 @@
     },
     {
       "key": "batch_yes",
-      "label": "Batch mode (--yes)",
+      "label": "Run unattended (--yes)",
       "type": "bool",
       "default": false,
-      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (batch runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it. --yes: accept proposed defaults (non-interactive where safe)",
+      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (unattended runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it. --yes: accept proposed defaults (non-interactive where safe)",
       "group": "Advanced: top level"
     },
     {

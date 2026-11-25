@@ -45,7 +45,9 @@
           "direction"
         ]
       },
-      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
+      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud.",
+      "required": "confirm",
+      "required_note": "Needed when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'), under the Legacy preset, and to reach stage 05 with the cloud's own normals kept ('preserve') unless 'Allow unverified outward' is ticked. It may stay empty only when the run stops before 03_facets, or when it keeps the cloud's own normals outside the Legacy preset and either stops at 04_edges or earlier or has 'Allow unverified outward' ticked."
     },
     {
       "key": "facets_use_input_normals",
@@ -119,7 +121,7 @@
           "working_set"
         ]
       },
-      "help": "No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in a batch run. joint_sets.methods [spherical_kmeans]: Joint-set methods fitted in 03 on the same facet table (watson, spherical_kmeans, gmm). At least one box of this list must be ticked; the list is written in the pipeline's own order."
+      "help": "No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in an unattended run. joint_sets.methods [spherical_kmeans]: Joint-set methods fitted in 03 on the same facet table (watson, spherical_kmeans, gmm). At least one box of this list must be ticked; the list is written in the pipeline's own order."
     },
     {
       "key": "joint_sets_method_gmm",
@@ -806,7 +808,7 @@
     },
     {
       "key": "adopt",
-      "label": "Adopt (batch runs)",
+      "label": "Adopt (unattended runs)",
       "type": "str",
       "default": "",
       "help": "Joint-set adoption for a run without the review prompt (--yes). 'selected_valid' (the Watson selected valid model) or {\"K\": N} (the Watson search fit at K = N): Watson forms, only with watson as the downstream source. {\"method\": m, \"K\": N} or {\"method\": m, \"criterion\": c}: m must be the downstream source (a ticked method), N a valid K of its search, c a ticked criterion. Leave empty to decide at the review. joint_sets.adopt: Model the set ids carry when no operator decides on an unresolved fit (null stops; \"selected_valid\", {K}, {method, K}, {method, criterion}); 04-06 read it when 03 has no model.",
@@ -1509,7 +1511,7 @@
           "working_set"
         ]
       },
-      "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Ignored in batch mode ([] would stop a --yes run).",
+      "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Ignored when the run is unattended ([] would stop a --yes run).",
       "group": "Advanced: stereonet"
     },
     {
@@ -1997,10 +1999,10 @@
     },
     {
       "key": "batch_yes",
-      "label": "Batch mode (--yes)",
+      "label": "Run unattended (--yes)",
       "type": "bool",
       "default": false,
-      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (batch runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it. --yes: accept proposed defaults (non-interactive where safe)",
+      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (unattended runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it. --yes: accept proposed defaults (non-interactive where safe)",
       "group": "Advanced: top level"
     },
     {

@@ -8,8 +8,12 @@
 # RULE: edit the overlay (form_overlay.json), never the generated JSON; a test
 # checks that the committed files are exactly what the script writes. No key
 # name, default, range, choice, unit, launch value or output path is typed by
-# hand in this folder. The output keys and types below must match the
-# overlay's outputs.keys (a test checks it).
+# hand in this folder. The output blocks below (key, type, label, caption, first, optional) and the two
+# progress blocks are what the generator composes from the overlay and EI into form_table.json
+# ('outputs', 'adapter_outputs', 'progress'): tests/test_geohazard_results.py compares them, so
+# edit the overlay, run the generator, then copy the change here. The captions are composed
+# from the overlay's wording W1-W8 (spec 1.11), each rule typed once there; 'optional' is
+# derived from EI by the generator.
 #
 # geohazard adapter (session 4). The pipeline code lives read-only in
 # ../../../geohazard-pipeline (its own repo); this folder holds ONLY this
@@ -24,7 +28,7 @@
 # history; artifacts register from the nested stage folders.
 id: geohazard
 name: Geohazard (structure & hazard layers)
-version: 1.6.0   # V3 (2026-11-23): 'Continue / redo a run' - its settings are the run being continued's ('Same as the continued run', from that job's recorded form) or this form's; every setting is compared with the run that computed each reused stage, and 'Redo from stage' Auto continues, redoes from the earliest stage the changes need, or refuses (nothing to do, a new run needed, a stereonets-only change); a later explicit stage is refused; the lineage of reused stages is checked (run card done hashes). Before launch the engine rules the form can break, batch mode without the adoption and the set roles, and an unreadable LAS/LAZ cloud are refused; warnings (reference point, memory, GMM, Legacy) are printed and kept in preflight_warnings.txt; the engine writes no bytecode into the pipeline folder. V2 (2026-11-23): the engine runs as its own process (python -u -m geohazard_pipeline.main, cwd the pipeline root); refusals, crashes, usage errors and the three operator stops are told apart (adapter_error.txt / adapter_cancelled.txt); progress.py removed (the engine's own [progress] lines); new action 'stereonets'; new results (edge-free evidence, set probability, direct toppling, edge clouds, Dips export, the optional 06 labeled cloud); the reading paragraph (W1-W8) in the descriptions. V1 (2026-11-22): the form, the presets and the adapter's key table are generated from the engine interface description + form_overlay.json; runtime gate on engine-interface-1. S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g). Pipeline ../geohazard-pipeline at 53e43ff
+version: 1.7.0   # V6 (2026-11-24): the shell's progress bar (a progress block on run and redo_stage: the engine's */progress.json, schema progress-1, slots mapped from EI progress.keys, polling stops at finished or failed); every output named (label), placed (first = Key results, in the briefing's order of GA1 9.2) and explained (caption: W1-W8 beside each result, composed in the overlay); optional outputs (no 'declared output missing' warning for a stage the run did not reach, a setting that switches a result off or the plug's own skips); the reference point asked about before Run (required "confirm" with its note, run form only); 'Batch mode (--yes)' is now 'Run unattended (--yes)' and 'Adopt (batch runs)' 'Adopt (unattended runs)'; a redo stage after 'Run up to stage' and a redo from 01_ingest are refused before launch; the reading paragraph of the action descriptions is two lines pointing to the captions. V3 (2026-11-23): 'Continue / redo a run' - its settings are the run being continued's ('Same as the continued run', from that job's recorded form) or this form's; every setting is compared with the run that computed each reused stage, and 'Redo from stage' Auto continues, redoes from the earliest stage the changes need, or refuses (nothing to do, a new run needed, a stereonets-only change); a later explicit stage is refused; the lineage of reused stages is checked (run card done hashes). Before launch the engine rules the form can break, batch mode without the adoption and the set roles, and an unreadable LAS/LAZ cloud are refused; warnings (reference point, memory, GMM, Legacy) are printed and kept in preflight_warnings.txt; the engine writes no bytecode into the pipeline folder. V2 (2026-11-23): the engine runs as its own process (python -u -m geohazard_pipeline.main, cwd the pipeline root); refusals, crashes, usage errors and the three operator stops are told apart (adapter_error.txt / adapter_cancelled.txt); progress.py removed (the engine's own [progress] lines); new action 'stereonets'; new results (edge-free evidence, set probability, direct toppling, edge clouds, Dips export, the optional 06 labeled cloud); the reading paragraph (W1-W8) in the descriptions. V1 (2026-11-22): the form, the presets and the adapter's key table are generated from the engine interface description + form_overlay.json; runtime gate on engine-interface-1. S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g). Pipeline ../geohazard-pipeline at 53e43ff
 # source: the interface description and configs/*.json of ../geohazard-pipeline at 53e43ff
 # (default_example.json = 'audited', legacy_reproduction.json = 'legacy_aug2026',
 # 'working_set' = audited + the three methods + all sets are joints); presets_run.json
@@ -38,19 +42,6 @@ description: >
   questions in the console window (mapping, spacing, radius, normals,
   joint-set review, set roles, friction) - they run attached to their own
   console window.
-  Reading the results: every kinematic result is kinematic susceptibility, not
-  stability. Convex edges = blocks in place (forward-hazard reading); concave
-  edges = blocks gone (back-analysis reading); uncertain / no-class edges are
-  reported separately, in neither reading. Set probabilities are the
-  probability of kinematic instability (orientation only), not a probability
-  of failure. Undefined means not tested, never safe: read the undefined counts
-  beside the feasible counts. The 06 maps are separate layers, read side by
-  side; there is no combined hazard index. With an overhang tolerance above 0,
-  a face leaning out by up to the tolerance is tested as a vertical face
-  (status overhang_as_vertical, shown with the measured face dip): planar
-  sliding as on the true face (while the planar window is below 90 deg), wedge
-  and flexural toppling a lower bound - cases can be missed, none is added;
-  direct toppling unchanged; free fall and forward rotation are not assessed.
 
 actions:
   - id: run
@@ -65,11 +56,11 @@ actions:
       sets, the friction angle, the slope face and the overhang tolerance, set
       probability, direct toppling, the edge-free stereonets and the grid cell.
       Advanced (one collapsed group per pipeline block) holds every other key,
-      the waivers, batch mode, the run tag and 'Register the labeled cloud';
+      the waivers, 'Run unattended', the run tag and 'Register the labeled cloud';
       Legacy holds the reproduction switches (Legacy preset only). The pipeline
       runs as its own process and asks its questions in the console window
       (mapping, spacing, radius, normals, joint-set review, set roles,
-      friction); batch mode passes --yes and answers them automatically: it is
+      friction); 'Run unattended (--yes)' passes --yes and answers them automatically: it is
       refused unless the form already holds the joint-set adoption (when stage
       03 runs) and the set roles - all sets are joints, or a family row - (when
       stage 05 runs, Audited and Working set), and the engine still STOPS where
@@ -84,48 +75,220 @@ actions:
       adoption, or 'stop' at the stage-02 frame menu, cancels the run. When the
       edge-free stereonet diagnostic failed (FAILED.json), its partial files
       are not registered: rebuild them with 'Rebuild edge-free stereonets'.
-      Reading the results: every kinematic result is kinematic susceptibility,
-      not stability. Convex edges = blocks in place (forward-hazard reading);
-      concave edges = blocks gone (back-analysis reading); uncertain / no-class
-      edges are reported separately, in neither reading. Set probabilities are
-      the probability of kinematic instability (orientation only), not a
-      probability of failure. Undefined means not tested, never safe: read the
-      undefined counts beside the feasible counts. The 06 maps are separate
-      layers, read side by side; there is no combined hazard index. With an
-      overhang tolerance above 0, a face leaning out by up to the tolerance is
-      tested as a vertical face (status overhang_as_vertical, shown with the
-      measured face dip): planar sliding as on the true face (while the planar
-      window is below 90 deg), wedge and flexural toppling a lower bound -
-      cases can be missed, none is added; direct toppling unchanged; free fall
-      and forward rotation are not assessed.
+      Reading the results: each result's caption (above the result and in the
+      result list's tooltip) gives the rules for reading it.
     interactive: true
     inputs:
       - {key: cloud, type: pointcloud}
-    outputs:
-      - {key: run_card, type: report}
-      - {key: run_manifest, type: report}
-      - {key: config_used, type: report}
-      - {key: stage_reports, type: report}
-      - {key: ingest, type: report}
-      - {key: orientation, type: report}
-      - {key: facets, type: table}
-      - {key: joint_sets, type: table}
-      - {key: joint_set_search, type: table}
-      - {key: joint_set_figures, type: figure}
-      - {key: joint_set_edge_free, type: figure}
-      - {key: edges, type: table}
-      - {key: kinematics, type: report}
-      - {key: kinematic_tables, type: table}
-      - {key: stereonet_figures, type: figure}
-      - {key: set_probability, type: table}
-      - {key: direct_toppling, type: table}
-      - {key: edge_clouds, type: pointcloud}
-      - {key: hazard_tables, type: table}
-      - {key: hazard_maps, type: map}
-      - {key: layer_guide, type: report}
-      - {key: edge_free_stereonets, type: figure}
-      - {key: dips_export, type: table}
-      - {key: labeled_cloud, type: pointcloud}
+    outputs:   # in the briefing's order (GA1 9.2): the shell lists the 'first' ones as Key results
+      - &joint_set_figures
+        key: joint_set_figures
+        type: figure
+        label: Joint-set figures (per method)
+        first: true
+        optional: true
+        caption: >-
+          The adopted model and who chose it (algorithm or operator) are in the stage-03 report:
+          03_facets/_DONE.json under Stage reports (stats.joint_sets: status and adoption).
+      - &joint_set_search
+        key: joint_set_search
+        type: table
+        label: Joint-set search (per method)
+        optional: true
+        caption: >-
+          The adopted model and who chose it (algorithm or operator) are in the stage-03 report:
+          03_facets/_DONE.json under Stage reports (stats.joint_sets: status and adoption).
+      - &joint_set_edge_free
+        key: joint_set_edge_free
+        type: figure
+        label: Edge-free evidence (stage 03)
+        first: true
+        optional: true
+        caption: >-
+          ALL = every point with a valid normal; CLEAN = the points off the edges (edge_class
+          -1); EDGE = the points on edges (edge_class -2, 0, 1, 2; -2 = convexity not
+          available).
+      - &joint_sets
+        key: joint_sets
+        type: table
+        label: Joint sets
+        first: true
+        optional: true
+        caption: >-
+          The adopted model and who chose it (algorithm or operator) are in the stage-03 report:
+          03_facets/_DONE.json under Stage reports (stats.joint_sets: status and adoption).
+      - &facets
+        key: facets
+        type: table
+        label: Facets
+        optional: true
+      - &edge_free_stereonets
+        key: edge_free_stereonets
+        type: figure
+        label: Edge-free stereonets and Fisher K
+        first: true
+        optional: true
+        caption: >-
+          ALL = every point with a valid normal; CLEAN = the points off the edges (edge_class
+          -1); EDGE = the points on edges (edge_class -2, 0, 1, 2; -2 = convexity not
+          available).
+      - &dips_export
+        key: dips_export
+        type: table
+        label: Export for Dips
+        optional: true
+        caption: >-
+          dips_points.csv = the point normals of each population (ALL, CLEAN, EDGE), each cut to
+          a seeded subsample of 'Dips max points' when that is above 0; dips_facets.csv = the
+          facet poles with their set id and area.
+      - &edges
+        key: edges
+        type: table
+        label: Edges and chains
+        optional: true
+      - &stereonet_figures
+        key: stereonet_figures
+        type: figure
+        label: Stereonet figures
+        first: true
+        optional: true
+        caption: >-
+          Convex edges = blocks in place: forward-hazard reading. Concave edges = blocks gone:
+          back-analysis reading. Uncertain / no-class edges are reported separately, in neither
+          reading. Kinematic susceptibility, not stability.
+      - &kinematic_tables
+        key: kinematic_tables
+        type: table
+        label: Kinematic tables
+        first: true
+        optional: true
+        caption: >-
+          Convex edges = blocks in place: forward-hazard reading. Concave edges = blocks gone:
+          back-analysis reading. Uncertain / no-class edges are reported separately, in neither
+          reading. Kinematic susceptibility, not stability. Undefined = not tested, never safe;
+          the undefined counts stand beside every feasible count. When the overhang tolerance is
+          above 0: overhang_as_vertical = a face leaning out by up to the tolerance, tested as a
+          vertical face: planar sliding as on the true face (while the planar window is below 90
+          degrees), wedge and flexural toppling a lower bound — cases can be missed, none is
+          added; direct toppling unchanged; free fall and forward rotation not assessed; read it
+          with the measured face dip (local_face_dip and local_face_dipdir in wedge_chains.csv,
+          lineations.csv and facet_kinematics.csv; dip_deg and dipdir_deg in sectors.csv).
+      - &set_probability
+        key: set_probability
+        type: table
+        label: Set probability
+        first: true
+        optional: true
+        caption: >-
+          Probability of kinematic instability (orientation only) — never "probability of
+          failure". Kinematic susceptibility, not stability. Undefined = not tested, never safe;
+          the undefined counts stand beside every feasible count. When the overhang tolerance is
+          above 0: overhang_as_vertical = a face leaning out by up to the tolerance, tested as a
+          vertical face: planar sliding as on the true face (while the planar window is below 90
+          degrees), wedge and flexural toppling a lower bound — cases can be missed, none is
+          added; direct toppling unchanged; free fall and forward rotation not assessed; read it
+          with the measured face dip (face_dip and face_dipdir in set_probability.csv).
+      - &direct_toppling
+        key: direct_toppling
+        type: table
+        label: Direct toppling
+        first: true
+        optional: true
+        caption: >-
+          Convex edges = blocks in place: forward-hazard reading. Concave edges = blocks gone:
+          back-analysis reading. Uncertain / no-class edges are reported separately, in neither
+          reading. Kinematic susceptibility, not stability. Undefined = not tested, never safe;
+          the undefined counts stand beside every feasible count. When the overhang tolerance is
+          above 0: overhang_as_vertical = a face leaning out by up to the tolerance, tested as a
+          vertical face: planar sliding as on the true face (while the planar window is below 90
+          degrees), wedge and flexural toppling a lower bound — cases can be missed, none is
+          added; direct toppling unchanged; free fall and forward rotation not assessed; read it
+          with the measured face dip (not in direct_toppling_chains.csv: local_face_dip and
+          local_face_dipdir of wedge_chains.csv (Kinematic tables), joined on chain_id).
+      - &kinematics
+        key: kinematics
+        type: report
+        label: Kinematic records
+        optional: true
+      - &edge_clouds
+        key: edge_clouds
+        type: pointcloud
+        label: Edge clouds
+        optional: true
+        caption: >-
+          Convex edges = blocks in place: forward-hazard reading. Concave edges = blocks gone:
+          back-analysis reading. Uncertain / no-class edges are reported separately, in neither
+          reading. Kinematic susceptibility, not stability.
+      - &hazard_maps
+        key: hazard_maps
+        type: map
+        label: Hazard maps (layers)
+        first: true
+        optional: true
+        caption: >-
+          Layers are read side by side; there is no combined hazard index. Undefined = not
+          tested, never safe; the undefined counts stand beside every feasible count.
+      - &hazard_tables
+        key: hazard_tables
+        type: table
+        label: Hazard tables
+        optional: true
+        caption: >-
+          Layers are read side by side; there is no combined hazard index. Undefined = not
+          tested, never safe; the undefined counts stand beside every feasible count.
+      - &layer_guide
+        key: layer_guide
+        type: report
+        label: Layer guide
+        optional: true
+      - &labeled_cloud
+        key: labeled_cloud
+        type: pointcloud
+        label: Labeled cloud (stage 06)
+        optional: true
+      - &run_card
+        key: run_card
+        type: report
+        label: Run card
+      - &run_manifest
+        key: run_manifest
+        type: report
+        label: Run manifest
+      - &config_used
+        key: config_used
+        type: report
+        label: Config used
+        caption: >-
+          Not a reusable config file.
+      - &stage_reports
+        key: stage_reports
+        type: report
+        label: Stage reports
+      - &ingest
+        key: ingest
+        type: report
+        label: Ingest records
+      - &orientation
+        key: orientation
+        type: report
+        label: Orientation records
+        optional: true
+    progress: &progress
+      file: "*/progress.json"
+      schema: progress-1
+      fields:
+        state: state
+        stage: stage
+        step: task
+        sub: method
+        fraction: fraction
+        done: done
+        total: total
+        detail: detail
+        elapsed_s: elapsed_s
+        updated: updated
+      terminal: [finished, failed]
+      stages: [01_ingest, 02_orientation, 03_facets, 04_edges, 05_stereonet, 06_hazard]
     params: params_run.json
     presets: presets_run.json
 
@@ -135,8 +298,8 @@ actions:
       Pick the RUN CARD artifact (resolved_run.json) of the run to continue.
       'Settings': 'Same as the continued run' (the default) uses again the
       settings that run was started with, as LithoCloud recorded them - from
-      this form only the stage to stop at, the stage to redo, the tag, batch
-      mode and 'Register the labeled cloud' are used; 'This form' uses every
+      this form only the stage to stop at, the stage to redo, the tag, 'Run
+      unattended' and 'Register the labeled cloud' are used; 'This form' uses every
       field of this form. Before the engine starts, every setting is compared
       with the run that computed each stage to be reused. 'Redo from stage'
       Auto (the default) does what the changes need: nothing changed - the run
@@ -144,7 +307,9 @@ actions:
       up to the chosen one is complete ('Nothing to do'); a setting changed -
       the earliest stage it feeds is redone, and the log lists each change
       with its stage and each reused stage with the run it comes from. A stage
-      chosen by hand may be earlier than that, never later. A stage of the
+      chosen by hand may be earlier than that, never later, and never later
+      than the stage to stop at (nothing would be redone); 01_ingest is refused - a
+      new run is needed. A stage of the
       earlier run built on another version of an earlier stage is redone too.
       A change that feeds 01_ingest needs a new run; a change to the edge-free
       stereonet settings alone is refused ('Rebuild edge-free stereonets'
@@ -156,48 +321,38 @@ actions:
       resumed run has a completed 06_hazard: a redone stage writes them with
       that run's older 06 columns. When the edge-free stereonet diagnostic
       failed (FAILED.json), its partial files are not registered either.
-      Reading the results: every kinematic result is kinematic susceptibility,
-      not stability. Convex edges = blocks in place (forward-hazard reading);
-      concave edges = blocks gone (back-analysis reading); uncertain / no-class
-      edges are reported separately, in neither reading. Set probabilities are
-      the probability of kinematic instability (orientation only), not a
-      probability of failure. Undefined means not tested, never safe: read the
-      undefined counts beside the feasible counts. The 06 maps are separate
-      layers, read side by side; there is no combined hazard index. With an
-      overhang tolerance above 0, a face leaning out by up to the tolerance is
-      tested as a vertical face (status overhang_as_vertical, shown with the
-      measured face dip): planar sliding as on the true face (while the planar
-      window is below 90 deg), wedge and flexural toppling a lower bound -
-      cases can be missed, none is added; direct toppling unchanged; free fall
-      and forward rotation are not assessed.
+      Reading the results: each result's caption (above the result and in the
+      result list's tooltip) gives the rules for reading it.
     interactive: true
     inputs:
       - {key: previous_run, type: report}
-    outputs:
-      - {key: run_card, type: report}
-      - {key: run_manifest, type: report}
-      - {key: config_used, type: report}
-      - {key: stage_reports, type: report}
-      - {key: ingest, type: report}
-      - {key: orientation, type: report}
-      - {key: facets, type: table}
-      - {key: joint_sets, type: table}
-      - {key: joint_set_search, type: table}
-      - {key: joint_set_figures, type: figure}
-      - {key: joint_set_edge_free, type: figure}
-      - {key: edges, type: table}
-      - {key: kinematics, type: report}
-      - {key: kinematic_tables, type: table}
-      - {key: stereonet_figures, type: figure}
-      - {key: set_probability, type: table}
-      - {key: direct_toppling, type: table}
-      - {key: edge_clouds, type: pointcloud}
-      - {key: hazard_tables, type: table}
-      - {key: hazard_maps, type: map}
-      - {key: layer_guide, type: report}
-      - {key: edge_free_stereonets, type: figure}
-      - {key: dips_export, type: table}
-      - {key: labeled_cloud, type: pointcloud}
+    outputs:   # the run action's outputs (YAML aliases); a continued run never computes 01_ingest
+      - *joint_set_figures
+      - *joint_set_search
+      - *joint_set_edge_free
+      - *joint_sets
+      - *facets
+      - *edge_free_stereonets
+      - *dips_export
+      - *edges
+      - *stereonet_figures
+      - *kinematic_tables
+      - *set_probability
+      - *direct_toppling
+      - *kinematics
+      - *edge_clouds
+      - *hazard_maps
+      - *hazard_tables
+      - *layer_guide
+      - *labeled_cloud
+      - *run_card
+      - *run_manifest
+      - *config_used
+      - *stage_reports
+      - <<: *ingest
+        optional: true
+      - *orientation
+    progress: *progress
     params: params_redo.json
     presets: presets_run.json
 
@@ -218,7 +373,9 @@ actions:
     inputs:
       - {key: previous_run, type: report}
     outputs:
-      - {key: stereonets_report, type: report}
+      - key: stereonets_report
+        type: report
+        label: Stereonet rebuild report
     params: params_stereonets.json
 
 run:

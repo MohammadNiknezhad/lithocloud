@@ -14,7 +14,10 @@
     "run_options.<name> with 'action': a field of that action's form only, placed first in it in overlay order. Without 'cli' it is a choice of the plug ('type': 'choice', 'choices', 'choice_labels', 'default'); 'auto' ({value, label}) on the redo option is a choice the adapter resolves (session V3, rule R1) and never passes to the engine.",
     "stage_rules[*]: while the key 'when' names (an EI path, read from the config being sent) holds one of the values 'in', each listed key also feeds 'stage'. A key's redo floor is the earliest of its earliest_stage (else its block's stage_of_block) and every rule that applies; form_table.json 'floor' holds the stage of every interface key, and its 'stage_rules' carry the path. A rule whose 'when' key EI scopes to the default mode by a boolean switch (applies.switch, e.g. kinematics.legacy_mode) gets that switch as its 'unless' in the table: the rule does not apply while the switch is true.",
     "preflight: what the adapter checks before the engine starts (spec 1.12; session V3 items B and C). 'refusals' = the EI cross-field and stage rules (ids) the form can break, refused with EI's own rule text; 'unreachable' = the rules the form cannot reach, each with its reason (a test proves it); 'warnings' = the thresholds of the warnings, the memory note (each of its figures is looked up in memory_doc) and the sentence of far_doc that contains far_sentence_with.",
-    "launch.plug_environment.<variable>: added to the engine's environment by the plug itself (not asked for by EI), with its value and reason."
+    "launch.plug_environment.<variable>: added to the engine's environment by the plug itself (not asked for by EI), with its value and reason.",
+    "progress_block: the manifest 'progress:' block (A8) of the actions it names, which engine.yaml writes by hand: file (a glob relative to the job's run folder), fields (the shell's display slot -> the EI progress.keys name) and terminal (EI progress.states after which polling stops), each checked against EI; the schema (EI progress.schema) and the stages (EI cli.stages) are read from EI. The generated block lands in form_table.json 'progress'.",
+    "outputs.wording: the fixed wording W1-W8 (spec 1.11; method decisions, word for word), W8_when (the words W8 is shown after) and the plug's own caption sentences, each kept once. outputs.keys.<key>: label (the result's name in the shell's list, one line of <= 40 characters), first (true = listed under the run's Key results), caption.use (the wording ids it is composed of: W1-W7 as sentences, W8 as 'When the overhang tolerance is above 0: ...' with caption.w8_dip, the measured face dip columns of that result, then the plug's own sentences). 'optional' is never typed: the generator derives it per action from EI (outputs.computed_by_every_run says why). outputs.adapter_keys.<key>: an output the adapter writes itself, with its action. Everything lands in form_table.json; engine.yaml repeats it by hand and a test compares the two.",
+    "keys.<EI path>.fields.<name>.required (true | \"confirm\") and required_note (A13): the run form's field must be (true) or should be (\"confirm\", with the note shown when Run asks) filled. The redo form never carries the mark: its fields are ignored under 'Same as the continued run' (Mohammad, 2026-11-24). The adapter's own refusals stay the final word."
   ],
   "defaults": {
     "place": "advanced",
@@ -156,7 +159,7 @@
         "form": "This form"
       },
       "default": "same",
-      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Batch mode (--yes)' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
+      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Run unattended (--yes)' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
     },
     "redo": {
       "cli": "redo",
@@ -167,14 +170,14 @@
         "value": "auto",
         "label": "Auto (what my changes need)"
       },
-      "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list). A change that feeds 01_ingest needs a new run."
+      "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list), and never later than 'Run up to stage' (refused: nothing would be redone). A change that feeds 01_ingest needs a new run, and 01_ingest itself is refused: start a new run with 'Run pipeline'."
     },
     "batch_yes": {
       "cli": "yes",
-      "label": "Batch mode (--yes)",
+      "label": "Run unattended (--yes)",
       "place": "advanced",
       "order": 900,
-      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (batch runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it."
+      "help": "Run unattended: answer every question automatically (--yes). Refused before launch unless the form already holds what the questions would decide: 'Adopt (unattended runs)' when the run computes stage 03, and 'All sets are joints' or a 'Declared joint families' / 'Face-surface families' row when it computes stage 05 under the Audited or Working-set preset. The engine still STOPS (exit 1) where a human decision is required, e.g. unverified north at stage 02. Prefer running without it."
     },
     "tag": {
       "cli": "tag",
@@ -239,66 +242,79 @@
       }
     }
   },
+  "progress_block": {
+    "source": "docs/architecture.md section 20 (A8); docs/specs/engine-geohazard-v2.md section 1.8; GA1 10.3; session V6 item 1; EI progress, cli.stages",
+    "actions": [
+      "run",
+      "redo_stage"
+    ],
+    "file": "*/progress.json",
+    "file_reason": "the adapter passes --runs-dir = the job's run folder, so the native run folder <stamp>[_<tag>] is one level below it (EI cli.semantics[13]; a tag cannot hold / or \\) and the engine writes progress.json at that folder's root (EI progress.notes[11]); '*' matches exactly one folder level. The adapter never writes progress.file: the engine default (true) applies.",
+    "fields": {
+      "state": "state",
+      "stage": "stage",
+      "step": "task",
+      "sub": "method",
+      "fraction": "fraction",
+      "done": "done",
+      "total": "total",
+      "detail": "detail",
+      "elapsed_s": "elapsed_s",
+      "updated": "updated"
+    },
+    "terminal": [
+      "finished",
+      "failed"
+    ],
+    "terminal_reason": "EI marks no state as terminal: progress.events[6] (finish: state finished) and [7] (fail: state failed) are the last writes of an invocation (cli.exit[0], [4]); running and stage_done are followed by more writes (events[1]-[5])"
+  },
   "outputs": {
-    "source": "docs/specs/engine-geohazard-v2.md section 1.10; session V2 item 5; EI outputs.folders",
+    "source": "docs/specs/engine-geohazard-v2.md sections 1.10 and 1.11; GA1 9.2 (the order); session V2 item 5; session V6 item 2; EI outputs.folders",
+    "wording": {
+      "source": "docs/specs/engine-geohazard-v2.md section 1.11 and session V6 item 2d (Mohammad, 2026-11-24): method decisions, word for word; W8's columns per result from GA2 N4",
+      "W1": "convex edges = blocks in place: forward-hazard reading",
+      "W2": "concave edges = blocks gone: back-analysis reading",
+      "W3": "uncertain / no-class edges are reported separately, in neither reading",
+      "W4": "probability of kinematic instability (orientation only) — never \"probability of failure\"",
+      "W5": "kinematic susceptibility, not stability",
+      "W6": "layers are read side by side; there is no combined hazard index",
+      "W7": "undefined = not tested, never safe; the undefined counts stand beside every feasible count",
+      "W8": "overhang_as_vertical = a face leaning out by up to the tolerance, tested as a vertical face: planar sliding as on the true face (while the planar window is below 90 degrees), wedge and flexural toppling a lower bound — cases can be missed, none is added; direct toppling unchanged; free fall and forward rotation not assessed; read it with the measured face dip",
+      "W8_when": "when the overhang tolerance is above 0",
+      "joint_set_model": "The adopted model and who chose it (algorithm or operator) are in the stage-03 report: 03_facets/_DONE.json under Stage reports (stats.joint_sets: status and adoption).",
+      "populations": "ALL = every point with a valid normal; CLEAN = the points off the edges (edge_class -1); EDGE = the points on edges (edge_class -2, 0, 1, 2; -2 = convexity not available).",
+      "dips_files": "dips_points.csv = the point normals of each population (ALL, CLEAN, EDGE), each cut to a seeded subsample of 'Dips max points' when that is above 0; dips_facets.csv = the facet poles with their set id and area.",
+      "not_reusable": "Not a reusable config file."
+    },
+    "computed_by_every_run": {
+      "run": [
+        "01_ingest"
+      ],
+      "redo_stage": [],
+      "reason": "a run never passes --resume, so every stage up to --to runs and --to is 01_ingest at the earliest (EI cli.semantics[5], cli.arguments 'to'); a continued run computes at least one stage (the adapter refuses 'Nothing to do', a redo stage after 'Run up to stage' and a redo from 01_ingest) but none in particular. An output is not optional (A9) only when one of its files is written whenever its folder is (EI when: no requires, no data condition, not partial, not LAS - or two entries that differ only by both values of one boolean key, as 06's default and legacy _DONE.json) and that folder is written by every run of the action: the run root, a stage listed here, or every stage (one of them always runs). Everything else may be missing from a legitimate run: a run that stops before its stage, a reused stage, a setting that switches it off, the plug's own skips and only_when (session V6 item 2c)."
+    },
     "keys": {
-      "run_card": {
-        "type": "report",
+      "joint_set_figures": {
+        "label": "Joint-set figures (per method)",
+        "first": true,
+        "caption": {
+          "use": [
+            "joint_set_model"
+          ]
+        },
+        "type": "figure",
         "files": [
-          "resolved_run.json"
-        ]
-      },
-      "run_manifest": {
-        "type": "report",
-        "files": [
-          "manifest.json"
-        ]
-      },
-      "config_used": {
-        "type": "report",
-        "files": [
-          "config_used.json"
-        ]
-      },
-      "stage_reports": {
-        "type": "report",
-        "files": [
-          "01_ingest/_DONE.json",
-          "02_orientation/_DONE.json",
-          "03_facets/_DONE.json",
-          "04_edges/_DONE.json",
-          "05_stereonet/_DONE.json",
-          "06_hazard/_DONE.json"
-        ]
-      },
-      "ingest": {
-        "type": "report",
-        "files": [
-          "01_ingest/columns.json",
-          "01_ingest/spacing.json"
-        ]
-      },
-      "orientation": {
-        "type": "report",
-        "files": [
-          "02_orientation/orientation.json",
-          "03_facets/outward_orientation.json"
-        ]
-      },
-      "facets": {
-        "type": "table",
-        "files": [
-          "03_facets/facets.csv"
-        ]
-      },
-      "joint_sets": {
-        "type": "table",
-        "files": [
-          "03_facets/joint_sets.csv",
-          "03_facets/joint_set_membership.csv"
+          "03_facets/joint_sets/<method>/stereonet_<method>.png",
+          "03_facets/joint_sets/<method>/criteria_<method>.png"
         ]
       },
       "joint_set_search": {
+        "label": "Joint-set search (per method)",
+        "caption": {
+          "use": [
+            "joint_set_model"
+          ]
+        },
         "type": "table",
         "files": [
           "03_facets/joint_sets/<method>/centres.csv",
@@ -310,14 +326,14 @@
           "03_facets/joint_sets/comparison.csv"
         ]
       },
-      "joint_set_figures": {
-        "type": "figure",
-        "files": [
-          "03_facets/joint_sets/<method>/stereonet_<method>.png",
-          "03_facets/joint_sets/<method>/criteria_<method>.png"
-        ]
-      },
       "joint_set_edge_free": {
+        "label": "Edge-free evidence (stage 03)",
+        "first": true,
+        "caption": {
+          "use": [
+            "populations"
+          ]
+        },
         "type": "figure",
         "files": [
           "03_facets/joint_sets/edge_free/stereonet_comparison.png",
@@ -329,104 +345,35 @@
           "03_facets/joint_sets/edge_free/manifest.json"
         ]
       },
-      "edges": {
+      "joint_sets": {
+        "label": "Joint sets",
+        "first": true,
+        "caption": {
+          "use": [
+            "joint_set_model"
+          ]
+        },
         "type": "table",
         "files": [
-          "04_edges/edges.csv",
-          "04_edges/chains.csv",
-          "04_edges/merge_candidates.csv",
-          "04_edges/degenerate_contacts.csv"
+          "03_facets/joint_sets.csv",
+          "03_facets/joint_set_membership.csv"
         ]
       },
-      "kinematics": {
-        "type": "report",
-        "files": [
-          "05_stereonet/kinematic_summary.json",
-          "05_stereonet/kinematics_record.json",
-          "05_stereonet/face_orientation.json",
-          "05_stereonet/kinematic_tables.json"
-        ]
-      },
-      "kinematic_tables": {
+      "facets": {
+        "label": "Facets",
         "type": "table",
         "files": [
-          "05_stereonet/wedge_by_class_and_pair.csv",
-          "05_stereonet/planar_toppling_by_set.csv",
-          "05_stereonet/wedge_chains.csv",
-          "05_stereonet/facet_kinematics.csv",
-          "05_stereonet/lineations.csv",
-          "05_stereonet/edges_wedge_feasible.csv",
-          "05_stereonet/hinge_candidates.csv",
-          "05_stereonet/sector_kinematics.csv",
-          "05_stereonet/sectors.csv",
-          "05_stereonet/centreline.csv"
-        ]
-      },
-      "stereonet_figures": {
-        "type": "figure",
-        "files": [
-          "05_stereonet/stereonet_panels.png",
-          "05_stereonet/stereonet_planes.png",
-          "05_stereonet/panel_A_convex.png",
-          "05_stereonet/panel_B_concave.png",
-          "05_stereonet/panel_E_uncertain.png",
-          "05_stereonet/panel_F_convexity_NA.png",
-          "05_stereonet/stereonet_panels_sector<n>.png",
-          "05_stereonet/stereonet_planes_sector<n>.png"
-        ]
-      },
-      "set_probability": {
-        "type": "table",
-        "files": [
-          "05_stereonet/set_probability.csv",
-          "05_stereonet/set_probability.json",
-          "05_stereonet/set_probability.png"
-        ]
-      },
-      "direct_toppling": {
-        "type": "table",
-        "files": [
-          "05_stereonet/direct_toppling_by_class_and_pair.csv",
-          "05_stereonet/direct_toppling_chains.csv",
-          "05_stereonet/direct_toppling.json",
-          "05_stereonet/direct_toppling.png"
-        ]
-      },
-      "edge_clouds": {
-        "type": "pointcloud",
-        "files": [
-          "05_stereonet/edges_wedge_feasible.txt",
-          "05_stereonet/edges_feasible_convex.txt",
-          "05_stereonet/edges_feasible_concave.txt",
-          "05_stereonet/edges_direct_toppling_convex.txt",
-          "05_stereonet/edges_direct_toppling_concave.txt"
-        ],
-        "skip_on_redo_when_resumed_has": "06_hazard",
-        "reason": "a redone 05 writes its clouds with the per-point columns of the resumed run's 06 (EI outputs.rules[11]; GA2 E5): stale when that run has a completed 06 (Mohammad, 2026-11-23)"
-      },
-      "hazard_tables": {
-        "type": "table",
-        "files": [
-          "06_hazard/grid_cells_<mode>.csv",
-          "06_hazard/nodes.csv",
-          "06_hazard/edge_lengths.csv",
-          "06_hazard/set_spacing.csv"
-        ]
-      },
-      "hazard_maps": {
-        "type": "map",
-        "files": [
-          "06_hazard/map_<mode>_<name>.png",
-          "06_hazard/edge_length_distribution.png"
-        ]
-      },
-      "layer_guide": {
-        "type": "report",
-        "files": [
-          "06_hazard/LAYER_GUIDE.txt"
+          "03_facets/facets.csv"
         ]
       },
       "edge_free_stereonets": {
+        "label": "Edge-free stereonets and Fisher K",
+        "first": true,
+        "caption": {
+          "use": [
+            "populations"
+          ]
+        },
         "type": "figure",
         "files": [
           "analysis/stereonets/stereonet_comparison.png",
@@ -442,6 +389,12 @@
         "reason": "a failed S-1 diagnostic leaves FAILED.json beside the files it wrote before failing (EI outputs.rules[15]): those are not registered, so the shell reports the key missing; the 'stereonets' action rebuilds them (Mohammad, 2026-11-23)"
       },
       "dips_export": {
+        "label": "Export for Dips",
+        "caption": {
+          "use": [
+            "dips_files"
+          ]
+        },
         "type": "table",
         "files": [
           "analysis/stereonets/dips_points.csv",
@@ -450,7 +403,179 @@
         "skip_when_present": "analysis/stereonets/FAILED.json",
         "reason": "a failed S-1 diagnostic leaves FAILED.json beside the files it wrote before failing (EI outputs.rules[15]): those are not registered, so the shell reports the key missing; the 'stereonets' action rebuilds them (Mohammad, 2026-11-23)"
       },
+      "edges": {
+        "label": "Edges and chains",
+        "type": "table",
+        "files": [
+          "04_edges/edges.csv",
+          "04_edges/chains.csv",
+          "04_edges/merge_candidates.csv",
+          "04_edges/degenerate_contacts.csv"
+        ]
+      },
+      "stereonet_figures": {
+        "label": "Stereonet figures",
+        "first": true,
+        "caption": {
+          "use": [
+            "W1",
+            "W2",
+            "W3",
+            "W5"
+          ]
+        },
+        "type": "figure",
+        "files": [
+          "05_stereonet/stereonet_panels.png",
+          "05_stereonet/stereonet_planes.png",
+          "05_stereonet/panel_A_convex.png",
+          "05_stereonet/panel_B_concave.png",
+          "05_stereonet/panel_E_uncertain.png",
+          "05_stereonet/panel_F_convexity_NA.png",
+          "05_stereonet/stereonet_panels_sector<n>.png",
+          "05_stereonet/stereonet_planes_sector<n>.png"
+        ]
+      },
+      "kinematic_tables": {
+        "label": "Kinematic tables",
+        "first": true,
+        "caption": {
+          "use": [
+            "W1",
+            "W2",
+            "W3",
+            "W5",
+            "W7",
+            "W8"
+          ],
+          "w8_dip": "local_face_dip and local_face_dipdir in wedge_chains.csv, lineations.csv and facet_kinematics.csv; dip_deg and dipdir_deg in sectors.csv"
+        },
+        "type": "table",
+        "files": [
+          "05_stereonet/wedge_by_class_and_pair.csv",
+          "05_stereonet/planar_toppling_by_set.csv",
+          "05_stereonet/wedge_chains.csv",
+          "05_stereonet/facet_kinematics.csv",
+          "05_stereonet/lineations.csv",
+          "05_stereonet/edges_wedge_feasible.csv",
+          "05_stereonet/hinge_candidates.csv",
+          "05_stereonet/sector_kinematics.csv",
+          "05_stereonet/sectors.csv",
+          "05_stereonet/centreline.csv"
+        ]
+      },
+      "set_probability": {
+        "label": "Set probability",
+        "first": true,
+        "caption": {
+          "use": [
+            "W4",
+            "W5",
+            "W7",
+            "W8"
+          ],
+          "w8_dip": "face_dip and face_dipdir in set_probability.csv"
+        },
+        "type": "table",
+        "files": [
+          "05_stereonet/set_probability.csv",
+          "05_stereonet/set_probability.json",
+          "05_stereonet/set_probability.png"
+        ]
+      },
+      "direct_toppling": {
+        "label": "Direct toppling",
+        "first": true,
+        "caption": {
+          "use": [
+            "W1",
+            "W2",
+            "W3",
+            "W5",
+            "W7",
+            "W8"
+          ],
+          "w8_dip": "not in direct_toppling_chains.csv: local_face_dip and local_face_dipdir of wedge_chains.csv (Kinematic tables), joined on chain_id"
+        },
+        "type": "table",
+        "files": [
+          "05_stereonet/direct_toppling_by_class_and_pair.csv",
+          "05_stereonet/direct_toppling_chains.csv",
+          "05_stereonet/direct_toppling.json",
+          "05_stereonet/direct_toppling.png"
+        ]
+      },
+      "kinematics": {
+        "label": "Kinematic records",
+        "type": "report",
+        "files": [
+          "05_stereonet/kinematic_summary.json",
+          "05_stereonet/kinematics_record.json",
+          "05_stereonet/face_orientation.json",
+          "05_stereonet/kinematic_tables.json"
+        ]
+      },
+      "edge_clouds": {
+        "label": "Edge clouds",
+        "caption": {
+          "use": [
+            "W1",
+            "W2",
+            "W3",
+            "W5"
+          ]
+        },
+        "type": "pointcloud",
+        "files": [
+          "05_stereonet/edges_wedge_feasible.txt",
+          "05_stereonet/edges_feasible_convex.txt",
+          "05_stereonet/edges_feasible_concave.txt",
+          "05_stereonet/edges_direct_toppling_convex.txt",
+          "05_stereonet/edges_direct_toppling_concave.txt"
+        ],
+        "skip_on_redo_when_resumed_has": "06_hazard",
+        "reason": "a redone 05 writes its clouds with the per-point columns of the resumed run's 06 (EI outputs.rules[11]; GA2 E5): stale when that run has a completed 06 (Mohammad, 2026-11-23)"
+      },
+      "hazard_maps": {
+        "label": "Hazard maps (layers)",
+        "first": true,
+        "caption": {
+          "use": [
+            "W6",
+            "W7"
+          ]
+        },
+        "type": "map",
+        "files": [
+          "06_hazard/map_<mode>_<name>.png",
+          "06_hazard/edge_length_distribution.png"
+        ]
+      },
+      "hazard_tables": {
+        "label": "Hazard tables",
+        "caption": {
+          "use": [
+            "W6",
+            "W7"
+          ]
+        },
+        "type": "table",
+        "files": [
+          "06_hazard/grid_cells_<mode>.csv",
+          "06_hazard/nodes.csv",
+          "06_hazard/edge_lengths.csv",
+          "06_hazard/set_spacing.csv"
+        ]
+      },
+      "layer_guide": {
+        "label": "Layer guide",
+        "type": "report",
+        "files": [
+          "06_hazard/LAYER_GUIDE.txt"
+        ]
+      },
       "labeled_cloud": {
+        "label": "Labeled cloud (stage 06)",
         "type": "pointcloud",
         "files": [
           "06_hazard/labeled_cloud.las"
@@ -458,6 +583,68 @@
         "only_when": "register_labeled_cloud",
         "skip_on_redo_when_resumed_has": "06_hazard",
         "reason": "a redone 06 writes its labeled cloud while the resumed run's 06 is still the completed one (find_completed falls back to it): a per-point column that run's 06 wrote and this 06 does not is copied with the old values (Mohammad, 2026-11-23)"
+      },
+      "run_card": {
+        "label": "Run card",
+        "type": "report",
+        "files": [
+          "resolved_run.json"
+        ]
+      },
+      "run_manifest": {
+        "label": "Run manifest",
+        "type": "report",
+        "files": [
+          "manifest.json"
+        ]
+      },
+      "config_used": {
+        "label": "Config used",
+        "caption": {
+          "use": [
+            "not_reusable"
+          ]
+        },
+        "type": "report",
+        "files": [
+          "config_used.json"
+        ]
+      },
+      "stage_reports": {
+        "label": "Stage reports",
+        "type": "report",
+        "files": [
+          "01_ingest/_DONE.json",
+          "02_orientation/_DONE.json",
+          "03_facets/_DONE.json",
+          "04_edges/_DONE.json",
+          "05_stereonet/_DONE.json",
+          "06_hazard/_DONE.json"
+        ]
+      },
+      "ingest": {
+        "label": "Ingest records",
+        "type": "report",
+        "files": [
+          "01_ingest/columns.json",
+          "01_ingest/spacing.json"
+        ]
+      },
+      "orientation": {
+        "label": "Orientation records",
+        "type": "report",
+        "files": [
+          "02_orientation/orientation.json",
+          "03_facets/outward_orientation.json"
+        ]
+      }
+    },
+    "adapter_keys": {
+      "stereonets_report": {
+        "type": "report",
+        "action": "stereonets",
+        "label": "Stereonet rebuild report",
+        "reason": "written by the adapter itself after the pipeline's stereonets tool (adapter STEREONETS_REPORT_KEY), on every success: the rebuilt files sit in the earlier run's folder, which this job cannot register (the shell registers only files inside a job's own run folder)"
       }
     },
     "not_registered": {
@@ -589,7 +776,7 @@
     "ingest.allow_damaged_source_provenance": {"label": "Accept damaged run card", "earliest_stage": "none", "help": "WARNING: that stage's provenance is then unknown. Recorded."},
     "orientation.candidate_crs": {"label": "Candidate CRS list"},
     "orientation.reject_geographic": {"label": "Reject geographic coords"},
-    "orientation.reference": {"place": "frequent", "order": 20, "widget": "reference", "earliest_stage": "03_facets", "fields": {"mode": {"field": "reference_mode", "label": "Orientation reference", "help": "How outward normals are oriented. reference_point = a position on the free side of the face (scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock. Legacy up (reproduction) = the pre-O1 rule with its waivers (keep a component iff its mean n_z >= 0, no ambiguity gate); only under the 'Legacy reproduction (Aug 2026)' preset."}, "xyz": {"field": "reference_xyz", "label": "Reference point (E N Z)", "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."}}, "modes": {"reference_point": {}, "direction": {}, "legacy_up": {"label": "Legacy up (reproduction)", "presets": "legacy", "also_writes": {"orientation.allow_legacy_up": true, "orientation.allow_unverified_outward": true}}}},
+    "orientation.reference": {"place": "frequent", "order": 20, "widget": "reference", "earliest_stage": "03_facets", "fields": {"mode": {"field": "reference_mode", "label": "Orientation reference", "help": "How outward normals are oriented. reference_point = a position on the free side of the face (scanner or UAV, same coordinates as the cloud). direction = a vector pointing away from the rock. Legacy up (reproduction) = the pre-O1 rule with its waivers (keep a component iff its mean n_z >= 0, no ambiguity gate); only under the 'Legacy reproduction (Aug 2026)' preset."}, "xyz": {"field": "reference_xyz", "label": "Reference point (E N Z)", "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud.", "required": "confirm", "required_note": "Needed when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'), under the Legacy preset, and to reach stage 05 with the cloud's own normals kept ('preserve') unless 'Allow unverified outward' is ticked. It may stay empty only when the run stops before 03_facets, or when it keeps the cloud's own normals outside the Legacy preset and either stops at 04_edges or earlier or has 'Allow unverified outward' ticked."}}, "modes": {"reference_point": {}, "direction": {}, "legacy_up": {"label": "Legacy up (reproduction)", "presets": "legacy", "also_writes": {"orientation.allow_legacy_up": true, "orientation.allow_unverified_outward": true}}}},
     "orientation.allow_legacy_up": {"label": "Allow legacy up", "place": "legacy", "order": 10, "earliest_stage": "none", "help": "The adapter writes it as true whenever Orientation reference is Legacy up."},
     "orientation.min_reference_margin": {"label": "Min reference margin", "earliest_stage": "03_facets"},
     "orientation.allow_unverified_outward": {"label": "Allow unverified outward", "earliest_stage": "none", "help": "WARNING: lets stage 05 run on normals whose outward sign was not verified (flipped normals, supplied normals kept without a reference, a waived sign conflict). 05 then classifies nothing as convex or concave - every convexity is NA, so the run has no forward-hazard (convex) and no back-analysis (concave) reading; the NA edges are reported separately, in neither reading. Recorded in the run card. With Orientation reference Legacy up (Legacy preset) the adapter writes it as true."},
@@ -621,7 +808,7 @@
     "facets.max_undefined_pca_normal_fraction": {"label": "Undefined-normal fraction", "bounds": {"min": 0, "max": 1, "reason": "kept from plug 1.3.2 (the engine interface gives no range): a fraction lies between 0 and 1"}},
     "facets.validity_cell_mult": {"label": "Validity cell multiple"},
     "facets.allow_legacy_normal_validity": {"label": "Accept pre-N11 attributes", "earliest_stage": "none", "help": "WARNING: the undefined-normal QC gate was never applied to that stage 03. Recorded."},
-    "joint_sets.adopt": {"label": "Adopt (batch runs)", "field": "adopt", "help": "Joint-set adoption for a run without the review prompt (--yes). 'selected_valid' (the Watson selected valid model) or {\"K\": N} (the Watson search fit at K = N): Watson forms, only with watson as the downstream source. {\"method\": m, \"K\": N} or {\"method\": m, \"criterion\": c}: m must be the downstream source (a ticked method), N a valid K of its search, c a ticked criterion. Leave empty to decide at the review."},
+    "joint_sets.adopt": {"label": "Adopt (unattended runs)", "field": "adopt", "help": "Joint-set adoption for a run without the review prompt (--yes). 'selected_valid' (the Watson selected valid model) or {\"K\": N} (the Watson search fit at K = N): Watson forms, only with watson as the downstream source. {\"method\": m, \"K\": N} or {\"method\": m, \"criterion\": c}: m must be the downstream source (a ticked method), N a valid K of its search, c a ticked criterion. Leave empty to decide at the review."},
     "joint_sets.em_min_starts": {"label": "EM min starts", "visible_when": {"preset": "default"}},
     "joint_sets.em_max_starts": {"label": "EM max starts", "visible_when": {"preset": "default"}},
     "joint_sets.em_min_recoveries": {"label": "EM min recoveries", "visible_when": {"preset": "default"}},
@@ -631,7 +818,7 @@
     "joint_sets.allow_legacy_single_start": {"label": "Allow legacy single start", "place": "legacy", "order": 31, "earliest_stage": "none"},
     "joint_sets.kappa_precision_deg": {"label": "Declared precision (deg)", "visible_when": {"preset": "default"}},
     "joint_sets.fit_on": {"label": "Fit joint sets on", "place": "frequent", "order": 40, "visible_when": {"preset": "default"}, "choice_labels": {"all": "All facets", "clean": "Clean (edge-free) facets"}, "help": "Clean = the facets rebuilt from their points off the edges; stage 03 then runs stage 04's edge detection first. The engine's own default is all; the audited example uses clean."},
-    "joint_sets.methods": {"place": "frequent", "order": 50, "visible_when": {"preset": "default"}, "ticks": {"watson": {"field": "joint_sets_method_watson", "label": "Watson method", "help": "The pipeline's K search; 'selected_valid' and {\"K\": N} adoptions name it."}, "spherical_kmeans": {"field": "joint_sets_method_spherical_kmeans", "label": "Spherical K-means", "help": "No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in a batch run."}, "gmm": {"field": "joint_sets_method_gmm", "label": "Gaussian mixture (GMM)", "help": "Fits every K twice; hours on a wall."}}},
+    "joint_sets.methods": {"place": "frequent", "order": 50, "visible_when": {"preset": "default"}, "ticks": {"watson": {"field": "joint_sets_method_watson", "label": "Watson method", "help": "The pipeline's K search; 'selected_valid' and {\"K\": N} adoptions name it."}, "spherical_kmeans": {"field": "joint_sets_method_spherical_kmeans", "label": "Spherical K-means", "help": "No likelihood and no automatic selected K: as the downstream source it needs adopt {\"method\": \"spherical_kmeans\", \"K\": N} in an unattended run."}, "gmm": {"field": "joint_sets_method_gmm", "label": "Gaussian mixture (GMM)", "help": "Fits every K twice; hours on a wall."}}},
     "joint_sets.downstream_source": {"label": "Downstream source", "widget": "auto_choice", "visible_when": {"preset": "default"}, "auto": {"value": "auto", "label": "Auto (first ticked method)", "of": "joint_sets.methods"}, "help": "Auto (the default) takes the first ticked method in the pipeline's order; an explicit method must be ticked."},
     "joint_sets.k_mode": {"label": "K mode", "place": "frequent", "order": 60},
     "joint_sets.fixed_k": {"label": "Fixed K", "place": "frequent", "order": 61, "widget": "number", "visible_when": {"path": "joint_sets.k_mode", "in": ["fixed"]}, "help": "Written only under K mode 'fixed'. Use when the set count is known from field mapping."},
@@ -682,7 +869,7 @@
     "stereonet.min_chain_length_m": {"label": "Legacy 05 min chain (m)", "place": "legacy", "order": 50, "bounds": {"min": 0, "reason": "kept from plug 1.3.2 (the engine interface gives no range): a length is not negative"}},
     "stereonet.min_length_spacing_mult": {"label": "Legacy 05 min chain (x s)", "place": "legacy", "order": 51},
     "stereonet.display_friction_deg": {"place": "hidden", "reason": "deprecated alias of kinematics.friction_deg (rule X30: both set is refused). Never shown, never written."},
-    "stereonet.exclude_sets": {"label": "Excluded sets", "place": "frequent", "order": 100, "widget": "records", "visible_when": {"preset": "default"}, "axial": true, "empty": [-1], "if_hidden": "empty", "ask": {"field": "stereonet_ask_exclusion", "label": "Ask about exclusion", "place": "advanced", "writes": [], "not_in_batch": true, "visible_when": {"preset": "default"}, "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Ignored in batch mode ([] would stop a --yes run)."}, "help": "e.g. '0 62 135 10; 2 80 300 10'."},
+    "stereonet.exclude_sets": {"label": "Excluded sets", "place": "frequent", "order": 100, "widget": "records", "visible_when": {"preset": "default"}, "axial": true, "empty": [-1], "if_hidden": "empty", "ask": {"field": "stereonet_ask_exclusion", "label": "Ask about exclusion", "place": "advanced", "writes": [], "not_in_batch": true, "visible_when": {"preset": "default"}, "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Ignored when the run is unattended ([] would stop a --yes run)."}, "help": "e.g. '0 62 135 10; 2 80 300 10'."},
     "stereonet.wedge_edge_categories": {"place": "frequent", "order": 90, "visible_when": {"preset": "default"}, "ticks": {"joint-joint": {"field": "stereonet_cat_jj", "label": "Joint-joint wedges", "help": "The primary wedge population takes joint-joint chains only, whatever is ticked."}, "joint-face": {"field": "stereonet_cat_jf", "label": "Joint-face wedges"}, "face-face": {"field": "stereonet_cat_ff", "label": "Face-face wedges"}, "joint-unresolved": {"field": "stereonet_cat_ju", "label": "Joint-unresolved", "help": "u = a candidate set with no role decision."}, "face-unresolved": {"field": "stereonet_cat_fu", "label": "Face-unresolved"}, "unresolved-unresolved": {"field": "stereonet_cat_uu", "label": "Unresolved-unresolved"}}},
     "stereonet.face_override_dip_dipdir": {"label": "Global face override", "place": "frequent", "order": 131, "help": "Given, the stage-05 global-face question is not asked. With 'Slope face used in the tests' = Global this is the slope every test uses."},
     "stereonet.toppling_strike_window_deg": {"label": "Toppling window (deg)"},

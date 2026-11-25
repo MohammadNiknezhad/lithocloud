@@ -18,9 +18,26 @@ Writes, next to engine.yaml (engines/geohazard/):
     presets_run.json        the presets, run and redo actions              (LF)
     form_table.json         what each field writes, how the engine is
                             started and which files each output registers
-                            - read by adapter.py                           (LF)
+                            - read by adapter.py - and what engine.yaml
+                            declares for each output (label, caption,
+                            first, optional) and in its progress blocks
+                            (a test compares engine.yaml with it)          (LF)
 All five are UTF-8 without BOM. The two params files can only differ by the
-leading fields of the redo action ('settings', 'redo').
+leading fields of the redo action ('settings', 'redo') and by the required
+marks (A13), which only the run form carries: the redo form's fields are
+ignored under 'Same as the continued run'.
+
+Results (session V6): each output's caption is composed from the overlay's
+outputs.wording - W1-W7 as sentences, then the plug's own sentences, then W8
+as 'When the overhang tolerance is above 0: ...' with the result's own
+measured-dip columns - so every rule is typed once. 'optional' is derived per
+action, never typed: an output is required only when one of its files is
+written whenever its folder is (EI when: no requires, no data condition, not
+partial, not LAS - or entries that differ only by both values of one boolean
+key, as 06's default and legacy _DONE.json) and that folder is written by
+every run of the action (the run root, a stage of
+outputs.computed_by_every_run, or every stage); a skip or only_when makes it
+optional.
 
 How to run (from the repo root, in the activated rockslope environment; stdlib only):
     python engines/geohazard/tools/gen_params.py
@@ -56,7 +73,14 @@ do not give; an operator stop whose answer is not a SystemExit; an output path
 the interface does not list, registered twice, never registered by nature
 (.pdf, arrays, progress.json) or both registered and not; an interface output
 neither registered nor listed as not registered; a point cloud under another
-type; a placeholder the interface's output rules do not expand), or the redo
+type; a placeholder the interface's output rules do not expand; an output
+without a label, or one that is not one line of at most 40 characters; a
+caption naming a wording id the overlay lacks, rules out of order, W8 without
+its dip columns or the columns without W8, a wording entry no caption uses),
+the progress block (a slot the shell lacks, a key or a state EI's progress
+does not have, a file that is not EI's progress file one folder down, the
+engine's progress.file off or written by the plug), a required mark (A13) on
+a field whose widget always holds a value or a note without "confirm", or the redo
 floor and the pre-launch checks (a stage rule on a value its key cannot take, a
 block with no stage, a preflight rule id the interface does not have or that is
 both checked and called unreachable, a memory figure the pipeline's HOW_TO_RUN
@@ -96,7 +120,28 @@ GENERATED = ("params_run.json", "params_redo.json", "params_stereonets.json", "p
 #: the shell's closed list of artifact types an output may use (V2 item 5)
 OUTPUT_TYPES = ("pointcloud", "table", "figure", "map", "report")
 #: what an output key may carry besides its type and files
-OUTPUT_ATTRS = {"type", "files", "only_when", "skip_on_redo_when_resumed_has", "skip_when_present", "reason"}
+OUTPUT_ATTRS = {"type", "files", "label", "first", "caption", "only_when", "skip_on_redo_when_resumed_has",
+                "skip_when_present", "reason"}
+#: what an output the adapter writes itself carries (outputs.adapter_keys)
+ADAPTER_OUTPUT_ATTRS = {"type", "action", "label", "first", "caption", "reason"}
+#: an output label in the shell's result list: one line of at most this many characters (A9)
+MAX_OUTPUT_LABEL = 40
+#: what a caption is composed of
+CAPTION_ATTRS = {"use", "w8_dip"}
+#: the fixed wording of spec 1.11, in its order (outputs.wording)
+WORDING_RULES = ("W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8")
+#: the actions that start the engine: the overlay's outputs.keys are theirs
+RUN_ACTIONS = ("run", "redo_stage")
+#: the shell's display slots of a progress block (A8; lithocloud.core.PROGRESS_SLOTS - a test compares)
+PROGRESS_SLOTS = ("state", "stage", "step", "sub", "fraction", "done", "total", "detail", "elapsed_s", "updated")
+#: what the overlay's progress_block may carry
+PROGRESS_ATTRS = {"source", "actions", "file", "file_reason", "fields", "terminal", "terminal_reason"}
+#: the shell's field types that can be empty, the only ones a 'required' mark may go on
+#: (A13; lithocloud.core.REQUIRABLE_TYPES - a test compares)
+REQUIRABLE_TYPES = ("str", "edge_list", "xyz_list", "indexed_xyz_list")
+REQUIRED_CONFIRM = "confirm"
+#: the attributes a sub-field of an overlay entry (keys.<path>.fields.<name>) may carry
+FIELD_ATTRS = {"field", "label", "help", "required", "required_note"}
 #: never an artifact, whatever the overlay says (spec 1.10)
 NEVER_REGISTERED_SUFFIXES = (".pdf", ".npz", ".npy")
 NEVER_REGISTERED_PATHS = ("progress.json",)
@@ -133,7 +178,7 @@ KEY_ATTRS = {
 }
 OVERLAY_SECTIONS = {
     "schema", "interface_schema", "about", "defaults", "groups", "stage_of_block", "stage_rules",
-    "presets", "run_options", "controls", "keys", "launch", "outputs", "preflight",
+    "presets", "run_options", "controls", "keys", "launch", "outputs", "preflight", "progress_block",
 }
 #: the attributes an overlay entry cannot do without (a missing one is a named refusal)
 REQUIRED = {
@@ -154,8 +199,10 @@ REQUIRED = {
     "launch.operator_stops[*]": ("prompt", "answer"),
     "launch.progress_console": ("path", "value"),
     "launch.tools.*": ("module", "folder", "needs"),
-    "outputs": ("keys", "not_registered"),
-    "outputs.keys.*": ("type", "files"),
+    "outputs": ("wording", "computed_by_every_run", "keys", "adapter_keys", "not_registered"),
+    "outputs.keys.*": ("type", "files", "label"),
+    "outputs.adapter_keys.*": ("type", "action", "label", "reason"),
+    "progress_block": ("actions", "file", "file_reason", "fields", "terminal", "terminal_reason"),
     "preflight": ("refusals", "unreachable", "warnings"),
     "preflight.warnings": ("far_factor", "text_rows", "near_zero_direction", "memory_points", "memory_after",
                            "memory_text", "memory_figures", "memory_doc", "gmm_points", "far_doc",
@@ -445,6 +492,10 @@ class Builder:
         for path, entry in overlay["keys"].items():
             for name, field in each(entry.get("fields", {}), "keys.{0}.fields".format(path)):
                 need(field, "keys.{0}.fields.{1}".format(path, name), "keys.*.fields.*")
+                if set(field) - FIELD_ATTRS:
+                    raise GeneratorError(
+                        "form_overlay.json: keys.{0}.fields.{1} has unknown attribute(s) {2}".format(
+                            path, name, sorted(set(field) - FIELD_ATTRS)))
             if "ask" in entry:
                 need(entry["ask"], "keys.{0}.ask".format(path), "keys.*.ask")
             if "auto" in entry:
@@ -477,7 +528,12 @@ class Builder:
         need(overlay["outputs"], "outputs", "outputs")
         for key, output in each(overlay["outputs"]["keys"], "outputs.keys"):
             need(output, "outputs.keys.{0}".format(key), "outputs.keys.*")
+        for key, output in each(overlay["outputs"]["adapter_keys"], "outputs.adapter_keys"):
+            need(output, "outputs.adapter_keys.{0}".format(key), "outputs.adapter_keys.*")
+        each(overlay["outputs"]["wording"], "outputs.wording")
+        each(overlay["outputs"]["computed_by_every_run"], "outputs.computed_by_every_run")
         each(overlay["outputs"]["not_registered"], "outputs.not_registered")
+        need(overlay["progress_block"], "progress_block", "progress_block")
 
     def _know(self, path, where):
         if not isinstance(path, str):
@@ -561,6 +617,32 @@ class Builder:
         }
         self.fields.append(record)
         return record
+
+    @staticmethod
+    def _required_mark(record, given, where):
+        """A13: the overlay's 'required' (true | "confirm") and 'required_note' of a
+        sub-field, checked as the shell checks them (lithocloud.core.params); only
+        the run form carries them (files())."""
+        if "required" not in given and "required_note" not in given:
+            return
+        required = given.get("required", False)
+        if required is not True and required is not False and required != REQUIRED_CONFIRM:
+            raise GeneratorError(
+                "{0}: 'required' must be true, false or \"confirm\", got {1!r}".format(where, required))
+        if required is not False and record["type"] not in REQUIRABLE_TYPES:
+            raise GeneratorError(
+                "{0}: 'required' is not allowed on a {1} field - its widget always holds a value; it applies "
+                "to {2}".format(where, record["type"], ", ".join(REQUIRABLE_TYPES)))
+        note = given.get("required_note")
+        if note is not None:
+            if required != REQUIRED_CONFIRM:
+                raise GeneratorError("{0}: 'required_note' goes with \"required\": \"confirm\" only".format(where))
+            if not isinstance(note, str) or not note.strip():
+                raise GeneratorError("{0}: 'required_note' must be a non-empty sentence".format(where))
+        if required is not False:
+            record["required"] = required
+            if note is not None:
+                record["required_note"] = note.strip()
 
     def _choice_labels(self, choices, labels, where):
         if labels is None:
@@ -884,14 +966,16 @@ class Builder:
         names = list(modes)
         vectors = [name for name in names if kinds[name] == "vector"]
         mode_field, xyz_field = fields["mode"]["field"], fields["xyz"]["field"]
-        self._add_field(
+        mode_record = self._add_field(
             mode_field, fields["mode"]["label"], "choice", names[0],
             self._help(fields["mode"].get("help"), "{0}: {1}".format(key["path"], key["meaning"])),
             choices=names, choice_labels=[modes[name].get("label", name) for name in names],
             **{**common, "where": where + ".fields.mode"})
-        self._add_field(
+        xyz_record = self._add_field(
             xyz_field, fields["xyz"]["label"], "str", "", self._help(fields["xyz"].get("help")), sub=1,
             **{**common, "where": where + ".fields.xyz", "rule": {"field": mode_field, "in": vectors}})
+        self._required_mark(mode_record, fields["mode"], where + ".fields.mode")
+        self._required_mark(xyz_record, fields["xyz"], where + ".fields.xyz")
         entry["fields"] = {"mode": mode_field, "xyz": xyz_field}
         entry["modes"] = table_modes
 
@@ -1172,9 +1256,13 @@ class Builder:
         output is registered by one key or listed as never registered."""
         spec = self.overlay["outputs"]
         kinds = {}
+        self.ei_files = {}
         for folder in self.ei["outputs"]["folders"]:
             for item in folder["files"]:
                 kinds.setdefault(item["path"], set()).add(item["kind"])
+                self.ei_files.setdefault(item["path"], []).append((folder["folder"], item))
+        computed = self._computed_by_every_run()
+        captions = set()
         rules = " ".join(str(rule) for rule in self.ei["outputs"]["rules"])
         claimed = {}
         outputs = []
@@ -1229,6 +1317,8 @@ class Builder:
                         "{0}: skip_when_present must name an output the engine interface lists and the overlay "
                         "never registers, with its reason".format(where))
                 entry["skip_when_present"] = marker
+            entry.update(self._result_texts(output, where, captions))
+            entry["optional"] = self._optional(output, computed)
             outputs.append(entry)
         for path, reason in spec["not_registered"].items():
             where = "outputs.not_registered"
@@ -1249,6 +1339,207 @@ class Builder:
         if unused:
             raise GeneratorError("run option(s) {0} without 'cli' are named by no output's only_when".format(unused))
         self.outputs = outputs
+        self.adapter_outputs = self._adapter_outputs(captions)
+        unused = sorted(set(self._wording()) - captions)
+        if unused:
+            raise GeneratorError("outputs.wording: {0} is used by no output's caption".format(", ".join(unused)))
+
+    def _wording(self):
+        """outputs.wording without its source: W1-W8, W8_when and the plug's own sentences."""
+        wording = {name: text for name, text in self.overlay["outputs"]["wording"].items()
+                   if name not in ("source", "W8_when")}
+        for name in WORDING_RULES + ("W8_when",):
+            text = self.overlay["outputs"]["wording"].get(name)
+            if not isinstance(text, str) or not text.strip() or text != text.strip():
+                raise GeneratorError("outputs.wording.{0} must be a text without surrounding spaces".format(name))
+        for name, text in wording.items():
+            if name not in WORDING_RULES and (not isinstance(text, str) or not text.strip().endswith(".")):
+                raise GeneratorError("outputs.wording.{0}: a caption sentence of the plug ends with '.'".format(name))
+        return wording
+
+    @staticmethod
+    def has_text(value):
+        """A reason, a note: a text with something in it (never null or a number)."""
+        return isinstance(value, str) and bool(value.strip())
+
+    @staticmethod
+    def rule_sentence(text):
+        """A wording rule as a caption sentence: its words as given, the first
+        letter upper case, a full stop at the end."""
+        return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
+
+    def compose_caption(self, caption, where, used):
+        """The caption text of caption {use, w8_dip}: W1-W7 as sentences, the plug's
+        own sentences, then W8 after outputs.wording.W8_when, with the result's
+        measured-dip columns."""
+        if not isinstance(caption, dict) or set(caption) - CAPTION_ATTRS or "use" not in caption:
+            raise GeneratorError("{0}.caption must be {{use[, w8_dip]}}".format(where))
+        use = caption["use"]
+        wording = self._wording()
+        if not isinstance(use, list) or not use or any(not isinstance(name, str) for name in use) \
+                or len(set(use)) != len(use):
+            raise GeneratorError("{0}.caption.use must list wording ids, each once".format(where))
+        unknown = [name for name in use if name not in wording]
+        if unknown:
+            raise GeneratorError("{0}.caption.use names {1}, which outputs.wording does not have".format(where, unknown))
+        rules = [name for name in use if name in WORDING_RULES]
+        if use[:len(rules)] != sorted(rules, key=WORDING_RULES.index):
+            raise GeneratorError("{0}.caption.use: the rules come first, in the order W1-W8".format(where))
+        dip = caption.get("w8_dip")
+        if ("W8" in use) != (dip is not None):
+            raise GeneratorError("{0}.caption: W8 goes with w8_dip (the measured face dip columns), and only with it".format(where))
+        if dip is not None and (not isinstance(dip, str) or not dip.strip()):
+            raise GeneratorError("{0}.caption.w8_dip must name the columns".format(where))
+        sentences = [self.rule_sentence(wording[name]) if name in WORDING_RULES else wording[name].strip()
+                     for name in use if name != "W8"]
+        if dip is not None:
+            sentences.append("{0}: {1} ({2}).".format(
+                self.rule_sentence(self.overlay["outputs"]["wording"]["W8_when"])[:-1], wording["W8"], dip.strip()))
+        used.update(use)
+        return " ".join(sentences)
+
+    def _result_texts(self, output, where, used):
+        """{label[, first][, caption]} of an output: how the shell names, places and
+        explains it (A9)."""
+        label = output.get("label")
+        if not isinstance(label, str) or not label.strip() or label != label.strip() \
+                or len(label.splitlines()) != 1 or len(label) > MAX_OUTPUT_LABEL:
+            raise GeneratorError(
+                "{0}: label must be one line of at most {1} characters, without surrounding spaces "
+                "(A9), got {2!r}".format(where, MAX_OUTPUT_LABEL, label))
+        texts = {"label": label}
+        if "first" in output:
+            if not isinstance(output["first"], bool):
+                raise GeneratorError("{0}: first must be true or false".format(where))
+            texts["first"] = output["first"]
+        else:
+            texts["first"] = False
+        if "caption" in output:
+            texts["caption"] = self.compose_caption(output["caption"], where, used)
+        return texts
+
+    def _computed_by_every_run(self):
+        """{action: the stages every run of it computes} (outputs.computed_by_every_run)."""
+        spec = self.overlay["outputs"]["computed_by_every_run"]
+        where = "outputs.computed_by_every_run"
+        if set(spec) != set(RUN_ACTIONS) | {"reason"} or not self.has_text(spec.get("reason")):
+            raise GeneratorError("{0} must give the stages of {1}, with its reason".format(where, " and ".join(RUN_ACTIONS)))
+        computed = {}
+        for action in RUN_ACTIONS:
+            stages = spec[action]
+            if not isinstance(stages, list) or any(stage not in self.stages for stage in stages):
+                raise GeneratorError("{0}.{1} must list stages of the engine interface".format(where, action))
+            computed[action] = set(stages)
+        return computed
+
+    def _always_written(self, path):
+        """True when the interface writes *path* whenever its folder is written: an
+        entry with no requires, no data condition, not partial and not LAS, or entries
+        that differ only by both values of one boolean key (06 default / legacy)."""
+        whens = [item.get("when") or {} for _folder, item in self.ei_files[path]]
+        plain = [when for when in whens if when.get("data") is None and not when.get("partial") and not when.get("las")]
+        if len(plain) != len(whens):
+            return False
+        if any(not when.get("requires") for when in plain):
+            return True
+        names = {tuple(sorted(when["requires"])) for when in plain}
+        if len(names) != 1 or len(next(iter(names))) != 1:
+            return False
+        (name,) = next(iter(names))
+        return {when["requires"][name] for when in plain} == {True, False}
+
+    def _folder_stage(self, path):
+        """'.' for the run root, the stage a stage folder belongs to, else None
+        (analysis/: written only after a computed 04 with stereonets on)."""
+        folder = self.ei_files[path][0][0]
+        if folder == ".":
+            return "."
+        head = folder.split("/")[0]
+        return head if head in self.stages else None
+
+    def _optional(self, output, computed):
+        """{action: optional} for the shell (A9): see the module docstring."""
+        conditional = any(name in output for name in ("only_when", "skip_on_redo_when_resumed_has", "skip_when_present"))
+        folders = {self._folder_stage(path) for path in output["files"] if self._always_written(path)}
+        optional = {}
+        for action in RUN_ACTIONS:
+            sure = "." in folders or bool(folders & computed[action]) or set(self.stages) <= folders
+            optional[action] = conditional or not sure
+        return optional
+
+    def _adapter_outputs(self, used):
+        """outputs.adapter_keys: outputs the adapter writes itself on every success
+        (never optional), each named by a constant of adapter.py."""
+        named = {value for value in vars(self.adapter).values() if isinstance(value, str)}
+        entries = []
+        for key, spec in self.overlay["outputs"]["adapter_keys"].items():
+            where = "outputs.adapter_keys.{0}".format(key)
+            if set(spec) - ADAPTER_OUTPUT_ATTRS:
+                raise GeneratorError("{0} has unknown attribute(s) {1}".format(where, sorted(set(spec) - ADAPTER_OUTPUT_ATTRS)))
+            if spec["type"] not in OUTPUT_TYPES:
+                raise GeneratorError("{0}: type {1!r} is not one of the shell's {2}".format(where, spec["type"], OUTPUT_TYPES))
+            if key in self.overlay["outputs"]["keys"] or key not in named:
+                raise GeneratorError("{0}: not a key adapter.py writes itself (no constant of adapter.py names it), "
+                                     "or one outputs.keys registers".format(where))
+            if not isinstance(spec["action"], str) or spec["action"] in RUN_ACTIONS or not spec["action"].strip():
+                raise GeneratorError("{0}: action must name the action that writes it (not {1})".format(where, RUN_ACTIONS))
+            if not self.has_text(spec["reason"]):
+                raise GeneratorError("{0} needs its reason".format(where))
+            entry = {"key": key, "type": spec["type"], "action": spec["action"]}
+            entry.update(self._result_texts(spec, where, used))
+            entry["optional"] = False
+            entries.append(entry)
+        return entries
+
+    def build_progress(self):
+        """form_table.json 'progress': the manifest progress block (A8) and the
+        actions that declare it - the overlay's file, slot map and terminal states,
+        checked against EI progress; schema and stages read from EI."""
+        spec = self.overlay["progress_block"]
+        where = "progress_block"
+        ei = self.ei["progress"]
+        if set(spec) - PROGRESS_ATTRS:
+            raise GeneratorError("{0} has unknown attribute(s) {1}".format(where, sorted(set(spec) - PROGRESS_ATTRS)))
+        actions = spec["actions"]
+        if not isinstance(actions, list) or not actions or any(not isinstance(a, str) for a in actions) \
+                or len(set(actions)) != len(actions) \
+                or any(action not in RUN_ACTIONS for action in actions):
+            raise GeneratorError("{0}.actions must list actions of {1}, each once".format(where, RUN_ACTIONS))
+        pattern = spec["file"]
+        parts = pattern.split("/") if isinstance(pattern, str) else []
+        if len(parts) != 2 or parts[0] != "*" or parts[1] != ei["file"] or not self.has_text(spec["file_reason"]):
+            raise GeneratorError(
+                "{0}.file must be \"*/{1}\" - the engine's progress file (EI progress.file) at the root of the native "
+                "run folder, one folder below the job's - with its file_reason".format(where, ei["file"]))
+        switch = self.by_path.get("progress.file")
+        if switch is None or switch.get("default") is not True \
+                or self.overlay["keys"].get("progress.file", {}).get("place") != "adapter":
+            raise GeneratorError(
+                "{0}: the engine writes {1} only with progress.file true - its interface default must be true "
+                "and the plug must never write it (keys.progress.file place 'adapter')".format(where, ei["file"]))
+        names = [key["name"] for key in ei["keys"]]
+        fields = spec["fields"]
+        if not isinstance(fields, dict) or "state" not in fields:
+            raise GeneratorError("{0}.fields must map the slot 'state'".format(where))
+        unknown = [slot for slot in fields if slot not in PROGRESS_SLOTS]
+        if unknown:
+            raise GeneratorError("{0}.fields: {1} is not a display slot of the shell {2}".format(where, unknown, PROGRESS_SLOTS))
+        foreign = [value for value in fields.values() if value not in names]
+        if foreign:
+            raise GeneratorError("{0}.fields: {1} is not a key of the engine's progress file (EI progress.keys)".format(
+                where, foreign))
+        if len(set(fields.values())) != len(fields):
+            raise GeneratorError("{0}.fields: a key of the progress file is mapped twice".format(where))
+        terminal = spec["terminal"]
+        if not isinstance(terminal, list) or not terminal or any(not isinstance(s, str) for s in terminal) \
+                or len(set(terminal)) != len(terminal) or any(state not in ei["states"] for state in terminal) \
+                or not self.has_text(spec["terminal_reason"]):
+            raise GeneratorError("{0}.terminal must list states of EI progress.states {1}, each once, with its "
+                                 "terminal_reason".format(where, ei["states"]))
+        block = {"file": pattern, "schema": ei["schema"],
+                 "fields": {slot: fields[slot] for slot in PROGRESS_SLOTS if slot in fields},
+                 "terminal": list(terminal), "stages": list(self.stages)}
+        self.progress = {"actions": list(actions), "block": block}
 
     # -- visibility -------------------------------------------------------------------- #
 
@@ -1532,8 +1823,9 @@ class Builder:
         self.ordered = ordered
 
     @staticmethod
-    def _public(record):
-        """The field as the shell's params schema v2 reads it."""
+    def _public(record, marks=True):
+        """The field as the shell's params schema v2 reads it; *marks* = with its
+        required mark (A13), which only the run form carries."""
         row = {"key": record["key"], "label": record["label"], "type": record["type"],
                "default": record["default"]}
         if record["type"] == "choice":
@@ -1546,6 +1838,10 @@ class Builder:
         if record.get("visible_when") is not None:
             row["visible_when"] = record["visible_when"]
         row["help"] = record["help"]
+        if marks and record.get("required"):
+            row["required"] = record["required"]
+            if record.get("required_note"):
+                row["required_note"] = record["required_note"]
         if record.get("group"):
             row["group"] = record["group"]
         if record.get("collapsed"):
@@ -1629,6 +1925,8 @@ class Builder:
             "entries": [self.entries[key["path"]] for key in self.keys if key["path"] in self.entries],
             "launch": self.launch,
             "outputs": self.outputs,
+            "adapter_outputs": self.adapter_outputs,
+            "progress": self.progress,
             "preflight": self.build_preflight(),
         }
 
@@ -1744,14 +2042,14 @@ class Builder:
         writers over its whole form (adapter.with_table: a copy of the adapter
         that reads the table just built), with a placeholder reference point
         where the preset leaves that operator's field empty. That run (the
-        run action, every other field at its default, no batch mode) may not
+        run action, every other field at its default, not unattended) may not
         be refused before launch, and every key the preset's example config or
         'set' gives is sent with that value - or left out where leaving it out
         is the engine default (never for a presence-sensitive key, whose
         absence is not its default, unless the value is a null that counts as
         absent). orientation.reference is not compared while the placeholder
         stands in: what it writes then is the operator's point, not the
-        preset's. Batch mode and the reference stay the operator's choices,
+        preset's. 'Run unattended' and the reference stay the operator's choices,
         with their own refusals. This also covers what the earlier checks
         cannot see: a hidden field that is written all the same, a control's
         or a reference mode's writes, the gates of the 'ask' box and of a
@@ -1805,6 +2103,7 @@ class Builder:
         self.check_presets_send_their_configs()
         self.layout()
         self.build_outputs()
+        self.build_progress()
         self.build_table()
         self.check_presets_with_the_writers()
         return self
@@ -1813,6 +2112,7 @@ class Builder:
 
     def files(self):
         run = [self._public(record) for record in self.ordered]
+        redo_run = [self._public(record, marks=False) for record in self.ordered]
         own = []
         for field in self.action_fields:
             given = {key: value for key, value in field.items() if key != "action" and value is not None}
@@ -1820,7 +2120,7 @@ class Builder:
                                                        "choice_labels", "help") if name in given})
         return {
             "params_run.json": dump_fields(run).encode("utf-8"),
-            "params_redo.json": dump_fields(own + run).replace("\n", "\r\n").encode("utf-8"),
+            "params_redo.json": dump_fields(own + redo_run).replace("\n", "\r\n").encode("utf-8"),
             "params_stereonets.json": dump_fields([]).encode("utf-8"),
             "presets_run.json": (json.dumps(self.presets, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
             "form_table.json": dump_table(self.table).encode("utf-8"),
@@ -1853,6 +2153,16 @@ class Builder:
         lines += ["- {0}: {1}".format(path, widget) for path, widget in self.report["widgets"]]
         lines += ["", "## Labels derived from the key name ({0})".format(len(self.report["derived_labels"])), ""]
         lines += ["- {0}: {1}".format(path, label) for path, label in self.report["derived_labels"]]
+        lines += ["", "## Results (label, Key results, optional per action, caption)", "",
+                  "| output | label | first | optional run | optional redo | caption |", "|---|---|---|---|---|---|"]
+        for entry in self.outputs:
+            lines.append("| {0} | {1} | {2} | {3} | {4} | {5} |".format(
+                entry["key"], entry["label"], "yes" if entry["first"] else "", entry["optional"]["run"],
+                entry["optional"]["redo_stage"], entry.get("caption", "")))
+        for entry in self.adapter_outputs:
+            lines.append("| {0} ({1}) | {2} | {3} | {4} | {4} | {5} |".format(
+                entry["key"], entry["action"], entry["label"], "yes" if entry["first"] else "", entry["optional"],
+                entry.get("caption", "")))
         return "\n".join(lines) + "\n"
 
 
@@ -1870,7 +2180,7 @@ def dump_table(table):
     for name in names:
         value = table[name]
         comma = "" if name == names[-1] else ","
-        if name in ("entries", "controls", "stage_rules", "outputs") and value:
+        if name in ("entries", "controls", "stage_rules", "outputs", "adapter_outputs") and value:
             out.append(" {0}: [".format(line(name)))
             out.extend("  {0}{1}".format(line(item), "" if item is value[-1] else ",") for item in value)
             out.append(" ]" + comma)
