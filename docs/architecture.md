@@ -702,8 +702,10 @@ use them; every existing params file loads and behaves as before).
   through the same check.
 * **The widget**: a small table, one row per record, the column labels as
   headers (their tooltips give the label and the bounds); the columns share
-  the width while every label fits, else they take their labels' width and
-  the table scrolls sideways itself. Add row, Remove row, Move up, Move
+  the width equally while every label fits in an equal share, else each
+  takes its label's width - the last one filling what is left - and the
+  table scrolls sideways itself when even that does not fit, so a label is
+  never cut. Add row, Remove row, Move up, Move
   down. Cells are edited in place: as one types, a text the column cannot
   take turns the editor's text red and the message line under the table
   says why; once entered, such a cell is tinted red with the reason in its
@@ -730,8 +732,10 @@ use them; every existing params file loads and behaves as before).
   a line break around it is taken), its label beside it. A box whose text is
   not a number yet, or lies outside its bounds, shows its text in red with
   the reason in its tooltip. **Browse** (when declared) picks a file, reads
-  at most its first 64 KB (UTF-8, UTF-16 with its BOM, else the locale's
-  encoding; a line cut by the 64 KB limit is never used), skips the lines
+  at most its first 64 KB (UTF-8 with or without its BOM, UTF-16 with its
+  BOM, else the locale's encoding; a line cut by the 64 KB limit is never
+  used - lines end at LF or CR - and in a single line longer than that only
+  the cut word is left out), skips the lines
   whose first word is not a number ('X,Y,Z', '3D point', '# station';
   Mohammad, 2026-11-25) and takes the first `count` numbers of the first
   line whose first word is one (separators: commas, semicolons, tabs,
@@ -757,10 +761,12 @@ use them; every existing params file loads and behaves as before).
   (Mohammad, 2026-11-25).
 * **Within a session** a rebuild of the form (a job ending, another action
   and back) shows every cell and box exactly as typed - a row still being
-  filled, a partial tuple, a bad cell - like the half-typed entries of the
-  other list fields (A5), and does not count them as settings that were no
-  longer valid. Across a restart the remembered value goes through the
-  field's check (below). Presets (A4), "(modified)", the
+  filled, a cell whose editor is still open, a partial tuple, a bad cell -
+  like the half-typed entries of the other list fields (A5), and does not
+  count them as settings that were no longer valid; if the params file
+  changed meanwhile so that they no longer fit (a column or a box less),
+  the field falls back and the note counts it. Across a restart the
+  remembered value goes through the field's check (below). Presets (A4), "(modified)", the
   remembered form (A5: what the widgets hold is remembered; a value that no
   longer passes falls back on restore) and A13 (`required` true or
   "confirm": the red label with " *", the 1 px border - over a table, or
