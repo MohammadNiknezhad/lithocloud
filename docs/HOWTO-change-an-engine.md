@@ -179,6 +179,20 @@ half-written file just keeps the last display. On Windows `os.replace` can
 fail for a moment while the studio reads the file: retry briefly or skip
 that write. The `_demo` engine's `progress` action is a working example.
 
+A text slot can also be **composed** from several keys (`step`, `sub` and
+`detail` only): give a list of templates instead of one key. A template is
+shown only when every key it names in braces is present and not null, and
+the shown ones are joined by one space:
+
+```yaml
+      fields: {state: state, step: task,
+               sub: ["{method}", "K={K}", "({k_index} of {k_total})"]}
+```
+
+`{"task": "joint sets", "method": "watson", "K": 3, "k_index": 2, "k_total":
+5}` then reads "joint sets · watson K=3 (2 of 5)"; outside the K loop, with
+those keys null, only the task shows.
+
 ## Marking a field as required (amendment A13, 2026-11-24)
 
 In the params file (version 2), a field the run cannot do without gets
@@ -195,8 +209,42 @@ Run anyway).
  "required_note": "It names this run's summary; leave it empty for a quick test."}
 ```
 
-Only fields that can be empty may be required: `str` and the list types
-(`edge_list`, `xyz_list`, `indexed_xyz_list`); a number, a tick box or a
-choice always holds a value and is refused. A field hidden by
+Only fields that can be empty may be required: `str`, the list types
+(`edge_list`, `xyz_list`, `indexed_xyz_list`) and the A10 types
+(`record_list`, `number_tuple`); a number, a tick box or a choice always
+holds a value and is refused. A field hidden by
 `visible_when` is never required. The engine's own checks still run - the
 shell only stops the obvious omissions.
+
+## Rows of numbers and number tuples (amendment A10, 2026-11-25)
+
+Two field types for values that are not one number or one text (params file
+version 2). **Rows of named numbers** - a table the operator fills in place:
+
+```json
+{"key": "sets", "label": "Excluded sets", "type": "record_list", "default": [],
+ "columns": [
+   {"key": "id", "label": "Set", "type": "int", "min": 0, "optional": true},
+   {"key": "dip", "label": "Dip (deg)", "type": "float", "min": 0, "max": 90},
+   {"key": "dip_direction", "label": "Dip direction (deg)", "type": "float",
+    "min": 0, "max": 360, "max_exclusive": true}]}
+```
+
+The engine receives a list of objects, e.g. `[{"id": 3, "dip": 62.0,
+"dip_direction": 135.0}, {"dip": 10.5, "dip_direction": 300.0}]` - an
+optional cell left empty is simply absent from its row. `min_exclusive` /
+`max_exclusive` make a bound exclusive.
+
+**Two or three numbers** in boxes of their own, which may all stay empty:
+
+```json
+{"key": "point", "label": "Reference point", "type": "number_tuple", "default": null,
+ "count": 3, "labels": ["E", "N", "Z"], "browse": true}
+```
+
+The engine receives `[607760.5, 5047840.25, -10.0]`, or `null` when every
+box is empty; some boxes filled and others empty never reaches it (Run names
+the empty boxes). `min` / `max` are one number for every box or a list with
+one per box; `browse: true` adds Browse..., which reads the first numbers of
+the first line of a small text file that starts with a number. Both types
+check presets and defaults the same way, and both can be `required`.

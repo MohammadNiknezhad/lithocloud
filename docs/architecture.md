@@ -575,6 +575,22 @@ progress:
   was never read, has no such line.
 * `set_waiting(text | None)` on the display replaces the bar with a text -
   the hook for a later driven mode while a question waits.
+* **Composed text slots (session V7, 2026-11-25).** `step`, `sub` and
+  `detail` may name one key, as above, or give a list of templates:
+
+  ```yaml
+      sub: ["{method}", "K={K}", "({k_index} of {k_total})"]
+  ```
+
+  Each template names one or more keys of the file in braces. It is
+  rendered only when every key it names is present and not null; the values
+  are inserted as written; the rendered templates are joined by one space,
+  and nothing rendered means no text (`{"method": "watson", "K": 3,
+  "k_index": 2, "k_total": 5}` reads "watson K=3 (2 of 5)"; with `K` null,
+  "watson (2 of 5)"). A template that is not a text, names no key, has
+  unbalanced braces or an empty key is a manifest error naming the slot; a
+  list on any other slot is refused. The single-key form is unchanged and
+  keeps the value as the file has it.
 
 Code: `core/progress.py`, `core/manifest.py`, `ui/progress_display.py`,
 `ui/job_panel.py`, `ui/main_window.py`. The `_demo` engine's `progress`
@@ -602,8 +618,9 @@ and Run checks them first.
   `required_note` goes with `"confirm"` only: one non-empty sentence saying
   why the field is needed and when it may stay empty.
 * `required` is allowed on the types whose value can be empty: `str` (empty
-  = blank after trimming) and the list types `edge_list`, `xyz_list`,
-  `indexed_xyz_list` (empty = no row). It is refused on `bool`, `choice`,
+  = blank after trimming), the list types `edge_list`, `xyz_list`,
+  `indexed_xyz_list` (empty = no row) and, since A10 (2026-11-25),
+  `record_list` (no row) and `number_tuple` (every box empty: null). It is refused on `bool`, `choice`,
   `float` and `int`, whose widgets always hold a value. Every refusal names
   the field. A hidden field - `visible_when` false, or inside a hidden chain
   - is never required. Input slots keep their own rule.
@@ -633,3 +650,106 @@ and Run checks them first.
 
 Code: `core/params.py`, `ui/param_form.py`, `ui/engine_panel.py`,
 `ui/palette.py`. The `_demo` engine's `progress` action shows all four cases.
+
+## 22. Amendment A10 (2026-11-25) — record rows and number tuples
+
+**Problem.** Two kinds of value had no field of their own: rows of named
+numbers (a set's id, dip and dip direction; families with a tolerance) and a
+point of two or three numbers (a reference point, a face's dip and dip
+direction). Engines typed them as text, which nothing checked before the
+engine ran, and a spin box cannot be empty, so "no point given" could not be
+told from "0, 0, 0".
+
+**Decision (spec `docs/specs/engine-geohazard-v2.md` §2.5, session V7).** Two
+field types, engine-neutral, params schema v2 (additive: a v1 file cannot
+use them; every existing params file loads and behaves as before).
+
+**Schema.**
+
+```json
+{"key": "sets", "label": "Excluded sets", "type": "record_list", "default": [],
+ "columns": [
+   {"key": "id", "label": "Set", "type": "int", "min": 0, "optional": true},
+   {"key": "dip", "label": "Dip (deg)", "type": "float", "min": 0, "max": 90},
+   {"key": "dip_direction", "label": "Dip direction (deg)", "type": "float",
+    "min": 0, "max": 360, "max_exclusive": true}]}
+{"key": "point", "label": "Reference point", "type": "number_tuple", "default": null,
+ "count": 3, "labels": ["E", "N", "Z"], "browse": true}
+{"key": "face", "label": "Face", "type": "number_tuple", "default": null,
+ "count": 2, "labels": ["Dip", "Dip direction"], "min": 0, "max": [90, 360]}
+```
+
+**`record_list`.**
+
+* `columns`: at least one, keys unique; each column has a `key`, a `label`
+  and a `type` (`int` or `float`), and may have `min` / `max` (inclusive,
+  finite numbers), `min_exclusive` / `max_exclusive` (flags that make that
+  bound exclusive - each needs its bound; Mohammad, 2026-11-25) and
+  `optional: true`. A refusal names the field and the column (an unknown
+  column type, a duplicate key, a missing label, a bound that is not a
+  number, bounds that leave no number, a flag without its bound).
+* The value is a list of objects, one per row, holding the columns' numbers;
+  an optional column left empty is absent from that row's object. The empty
+  list is a value, and the field's "empty" for A13.
+* The check (core, no Qt): a list of objects; every non-optional column
+  present; no unknown key; each number of its column's type (an int column
+  refuses 1.5 and 2.0; a float column accepts 1, as 1.0), finite and inside
+  its bounds. A message names the field (its label), the row counted from 1
+  and the column's label: "Excluded sets: row 2, Dip: 95.0 is above the
+  maximum 90". The `default`, a preset's values and the remembered form go
+  through the same check.
+* **The widget**: a small table, one row per record, the column labels as
+  headers (their tooltips give the bounds); Add row, Remove row, Move up,
+  Move down. Cells are edited in place: as one types, a text the column
+  cannot take turns the editor's text red and the message line under the
+  table says why; once entered, such a cell is tinted red with the reason in
+  its tooltip. An empty optional cell shows the placeholder "–". Tab moves
+  across the cells; Enter in the last row adds a row. The `help` text is a
+  hint under the table.
+
+**`number_tuple`.**
+
+* `count` (2 or 3), `labels` (one per box), optional `min` / `max` (one
+  number for every box, or a list with one per box; inclusive) and
+  `browse: true`. A refusal names the field (a count other than 2 or 3,
+  labels of the wrong length, a bound that is not a number, min above max
+  for a box).
+* The value is a list of `count` numbers, or null when every box is empty -
+  null is its "empty" for A13. Some boxes filled and others empty is refused,
+  naming the field and the empty boxes: "Reference point: fill all 3 boxes
+  (E, N, Z) or none - N is empty"; a bad number names the box: "Face: Dip:
+  95.0 is above the maximum 90".
+* **The widget**: one line edit per box with a numeric validator (the C
+  locale, so the decimal point is always '.'; a box can be empty - no spin
+  boxes), its label beside it. A box whose text is not a number yet, or lies
+  outside its bounds, shows its text in red with the reason in its tooltip.
+  **Browse** (when declared) picks a file, reads at most its first 64 KB,
+  skips the lines that do not start with a number and takes the first
+  `count` numbers of the first line that does (separators: commas,
+  semicolons, tabs, spaces); a file that cannot be read, or a first numeric
+  line with too few numbers, gets one line of explanation and changes
+  nothing. Like every field, its `help` is the tooltip.
+
+**Both types.**
+
+* **Run**: a bad or missing cell, or a partial tuple, is a params error, as
+  for any field: the status line names the field (row and column, or the
+  boxes), the field's group opens, the form scrolls to it and the first such
+  cell or box gets the focus; in a table the empty cells a row needs are then
+  marked too. The order of the checks is unchanged: inputs, the params
+  check, then A13.
+* `visible_when` and groups work as for any field (neither type can control
+  visibility); a hidden value is kept. Presets (A4), "(modified)", the
+  remembered form (A5: what the widgets hold is remembered; a value that no
+  longer passes falls back on restore) and A13 (`required` true or
+  "confirm": the red label with " *", the 1 px border - over a table, or
+  around the boxes - and the Run rule) apply to both.
+* **Layout**: the buttons and the boxes sit on one line on a wide panel and
+  wrap onto further lines on a narrow one (`ui/flow_layout.py`), so the A2
+  policy holds - no clipped label, no form scrolling sideways (the label
+  probe checks it at the three scale factors and four widths).
+
+Code: `core/params.py` (`RecordColumn`, the checks), `ui/record_list_widget.py`,
+`ui/number_tuple_widget.py`, `ui/flow_layout.py`, `ui/param_form.py`,
+`ui/engine_panel.py`. The `_demo` engine's `fields` action shows both types,
+one of them required, with a preset that sets them.
