@@ -5,7 +5,9 @@
 # console path and (A9, 2026-11-24) the result list and the Results view:
 # output labels, captions, key results, an optional output, and one file of
 # each kind a viewer handles; (A8) a progress file with a composed sub text;
-# (A10, 2026-11-25) record rows and number tuples - with zero science logic.
+# (A10, 2026-11-25) record rows and number tuples; (A11, 2026-11-25) the
+# engine's own check before a run, the config view and an import - with zero
+# science logic.
 id: demo
 name: Demo Engine (dev only)
 version: 0.1.0
@@ -139,6 +141,30 @@ actions:
         caption: The rows and the tuples exactly as the engine received them in params.json.
     params: params_fields.json
     presets: presets_fields.json
+  - id: check
+    label: Check before running, preview and import (A11)
+    description: >
+      Runs like 'Sleep, print progress, write a CSV', after the engine's own
+      check: an empty Message is an error, the 'Slow, then crash' preset's
+      crash mode a two-line error; more than 1000 CSV rows a warning with a
+      one-click fix, more than 100 progress steps a warning whose fix the
+      form refuses, more than 10 s a warning without a fix. Preview config
+      shows demo_config.json; Import... reads one back.
+    interactive: false
+    inputs:
+      - {key: previous, type: table, optional: true}
+    outputs:
+      - key: stats
+        type: table
+        label: Statistics table
+        caption: One row per CSV row - the row number and its square.
+        first: true
+    params: params_run.json
+    presets: presets_run.json
+    # A11 (2026-11-25): the engine's own check and its reader of a config
+    # file; the other demo actions declare neither, and Run starts them at once
+    preflight: "{python} demo_engine.py preflight --params {params_file} --out {run_dir}"
+    import_config: "{python} demo_engine.py import --json {json_file} --out {run_dir}"
 run:
   # --previous={...} (embedded style) so an omitted optional input leaves no
   # dangling flag: the engine receives --previous= and treats empty as absent.

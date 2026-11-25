@@ -4,7 +4,9 @@ Sleeps, prints progress lines, writes a small CSV, and demonstrates the
 outputs.json contract the shell registers artifacts from. Its 'results'
 action writes one file of each kind the Results view shows (A9); 'progress'
 writes a progress file (A8); 'fields' echoes record rows and number tuples
-(A10). Stdlib only: this file must run under any Python the studio hands it.
+(A10); 'check' runs like 'run' after the engine's own check, whose
+'preflight' and 'import' commands are here too (A11). Stdlib only: this file
+must run under any Python the studio hands it.
 
 Called by the studio as (see engine.yaml):
 
@@ -303,18 +305,111 @@ def action_fields(run_dir: Path, params: dict, previous: str) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# A11 (2026-11-25): the engine's own check before a run and its reader of a
+# config file. The studio runs these itself, each in a fresh folder (--out),
+# and reads back preflight.json / import.json; they always exit 0 once that
+# file is written - an error is said inside it. Printed text stays ASCII: a
+# piped stdout on Windows is not UTF-8.
+# --------------------------------------------------------------------------- #
+
+CONFIG_NAME = "demo_config.json"
+
+
+def write_answer(out: Path, name: str, data: dict) -> None:
+    with open(out / name, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+
+
+def preflight(out: Path, params: dict) -> int:
+    """The demo's check, depending on the form: errors, warnings (with and
+    without a fix), notes, and the config a run would get."""
+    errors, warnings = [], []
+    message = params.get("message", "")
+    rows, steps, seconds = int(params["rows"]), int(params["steps"]), float(params["seconds"])
+    if not message.strip():
+        errors.append("Message is empty - the first line of stats.csv needs it.")
+    if params.get("mode") == "crash":
+        errors.append("Mode 'crash' stops the run halfway on purpose:\n"
+                      "    no outputs.json is written and nothing registers.\n"
+                      "    Choose another preset to run this action.")
+    if rows > 1000:
+        warnings.append({"text": "stats.csv would have {0} rows; the grid shows the first ones.".format(rows),
+                         "fix": {"label": "Use 1000 rows", "set": {"rows": 1000}}})
+    if steps > 100:
+        # an engine's fix the form refuses: the studio shows it "not offered"
+        warnings.append({"text": "{0} progress lines would flood the log.".format(steps),
+                         "fix": {"label": "Print none", "set": {"steps": 0}}})
+    if seconds > 10:
+        warnings.append({"text": "The run would sleep {0:g} s; the demo usually takes 3 s.".format(seconds)})
+    config = {
+        "demo_config": 1,
+        "message": message,
+        "rows": rows,
+        "steps": steps,
+        "seconds": seconds,
+        "mode": params.get("mode", "normal"),
+        "note": "D\u00e9mo \u2013 \u00fcn\u00efcode \u2713 (written as UTF-8, exported byte for byte)",
+    }
+    with open(out / CONFIG_NAME, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(config, handle, indent=4, ensure_ascii=False)
+        handle.write("\n")
+    write_answer(out, "preflight.json", {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "notes": ["Would write {0} rows in {1:g} s, {2} progress lines.".format(rows, seconds, steps)],
+        "config_file": CONFIG_NAME,
+    })
+    print("demo (preflight): {0} error(s), {1} warning(s)".format(len(errors), len(warnings)), flush=True)
+    return 0
+
+
+def import_config(out: Path, json_file: str) -> int:
+    """Read a demo config (as Preview config exports it) back into form
+    values; refuse anything else with a message."""
+    name = Path(json_file).name
+    try:
+        with open(json_file, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        write_answer(out, "import.json", {"error": "{0} is not a JSON file the demo can read:\n    {1}".format(
+            name, exc)})
+        return 0
+    if not isinstance(data, dict) or data.get("demo_config") != 1:
+        write_answer(out, "import.json", {"error": "{0} is not a demo config - it has no \"demo_config\": 1.\n"
+                                                    "Export one with Preview config first.".format(name)})
+        return 0
+    values = {key: data[key] for key in ("message", "rows", "steps", "seconds") if key in data}
+    write_answer(out, "import.json", {"values": values, "notes": [
+        "Read {0} values from {1}.".format(len(values), name),
+        "'mode' is not read from a config file; it keeps its default.",
+    ]})
+    print("demo (import): {0} value(s)".format(len(values)), flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["run", "ask", "results", "progress", "fields"])
-    parser.add_argument("--params", required=True)
+    parser.add_argument(
+        "action", choices=["run", "ask", "results", "progress", "fields", "check", "preflight", "import"]
+    )
+    parser.add_argument("--params", default="")
+    parser.add_argument("--json", default="")
     parser.add_argument("--out", required=True)
     parser.add_argument("--previous", default="")
     args = parser.parse_args(argv)
 
     run_dir = Path(args.out)
+    if args.action == "import":
+        return import_config(run_dir, args.json)
+    if not args.params:
+        parser.error("--params is required for {0}".format(args.action))
     params = load_params(args.params)
 
-    if args.action == "run":
+    if args.action == "preflight":
+        return preflight(run_dir, params)
+    if args.action in ("run", "check"):
         return action_run(run_dir, params, args.previous)
     if args.action == "results":
         return action_results(run_dir, params, args.previous)

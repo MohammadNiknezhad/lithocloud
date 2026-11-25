@@ -27,7 +27,8 @@ def demo(repo_root: Path):
 
 def test_only_the_progress_action_declares_a_block(demo) -> None:
     assert demo.action("progress").progress is not None
-    assert [a.id for a in demo.actions if a.progress is None] == ["run", "ask", "results", "fields"]   # V7: 'fields'
+    assert [a.id for a in demo.actions if a.progress is None] == [
+        "run", "ask", "results", "fields", "check"]                   # V7: 'fields', V8: 'check'
     spec = demo.action("progress").progress
     assert spec.stages == ("prepare", "count", "search", "write")
     assert spec.terminal == ("finished", "failed")
