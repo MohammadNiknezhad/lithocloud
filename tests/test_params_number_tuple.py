@@ -102,7 +102,8 @@ def test_its_keys_belong_to_number_tuple_only() -> None:
     for name, value in (("count", 3), ("labels", ["a", "b"]), ("browse", True)):
         message = refusal({"key": "x", "label": "X", "type": "str", "default": "", name: value})
         assert "{0!r} is only allowed for type 'number_tuple'".format(name) in message
-    assert "'min'/'max' are only allowed for 'float', 'int' and 'number_tuple'" in refusal(
+    # the wording of before A10 stays the start of the message (tests elsewhere match it)
+    assert "'min'/'max' are only allowed for 'float' and 'int' (and, per box, for 'number_tuple')" in refusal(
         {"key": "x", "label": "X", "type": "str", "default": "", "min": 0})
 
 
@@ -175,3 +176,19 @@ def test_the_remembered_form_keeps_a_tuple_and_drops_a_partial_one() -> None:
     assert restore_values(spec(), {"ref": [1.0, 2.0, 3.0]}) == ({"ref": [1.0, 2.0, 3.0]}, 0)
     assert restore_values(spec(), {"ref": None}) == ({"ref": None}, 0)
     assert restore_values(spec(), {"ref": [1.0, None, None]}) == ({"ref": None}, 1)
+
+
+# -- review fixes -------------------------------------------------------------------- #
+
+
+def test_a_count_must_be_a_whole_number() -> None:
+    """Review CORE-3: 2.0 == 2 in Python, and (bound,) * 2.0 raised TypeError."""
+    assert "'count' must be 2 or 3 (the number of boxes), got 2.0" in refusal(
+        field(count=2.0, labels=["a", "b"], min=0))
+
+
+def test_a_number_too_large_for_a_float_is_a_named_refusal() -> None:
+    """Review CORE-2: math.isfinite(10 ** 400) raises OverflowError."""
+    huge = 10 ** 400
+    assert check_refusal([huge, 1, 2]) == "Reference point: E: the number is too large"
+    assert "'min' must be a number (for every box)" in refusal(field(min=huge))

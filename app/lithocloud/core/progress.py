@@ -295,8 +295,10 @@ class ProgressSpec:
 
 @dataclass(frozen=True)
 class ProgressSnapshot:
-    """One good reading: each mapped slot's value as the file wrote it (None
-    when the key is absent)."""
+    """One good reading: each slot mapped to one key holds the value as the
+    file wrote it (None when the key is absent); a composed slot (step / sub /
+    detail given as a list of templates) holds the rendered text, or None
+    when no template rendered (review PROG-2)."""
 
     values: Mapping[str, Any] = field(default_factory=dict)
     path: Path | None = None

@@ -170,6 +170,18 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _is_finite(value: Any) -> bool:
+    """A number a float can hold: never NaN or infinite, and never an int too
+    large for a float (math.isfinite would raise OverflowError on it -
+    review CORE-2)."""
+    if not _is_number(value):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 @dataclass(frozen=True)
 class RecordColumn:
     """One column of a ``record_list`` field (amendment A10, 2026-11-25).
@@ -215,7 +227,7 @@ class RecordColumn:
         bounds = {}
         for name in ("min", "max"):
             bound = data.get(name)
-            if bound is not None and (not _is_number(bound) or not math.isfinite(bound)):
+            if bound is not None and not _is_finite(bound):
                 raise ParamsError("{0}: {1!r} must be a finite number, got {2!r}".format(where, name, bound))
             bounds[name] = bound
         flags = {}
@@ -269,8 +281,8 @@ class RecordColumn:
         whole = self.type == "int"
         if not _is_number(value) or (whole and not isinstance(value, int)):
             return "expected a {0}, got {1!r}".format("whole number" if whole else "number", value)
-        if not math.isfinite(value):
-            return "expected a finite number, got {0!r}".format(value)
+        if not _is_finite(value):
+            return "expected a finite number, got {0!r}".format(value) if isinstance(value, float) else                 "the number is too large"
         if self.min is not None:
             if self.min_exclusive and not value > self.min:
                 return "{0} is not above the minimum {1} (exclusive)".format(value, self.min)
@@ -502,7 +514,8 @@ class ParamField:
         else:
             if ftype not in _NUMERIC and (low is not None or high is not None):
                 raise ParamsError(
-                    "{0}: 'min'/'max' are only allowed for 'float', 'int' and 'number_tuple'".format(where)
+                    "{0}: 'min'/'max' are only allowed for 'float' and 'int' (and, per box, for "
+                    "'number_tuple')".format(where)
                 )
             for name, bound in (("min", low), ("max", high)):
                 if bound is not None and not isinstance(bound, (int, float)):
@@ -739,7 +752,7 @@ def _check_record_list(name: str, columns: Sequence[RecordColumn], value: Any) -
 def _parse_tuple_shape(data: Mapping[str, Any], *, where: str) -> "tuple[int, tuple[str, ...], bool]":
     """A number_tuple's ``count`` (2 or 3), ``labels`` (one per box) and ``browse``."""
     count = data.get("count")
-    if isinstance(count, bool) or count not in TUPLE_COUNTS:
+    if isinstance(count, bool) or not isinstance(count, int) or count not in TUPLE_COUNTS:   # 2.0 too (CORE-3)
         raise ParamsError("{0}: 'count' must be 2 or 3 (the number of boxes), got {1!r}".format(where, count))
     labels = data.get("labels")
     if (
@@ -762,12 +775,12 @@ def _parse_tuple_bounds(low: Any, high: Any, count: int, *, where: str):
     def one(name: str, bound: Any) -> "tuple[Any, ...] | None":
         if bound is None:
             return None
-        if _is_number(bound) and math.isfinite(bound):
+        if _is_finite(bound):
             return (bound,) * count
         if (
             isinstance(bound, list)
             and len(bound) == count
-            and all(_is_number(item) and math.isfinite(item) for item in bound)
+            and all(_is_finite(item) for item in bound)
         ):
             return tuple(bound)
         raise ParamsError(
@@ -810,8 +823,9 @@ def _check_number_tuple(field: "ParamField", value: Any) -> "list[float] | None"
         box = labels[index]
         if not _is_number(item):
             raise ParamsError("{0}: {1}: expected a number, got {2!r}".format(name, box, item))
-        if not math.isfinite(item):
-            raise ParamsError("{0}: {1}: expected a finite number, got {2!r}".format(name, box, item))
+        if not _is_finite(item):
+            problem = "expected a finite number, got {0!r}".format(item) if isinstance(item, float) else                 "the number is too large"
+            raise ParamsError("{0}: {1}: {2}".format(name, box, problem))
         number = float(item)
         if isinstance(field.min, tuple) and field.min[index] is not None and number < field.min[index]:
             raise ParamsError("{0}: {1}: {2} is below the minimum {3}".format(name, box, number, field.min[index]))

@@ -212,3 +212,16 @@ def test_the_remembered_form_keeps_good_rows_and_drops_a_bad_value() -> None:
     rows = [{"id": 2, "dip": 62.0, "dipdir": 135.0, "tol": 10.0}]
     assert restore_values(spec(), {"sets": rows}) == ({"sets": rows}, 0)
     assert restore_values(spec(), {"sets": [{"dip": "x"}]}) == ({"sets": []}, 1)     # falls back, counted
+
+
+# -- review fixes -------------------------------------------------------------------- #
+
+
+def test_a_number_too_large_for_a_float_is_a_named_refusal() -> None:
+    """Review CORE-2: math.isfinite(10 ** 400) raises OverflowError - from a
+    pasted cell, a preset, a bound or a default alike."""
+    huge = 10 ** 400
+    assert check_refusal([{**GOOD, "id": huge}]) == "Excluded sets: row 1, Set: the number is too large"
+    assert check_refusal([{**GOOD, "dip": huge}]) == "Excluded sets: row 1, Dip: the number is too large"
+    assert "'max' must be a finite number" in refusal(field(columns=[{"key": "a", "label": "A", "type": "int",
+                                                                      "max": huge}]))
