@@ -16,7 +16,6 @@ driven mode will call while a question waits.
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
 
 from lithocloud.core import ProgressReader, ProgressSnapshot, ProgressSpec
+from lithocloud.core.progress import as_written
 
 from .elided_label import ElidedLabel
 
@@ -35,18 +35,8 @@ BAR_STEPS = 1_000
 _SEP = "  ·  "
 
 
-def as_written(value: Any) -> str:
-    """A value of the file as text, unchanged: a string as it is, anything
-    else as JSON writes it (numbers, true / false, lists). Never raises."""
-    if isinstance(value, str):
-        return value
-    try:
-        return json.dumps(value, ensure_ascii=False)
-    except Exception:  # noqa: BLE001 - too deep, not JSON: say so plainly
-        try:
-            return str(value)
-        except Exception:  # noqa: BLE001
-            return "(cannot be shown)"
+# as_written - a value of the file as text, unchanged - lives in core.progress
+# since 2026-11-25: the composed text slots render with it there.
 
 
 def format_elapsed(value: Any) -> str:

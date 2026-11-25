@@ -26,6 +26,14 @@ shown as written.
       terminal: [done, error]   # state values after which polling stops
       stages: [prepare, compute, write]   # optional: "stage i of n"
 
+Composed text slots (2026-11-25): ``step``, ``sub`` and ``detail`` may name
+one key (as above) or give a LIST of templates, e.g.
+``sub: ["{variant}", "pass {pass}", "({done} of {total})"]``. Each template
+names one or more keys in braces; it is rendered only when every key it
+names is present and not null, the values inserted as written; the rendered
+templates are joined by one space (nothing rendered = no text). A template
+without a key, with unbalanced braces or an empty key is a manifest error.
+
 The file never decides a run's result - the exit code alone does. A missing,
 partial, unreadable or wrong-schema file keeps the last good reading; the
 reader never raises.
@@ -35,11 +43,13 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath, PurePosixPath
 from typing import Any, Mapping, Sequence
 
 __all__ = [
+    "COMPOSABLE_SLOTS",
     "MAX_PROGRESS_BYTES",
     "POLL_MS_DEFAULT",
     "POLL_MS_MAX",
@@ -49,8 +59,11 @@ __all__ = [
     "ProgressReader",
     "ProgressSnapshot",
     "ProgressSpec",
+    "as_written",
     "find_progress_file",
     "read_snapshot",
+    "render_templates",
+    "template_keys",
 ]
 
 #: The shell's display slots, in the order the block lists them.
@@ -58,6 +71,55 @@ PROGRESS_SLOTS: tuple[str, ...] = (
     "state", "stage", "step", "sub", "fraction", "done", "total", "detail", "elapsed_s", "updated",
 )
 POLL_MS_MIN, POLL_MS_MAX, POLL_MS_DEFAULT = 250, 5_000, 1_000
+#: the text slots that may be composed from a list of templates (2026-11-25)
+COMPOSABLE_SLOTS: tuple[str, ...] = ("step", "sub", "detail")
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+
+
+def as_written(value: Any) -> str:
+    """A value of the file as text, unchanged: a string as it is, anything
+    else as JSON writes it (numbers, true / false, lists). Never raises."""
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except Exception:  # noqa: BLE001 - too deep, not JSON: say so plainly
+        try:
+            return str(value)
+        except Exception:  # noqa: BLE001
+            return "(cannot be shown)"
+
+
+def template_keys(template: Any) -> tuple[str, ...]:
+    """The keys a template names in braces; raises :class:`ProgressError` for
+    a template that is not a text, names no key, has unbalanced braces or an
+    empty key."""
+    if not isinstance(template, str) or not template.strip():
+        raise ProgressError("a template must be a non-empty text, got {0!r}".format(template))
+    keys = []
+    for match in _PLACEHOLDER.finditer(template):
+        key = match.group(1).strip()
+        if not key:
+            raise ProgressError("template {0!r} has an empty key in braces".format(template))
+        keys.append(key)
+    if "{" in _PLACEHOLDER.sub("", template) or "}" in _PLACEHOLDER.sub("", template):
+        raise ProgressError("template {0!r} has unbalanced braces".format(template))
+    if not keys:
+        raise ProgressError(
+            "template {0!r} names no key - put a key of the file in braces, e.g. \"K={{K}}\"".format(template)
+        )
+    return tuple(keys)
+
+
+def render_templates(templates: Sequence[str], data: Mapping[str, Any]) -> str | None:
+    """The templates whose every key is present and not null, the values
+    inserted as written, joined by one space; None when none renders."""
+    rendered = []
+    for template in templates:
+        keys = template_keys(template)
+        if all(data.get(key) is not None for key in keys):
+            rendered.append(_PLACEHOLDER.sub(lambda match: as_written(data[match.group(1).strip()]), template))
+    return " ".join(rendered) if rendered else None
 #: A progress file larger than this is not read (the last reading stays):
 #: a status record is a few hundred bytes.
 MAX_PROGRESS_BYTES = 1_000_000
@@ -121,7 +183,8 @@ class ProgressSpec:
 
     file: str
     schema: Any
-    fields: tuple[tuple[str, str], ...]
+    #: (slot, the file's key) - or, for step / sub / detail, (slot, templates)
+    fields: tuple[tuple[str, "str | tuple[str, ...]"], ...]
     terminal: tuple[str, ...]
     poll_ms: int = POLL_MS_DEFAULT
     stages: tuple[str, ...] | None = None
@@ -161,6 +224,7 @@ class ProgressSpec:
         mapping = data["fields"]
         if not isinstance(mapping, Mapping) or not mapping:
             raise ProgressError("'fields' must map display slots to keys of the file")
+        given: dict[str, "str | tuple[str, ...]"] = {}
         for slot, key in mapping.items():
             if slot not in PROGRESS_SLOTS:
                 raise ProgressError(
@@ -168,13 +232,32 @@ class ProgressSpec:
                         slot, ", ".join(PROGRESS_SLOTS)
                     )
                 )
+            if isinstance(key, list):
+                if slot not in COMPOSABLE_SLOTS:
+                    raise ProgressError(
+                        "'fields': slot {0!r} must name one key of the file - only {1} may be a list of "
+                        "templates, got {2!r}".format(slot, ", ".join(COMPOSABLE_SLOTS), key)
+                    )
+                if not key:
+                    raise ProgressError(
+                        "'fields': slot {0!r} must name a key of the file or give a non-empty list of "
+                        "templates".format(slot)
+                    )
+                for template in key:
+                    try:
+                        template_keys(template)
+                    except ProgressError as exc:
+                        raise ProgressError("'fields': slot {0!r}: {1}".format(slot, exc)) from None
+                given[slot] = tuple(key)
+                continue
             if not isinstance(key, str) or not key.strip():
                 raise ProgressError(
                     "'fields': slot {0!r} must name a key of the file, got {1!r}".format(slot, key)
                 )
+            given[slot] = key.strip()
         if "state" not in mapping:
             raise ProgressError("'fields' must map the slot 'state' (it is required)")
-        fields = tuple((slot, str(mapping[slot]).strip()) for slot in PROGRESS_SLOTS if slot in mapping)
+        fields = tuple((slot, given[slot]) for slot in PROGRESS_SLOTS if slot in given)
 
         terminal = _text_list(data["terminal"], "terminal", allow_empty=True)
         stages = None
@@ -187,15 +270,22 @@ class ProgressSpec:
         )
 
     def key(self, slot: str) -> str | None:
-        """The file's key for *slot*, or None when the block does not map it."""
-        return dict(self.fields).get(slot)
+        """The file's key for *slot*, or None when the block does not map it
+        to one key (unmapped, or composed from templates)."""
+        given = dict(self.fields).get(slot)
+        return given if isinstance(given, str) else None
+
+    def templates(self, slot: str) -> tuple[str, ...] | None:
+        """The templates *slot* is composed from, or None (one key, or unmapped)."""
+        given = dict(self.fields).get(slot)
+        return given if isinstance(given, tuple) else None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "file": self.file,
             "schema": self.schema,
             "poll_ms": self.poll_ms,
-            "fields": dict(self.fields),
+            "fields": {slot: list(given) if isinstance(given, tuple) else given for slot, given in self.fields},
             "terminal": list(self.terminal),
         }
         if self.stages is not None:
@@ -291,7 +381,13 @@ def read_snapshot(path: Path, spec: ProgressSpec) -> ProgressSnapshot | None:
     state_key = spec.key("state")
     if data.get(state_key) is None:
         return None
-    values = {slot: data.get(key) for slot, key in spec.fields}
+    try:
+        values = {
+            slot: render_templates(given, data) if isinstance(given, tuple) else data.get(given)
+            for slot, given in spec.fields
+        }
+    except Exception:  # noqa: BLE001 - a reading that cannot be rendered keeps the last one
+        return None
     return ProgressSnapshot(values=values, path=path, mtime=stat.st_mtime)
 
 
