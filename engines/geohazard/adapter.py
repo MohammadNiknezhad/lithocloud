@@ -98,7 +98,10 @@ starts -
   built on the earlier stages this run will reuse (R3, strong form); 'Auto'
   then continues, redoes from the earliest stage the changes need, or refuses
   ('Nothing to do', 'These changes need a new run', a stereonets-only change -
-  R5); an explicit stage later than that is refused with the list;
+  R5); an explicit stage later than that is refused with the list, an
+  explicit stage after 'Run up to stage' because nothing would be redone, and
+  an explicit 01_ingest because it needs a new run, whatever changed (session
+  V6);
 * the rules of the engine the form can break (form_table.json 'preflight':
   X2 ... S6a), 'Run unattended' without the adoption and the set roles the
   questions would decide (decision 24), and a LAS/LAZ cloud laspy cannot read
@@ -1056,10 +1059,10 @@ def _stage03_runs(params: dict) -> bool:
     return not (redo in STAGES and STAGES.index(redo) > facets)
 
 
-#: The one batch combination the adapter refuses up front (stage rule S3d):
+#: The one unattended combination the adapter refuses up front (stage rule S3d):
 #: spherical K-means has no likelihood, so nothing selects its K automatically.
 BATCH_KMEANS_MESSAGE = (
-    "Batch mode with spherical K-means as the downstream source needs 'adopt' "
+    "Running unattended (--yes) with spherical K-means as the downstream source needs 'adopt' "
     "(e.g. {\"method\": \"spherical_kmeans\", \"K\": 4}); otherwise the run would "
     "stop after stage 03."
 )
@@ -1102,7 +1105,7 @@ def _write_records(entry: dict, p: dict, ctx: dict):
         not is_live(ask["field"], p)
         or (ask.get("not_in_batch") and p.get(option_field("yes"), False) is True)
     ):
-        p = {**p, ask["field"]: False}              # a hidden box, or one batch mode ignores
+        p = {**p, ask["field"]: False}              # a hidden box, or one an unattended run ignores
     return from_form(entry, p)
 
 
@@ -1164,7 +1167,7 @@ def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict
       pipeline's order; none ticked is an error; ``downstream_source`` "auto"
       becomes the first ticked method, an explicit one must be ticked
       (:func:`resolve_downstream_source`);
-    * batch mode (--yes) without ``adopt`` while spherical K-means is the
+    * running unattended (--yes) without ``adopt`` while spherical K-means is the
       downstream source under K mode "auto" is refused before launch
       (:data:`BATCH_KMEANS_MESSAGE`): the pipeline would stop after 03. Under
       K mode "fixed" a resolved K-means fit is adopted automatically, so the
@@ -1172,8 +1175,8 @@ def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict
     * ``orientation.reference`` follows :func:`reference_decision` (S1);
     * ``stereonet.exclude_sets``: the rows as entries (a row without id is an
       axial target); empty -> ``[-1]`` (exclude nothing, recorded), or ``[]``
-      when 'Ask about exclusion' is ticked in an interactive run (ignored in
-      batch mode: [] would stop a --yes run);
+      when 'Ask about exclusion' is ticked in an interactive run (ignored when
+      the run is unattended: [] would stop a --yes run);
     * a control that is not a config key writes the values its overlay entry
       names: 'Slope face used in the tests' = Global writes exactly
       ``sectors.min_local_face_points`` and ``kinematics.local_face_fallback``
@@ -1343,6 +1346,20 @@ NEW_RUN_MESSAGE = (
     "These changes need a new run: what they need starts at 01_ingest, and a redo from 01_ingest would "
     "still check the input against the run being continued and copy that run's later per-point columns "
     "into its labeled clouds (EI outputs.rules[11]). Start a new run with 'Run pipeline'.\n{changes}"
+)
+#: session V6, follow-up b (Mohammad, 2026-11-24): a --redo stage after --to
+#: changes nothing (EI cli.semantics[5]) - though a stage up to --to that the
+#: continued run never completed is still computed (semantics[2]), so the text
+#: says nothing would be REDONE, true in every case (Mohammad, 2026-11-24)
+REDO_AFTER_TO_MESSAGE = (
+    "Redo from {choice} comes after Run up to {to}: nothing would be redone. Choose Auto, or a stage up to {to}."
+)
+#: session V6, follow-up c (Mohammad, 2026-11-24): refused like a change that
+#: feeds 01_ingest (NEW_RUN_MESSAGE), whatever changed
+REDO_FROM_INGEST_MESSAGE = (
+    "Redo from 01_ingest is refused: a redo from 01_ingest would still check the input against the run "
+    "being continued and copy that run's later per-point columns into its labeled clouds (EI "
+    "outputs.rules[11]). Start a new run with 'Run pipeline'."
 )
 TOO_LATE_MESSAGE = (
     "Redo from {choice} is too late for these changes; each one needs the stage it names:\n{changes}\n"
@@ -1696,13 +1713,20 @@ def plan_redo(native: Path, config: dict, params: dict, interface: dict, *, skip
     *params* those form values (their 'to' and 'redo' decide). Returns
     {redo: the --redo stage or None (continue), start: the first stage the
     engine computes, floor, lineage, changes, reused: {stage: run folder},
-    to, choice}; raises AdapterError for 'Nothing to do', a change that feeds
-    01_ingest (a new run), an explicit stage later than the floor, and a change
-    only the edge-free stereonets read while 04_edges is reused (R5)."""
+    to, choice}; raises AdapterError for an explicit 01_ingest (a new run,
+    whatever changed) or an explicit stage after 'Run up to stage' (nothing
+    would be redone) - both before the continued run is read -, 'Nothing to do', a
+    change that feeds 01_ingest (a new run), an explicit stage later than the
+    floor, and a change only the edge-free stereonets read while 04_edges is
+    reused (R5)."""
     to = params.get(option_field("to"), STAGES[-1])
     choice = str(params.get(option_field("redo"), REDO_AUTO))
     if choice != REDO_AUTO and choice not in STAGES:
         raise AdapterError("{0}: expected Auto or a stage, got {1!r}".format(option_field("redo"), choice))
+    if choice == STAGES[0]:
+        raise PlanRefusal(REDO_FROM_INGEST_MESSAGE)
+    if choice != REDO_AUTO and STAGES.index(choice) > STAGES.index(to):
+        raise PlanRefusal(REDO_AFTER_TO_MESSAGE.format(choice=choice, to=to))
     stages = list(STAGES[:STAGES.index(to) + 1])
     chain = resume_chain(native)
     sources = stage_sources(chain, stages)
