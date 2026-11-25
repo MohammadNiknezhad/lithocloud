@@ -683,7 +683,14 @@ class ParamField:
         else:
             if not isinstance(value, (int, float)):
                 raise ParamsError("{0}: expected a number, got {1!r}".format(name, value))
-            number = float(value)
+            number = value
+        # V8 item 6 (Mohammad, 2026-11-25: overflow only): a number a float
+        # cannot hold - an absurdly long integer - is refused by name, as the
+        # A10 types refuse it, instead of an OverflowError from float()
+        if isinstance(number, int) and not _is_finite(number):
+            raise ParamsError("{0}: the number is too large".format(name))
+        if self.type == "float":
+            number = float(number)
 
         if self.min is not None and number < self.min:
             raise ParamsError("{0}: {1} is below the minimum {2}".format(name, number, self.min))
@@ -900,6 +907,11 @@ def _check_xyz_list(name: str, value: Any, *, indexed: bool) -> list[list[Any]]:
             seen.add(index)
             row.append(index)
         for number in numbers:
+            if isinstance(number, int) and not isinstance(number, bool) and not _is_finite(number):
+                # V8 item 6: named, instead of an OverflowError from isfinite
+                raise ParamsError(
+                    "{0}: row {1}: the number is too large".format(name, row_number)
+                )
             if (
                 isinstance(number, bool)
                 or not isinstance(number, (int, float))
