@@ -74,6 +74,19 @@ ADAPTER_CANCELLED_NAME = "adapter_cancelled.txt"
 _POLL_MS = 300  # how often an interactive (console) process is checked
 
 
+def write_params_file(folder: Path, params: Mapping[str, Any], preset: str | None) -> Path:
+    """Write ``<folder>/params.json`` exactly as a run does: the form's values
+    and, when the form was set from a preset (A4), ``"preset": "<name>"``.
+    A run's folder gets it, and so does the scratch folder of a pre-flight or
+    an import (amendment A11), so the engine checks what it would run."""
+    params_file = Path(folder) / PARAMS_NAME
+    payload = dict(params)
+    if preset is not None:
+        payload["preset"] = preset       # A4: for the adapter's record
+    atomic_write_json(params_file, payload)
+    return params_file
+
+
 def _input_id(value: "Artifact | ExternalFile") -> str:
     """The lineage id of one chosen input."""
     if isinstance(value, Artifact):
@@ -324,11 +337,7 @@ class JobRunner(QObject):
 
         params_file: Path | None = None
         if action.params:
-            params_file = run_dir / PARAMS_NAME
-            payload = dict(request.params)
-            if request.preset is not None:
-                payload["preset"] = request.preset       # A4: for the adapter's record
-            atomic_write_json(params_file, payload)
+            params_file = write_params_file(run_dir, request.params, request.preset)
 
         argv = render_argv(
             engine,

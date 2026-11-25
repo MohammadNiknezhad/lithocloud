@@ -81,7 +81,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from lithocloud.core import PRESET_FIELD_KEY, ParamField, ParamSpec
+from lithocloud.core import PRESET_FIELD_KEY, ParamField, ParamsError, ParamSpec
 
 from . import palette, settings
 from .edge_list_widget import EdgeListWidget
@@ -630,22 +630,77 @@ class ParamForm(QWidget):
         self._applying = True
         try:
             for field in self._spec:
-                widget = self._widgets[field.key]
-                value = checked[field.key]
-                if field.type in ("float", "int"):
-                    widget.setValue(value)
-                elif field.type == "bool":
-                    widget.setChecked(value)
-                elif field.type == "choice":
-                    assert field.choices is not None
-                    widget.setCurrentIndex(field.choices.index(value))
-                elif field.type in _LIST_TYPES:
-                    widget.set_value(value)
-                else:
-                    widget.setText(value)
+                self._set_widget(field, checked[field.key])
         finally:
             self._applying = False
         self._refresh_visibility()
+
+    def _set_widget(self, field: ParamField, value: Any) -> None:
+        """Show one checked value in its field's widget."""
+        widget = self._widgets[field.key]
+        if field.type in ("float", "int"):
+            widget.setValue(value)
+        elif field.type == "bool":
+            widget.setChecked(value)
+        elif field.type == "choice":
+            assert field.choices is not None
+            widget.setCurrentIndex(field.choices.index(value))
+        elif field.type in _LIST_TYPES:
+            widget.set_value(value)
+        else:
+            widget.setText(value)
+
+    def apply_values(self, values: dict[str, Any]) -> list[str]:
+        """Set *values* - some fields only - as the operator would (A11: a
+        pre-flight's fix, applied over the CURRENT values). Only the named
+        fields' widgets change; every other field keeps what it holds, typed
+        texts included. ``value_edited`` fires for each field whose value
+        changed (a preset then reads "(modified)"); the visibility and the
+        required marks follow. Returns the keys that changed. Raises
+        ParamsError, changing nothing, for a key or value the spec refuses."""
+        unknown = [key for key in values if key not in self._spec]
+        if unknown:
+            raise ParamsError("unknown parameter(s): {0}".format(", ".join(sorted(unknown))))
+        checked = {key: self._spec.field(key).check(value) for key, value in values.items()}
+        before = self._raw_values()
+        self._applying = True
+        try:
+            for key, value in checked.items():
+                self._set_widget(self._spec.field(key), value)
+        finally:
+            self._applying = False
+        self._refresh_visibility()
+        after = self._raw_values()
+        changed = [key for key in checked if before[key] != after[key]]
+        for key in changed:
+            self.value_edited.emit(key)
+        return changed
+
+    def unfit(self, values: dict[str, Any]) -> list[str]:
+        """The values the form's widgets cannot hold exactly, one line per
+        key ('' list when all fit): a number outside its spin box's range, a
+        number with more decimals than the box shows, a text longer than the
+        box takes. An import or a fix is checked with this before anything
+        is applied - nothing is clamped or rounded silently (Mohammad,
+        2026-11-25). *values* must already pass the fields' checks."""
+        problems = []
+        for key, value in values.items():
+            if key not in self._spec:
+                continue
+            field = self._spec.field(key)
+            widget = self._widgets[key]
+            if field.type in ("float", "int") and isinstance(value, (int, float)) and not isinstance(value, bool):
+                low, high = widget.minimum(), widget.maximum()
+                if not low <= value <= high:
+                    problems.append("key {0!r}: the form cannot hold {1!r} - its box takes {2:g} to {3:g}".format(
+                        key, value, low, high))
+                elif field.type == "float" and round(value, widget.decimals()) != value:
+                    problems.append("key {0!r}: the form cannot hold {1!r} - its box shows {2} decimals".format(
+                        key, value, widget.decimals()))
+            elif field.type == "str" and isinstance(value, str) and len(value) > widget.maxLength():
+                problems.append("key {0!r}: the form cannot hold a text of {1} characters - its box takes "
+                                "{2}".format(key, len(value), widget.maxLength()))
+        return problems
 
     def reset_to_defaults(self) -> None:
         self.set_values(self._spec.defaults())

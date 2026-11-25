@@ -95,6 +95,12 @@ class MainWindow(QMainWindow):
         # opens as it was left. An unusable file is one log line, never fatal.
         self.form_state = FormStateStore(project.workspace_path)
         self.engine_panel.form_state_message.connect(self.job_panel.append_log)
+        # amendment A11: the engine's own commands - their scratch folders go
+        # in the workspace, they run with the run's python, their notes and a
+        # failure's output go to the log
+        self.engine_panel.set_workspace(project.workspace_path)
+        self.engine_panel.set_python(lambda: self.runner.python)
+        self.engine_panel.log_message.connect(self.job_panel.append_log)
         if self.form_state.problem:
             self.job_panel.append_log("form state: {0}".format(self.form_state.problem))
         self.engine_panel.set_form_state_store(self.form_state)
@@ -170,8 +176,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         """Closing the window closes the project: save the form on screen so
-        unsaved edits are not lost (amendment A5), and stop a result file
-        still being read."""
+        unsaved edits are not lost (amendment A5), stop an engine command
+        still running (A11) and a result file still being read."""
+        self.engine_panel.shutdown()
         self.engine_panel.save_form_state()
         self.results_view.clear()
         super().closeEvent(event)

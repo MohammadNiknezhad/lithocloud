@@ -10,11 +10,23 @@ exactly what was there, and each action's last state is kept per project in
 Run is pressed, when the action is left and when the project closes. Nothing
 re-applies the default preset or the params defaults unless the operator asks
 ('Reset to preset' / 'Reset form', or a pick in the Preset combo).
+
+The engine's own check before a run (amendment A11, 2026-11-25): for an
+action that declares ``preflight``, Run - after the unchosen inputs, the
+params check and the required rule of A13 - runs the engine's check
+(``ui/engine_command.py``) without freezing the window: a busy line beside
+Run with a Cancel, the panel locked meanwhile, a finished job's refresh of
+the form held back until the check is over. Errors stop the run; warnings
+are asked about, with the engine's one-click fixes; a clean check starts the
+run at once; a check that could not run says why and offers Run anyway. The
+run then starts exactly as before, with the values that were checked.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import dataclasses
+import sys
+from typing import Any, Callable
 
 from pathlib import Path
 
@@ -22,6 +34,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -39,11 +52,13 @@ from lithocloud.core import (
     Action,
     ActionState,
     Artifact,
+    CheckWarning,
     Engine,
     FormStateError,
     FormStateStore,
     IOSpec,
     ParamsError,
+    PreflightResult,
     PresetSpec,
     PresetsError,
     action_key,
@@ -52,12 +67,15 @@ from lithocloud.core import (
     file_entry,
     load_params,
     load_presets,
+    purge_stale_check_dirs,
     restore_preset,
     restore_values,
     usable_input_entries,
 )
 
+from .check_dialogs import BusyLine, PreflightDialog
 from .engine_cards import ENGINE_ROLE, ICON_PATH_ROLE, configure_card_view
+from .engine_command import CommandOutcome, EngineCommand
 from .input_files import ExternalFile, dialog_filter, is_expected_extension
 from .job_runner import JobRequest
 from . import palette
@@ -70,6 +88,16 @@ FILL_FIRST = "Fill first: "
 FILL_FIRST_LABELS = 3
 FILL_IT = "Fill it"
 RUN_ANYWAY = "Run anyway"
+
+#: Amendment A11 (2026-11-25): the busy line beside Run while an engine
+#: command runs, per kind of call
+BUSY_TEXTS = {
+    "preflight": "Checking before the run...",
+    "preview": "Preparing the config preview...",
+    "import": "Reading the config file...",
+}
+#: at most this many of a failed command's last output lines go to the log
+LOG_OUTPUT_LINES = 40
 
 _NONE_LABEL = "(none)"
 
@@ -499,6 +527,12 @@ class EnginePanel(QWidget):
     #: a line for the log: the form state could not be saved (amendment A5)
     form_state_message = Signal(str)
 
+    #: A11: a line for the log - a pre-flight's notes, a failed command's output
+    log_message = Signal(str)
+    #: A11: an engine command started (its kind) / its outcome was handled
+    command_started = Signal(str)
+    command_finished = Signal(object)  # CommandOutcome
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._engines: list[Engine] = []
@@ -540,6 +574,20 @@ class EnginePanel(QWidget):
         self._preset_status: QLabel | None = None
         self._preset_warning: QLabel | None = None
         self._preset_modified = False
+        # -- the engine's own commands (amendment A11) -------------------------
+        #: the project's workspace (scratch folders go in it) and the python a
+        #: command runs with - both bound by the main window
+        self._workspace: Path | None = None
+        self._python: Callable[[], str] = lambda: sys.executable
+        #: the one engine command running now
+        self._command: EngineCommand | None = None
+        #: a Run whose pre-flight is in progress: the request that was
+        #: checked (re-built after a fix) and the notes on the inputs
+        self._flow: dict[str, Any] | None = None
+        self._preflight_dialog: PreflightDialog | None = None
+        #: set_artifacts while a command or its dialog was open: the rebuild
+        #: waits until the flow is over, so the form being checked stays put
+        self._rebuild_pending = False
 
         self._engine_list = QListWidget(self)
         configure_card_view(self._engine_list)  # A3: rounded cards, same widget
@@ -566,9 +614,20 @@ class EnginePanel(QWidget):
         self._fill_line = ElidedLabel("", self)
         self._fill_line.setStyleSheet("color: {0};".format(palette.REQUIRED_LABEL))
         self._fill_line.setVisible(False)
+        # A11: "Checking before the run..." and its Cancel, while a command runs
+        self._busy = BusyLine("", self)
+        self._busy.setObjectName("commandBusy")
+        self._busy.setVisible(False)
+        self._busy_cancel = QPushButton("Cancel", self)
+        self._busy_cancel.setObjectName("commandCancel")
+        self._busy_cancel.setToolTip("Stop the engine's command; nothing starts.")
+        self._busy_cancel.setVisible(False)
+        self._busy_cancel.clicked.connect(self.cancel_command)
         run_row = QHBoxLayout()
         run_row.setContentsMargins(0, 0, 0, 0)
         run_row.addWidget(self._fill_line, 3)
+        run_row.addWidget(self._busy, 3)
+        run_row.addWidget(self._busy_cancel)
         run_row.addWidget(self._run_button, 2)
 
         layout = QVBoxLayout(self)
@@ -610,7 +669,251 @@ class EnginePanel(QWidget):
         discard what the operator set for the next one.
         """
         self._artifacts = list(artifacts)
+        if self._flow_active():
+            # A11: the form a check is about stays as it is until the check
+            # (or its dialog) is over - then it is rebuilt
+            self._rebuild_pending = True
+            return
         self._rebuild_detail()
+
+    # -- the engine's own commands (amendment A11) ----------------------------- #
+
+    def set_workspace(self, workspace: "Path | str | None") -> None:
+        """The project's workspace: a command's scratch folder goes in its
+        ``.lithocloud/checks``. Folders a crash left there are removed once
+        they are a day old."""
+        self._workspace = Path(workspace) if workspace else None
+        if self._workspace is not None:
+            purge_stale_check_dirs(self._workspace)
+
+    def set_python(self, python: "Callable[[], str] | str") -> None:
+        """The python a command runs with - the run's ``{python}``; a
+        callable is asked at each call."""
+        self._python = python if callable(python) else (lambda value=str(python): value)
+
+    @property
+    def command(self) -> "EngineCommand | None":
+        """The engine command running now, or None."""
+        return self._command
+
+    @property
+    def preflight_dialog(self) -> "PreflightDialog | None":
+        return self._preflight_dialog
+
+    def busy_text(self) -> str:
+        """The busy line beside Run ('' when no command runs)."""
+        return self._busy.text() if not self._busy.isHidden() else ""
+
+    def cancel_command(self) -> None:
+        """Cancel the command running now (the busy line's Cancel)."""
+        if self._command is not None:
+            self._command.cancel()
+
+    def shutdown(self) -> None:
+        """The window is closing: stop a running command (its process tree)
+        and remove its folder; close the check's dialog. Nothing starts."""
+        self._flow = None
+        command, self._command = self._command, None
+        if command is not None:
+            command.abandon()
+        dialog, self._preflight_dialog = self._preflight_dialog, None
+        if dialog is not None:
+            dialog.reject()
+
+    def _flow_active(self) -> bool:
+        return self._command is not None or self._preflight_dialog is not None
+
+    def _end_flow(self) -> None:
+        """A command or its dialog is over: a refresh held back runs now."""
+        if self._rebuild_pending and not self._flow_active():
+            self._rebuild_pending = False
+            self._rebuild_detail()
+
+    def _set_busy(self, kind: "str | None") -> None:
+        busy = kind is not None
+        self._busy.set_text(BUSY_TEXTS.get(kind or "", ""))
+        self._busy.setVisible(busy)
+        self._busy_cancel.setVisible(busy)
+        # the containers, not their children: a widget rebuilt meanwhile
+        # comes up locked too
+        self._engine_list.setEnabled(not busy)
+        self._action_combo.setEnabled(not busy)
+        self._scroll.setEnabled(not busy)
+        self._refresh_run_enabled()
+
+    def _start_command(
+        self,
+        kind: str,
+        engine: Engine,
+        action: Action,
+        *,
+        params: "dict[str, Any] | None",
+        preset: "str | None",
+        inputs: "dict[str, Any]",
+        json_file: "Path | str | None" = None,
+    ) -> None:
+        """Start one engine command; its outcome comes to _on_command_finished."""
+        command = EngineCommand(
+            engine,
+            action,
+            kind,
+            workspace=self._workspace,
+            python=self._python(),
+            spec=self._form.spec if self._form is not None else None,
+            params=params,
+            preset=preset,
+            inputs=JobRequest(engine=engine, action=action, inputs=inputs).input_paths(),
+            json_file=json_file,
+            parent=self,
+        )
+        command.finished.connect(lambda outcome, c=command: self._on_command_finished(c, outcome))
+        self._command = command
+        self._set_busy(kind)
+        self.command_started.emit(kind)
+        command.start()
+
+    def _on_command_finished(self, command: EngineCommand, outcome: CommandOutcome) -> None:
+        if command is not self._command:
+            return                       # abandoned, or a cancelled call ending late
+        self._command = None
+        command.deleteLater()
+        self._set_busy(None)
+        if outcome.status == "failed":
+            self._log_failure(outcome)
+        try:
+            if outcome.kind == "preflight":
+                self._on_preflight_outcome(outcome)
+        finally:
+            self.command_finished.emit(outcome)
+            self._end_flow()
+
+    def _log_failure(self, outcome: CommandOutcome) -> None:
+        what = {"preflight": "the check before the run", "preview": "the config preview",
+                "import": "the import"}[outcome.kind]
+        self.log_message.emit("{0} could not run: {1}".format(what, outcome.reason))
+        for line in outcome.output.splitlines()[-LOG_OUTPUT_LINES:]:
+            self.log_message.emit(line)
+
+    # -- the check before a run (A11) ---------------------------------------- #
+
+    def _fitted(self, result: PreflightResult) -> PreflightResult:
+        """*result* with each fix the form cannot hold exactly turned into
+        "not offered" (Mohammad, 2026-11-25: never clamped or rounded)."""
+        if self._form is None:
+            return result
+        warnings = []
+        for warning in result.warnings:
+            problems = self._form.unfit(dict(warning.fix.values)) if warning.fix is not None else []
+            if problems:
+                warning = CheckWarning(warning.text, fix_problem="fix {0!r} not offered - {1}".format(
+                    warning.fix.label, problems[0]))
+            warnings.append(warning)
+        return dataclasses.replace(result, warnings=tuple(warnings))
+
+    def _on_preflight_outcome(self, outcome: CommandOutcome) -> None:
+        flow = self._flow
+        if flow is None:
+            return
+        dialog = self._preflight_dialog
+        if outcome.status == "cancelled":
+            self._flow = None
+            if dialog is not None:
+                self._close_preflight_dialog()
+                self._status.setText("The check was cancelled - nothing started; the fix stays in the form.")
+            else:
+                self._status.setText("The check before the run was cancelled - nothing started.")
+            return
+        if outcome.status == "failed":
+            self._show_preflight_dialog(reason=outcome.reason)
+            return
+        result = self._fitted(outcome.result)
+        if dialog is None and not result.errors and not result.warnings:
+            self._flow = None
+            self._launch(flow["request"], flow["notes"], result.notes)
+            return
+        self._show_preflight_dialog(result=result)
+
+    def _show_preflight_dialog(self, *, result: "PreflightResult | None" = None, reason: str = "") -> None:
+        dialog = self._preflight_dialog
+        new = dialog is None
+        if new:
+            dialog = PreflightDialog(self._flow["request"].action.label, self)
+            dialog.fix_chosen.connect(self._on_fix_chosen)
+            dialog.finished.connect(lambda code, d=dialog: self._on_preflight_dialog_finished(d, code))
+            self._preflight_dialog = dialog
+        if result is not None:
+            dialog.show_result(result)
+        else:
+            dialog.show_failed(reason)
+        if new:
+            dialog.open()
+
+    def _close_preflight_dialog(self) -> None:
+        """Close the dialog without running."""
+        dialog, self._preflight_dialog = self._preflight_dialog, None
+        if dialog is not None:
+            dialog.reject()
+            dialog.deleteLater()
+
+    def _on_preflight_dialog_finished(self, dialog: PreflightDialog, code: int) -> None:
+        if dialog is not self._preflight_dialog:
+            return                       # closed by the panel itself
+        self._preflight_dialog = None
+        dialog.deleteLater()
+        flow, self._flow = self._flow, None
+        if self._command is not None:
+            # closed while the check ran again after a fix: stop it
+            self._command.cancel()
+            self._status.setText("The check was cancelled - nothing started; the fix stays in the form.")
+        elif flow is not None and code == QDialog.DialogCode.Accepted:
+            notes = dialog.check_result.notes if dialog.check_result is not None else ()
+            self._launch(flow["request"], flow["notes"], notes)
+        elif flow is not None:
+            if dialog.check_result is not None and dialog.check_result.errors:
+                self._status.setText("The engine's check found errors - nothing started.")
+            else:
+                self._status.setText("The run was not started.")
+        self._end_flow()
+
+    def _on_fix_chosen(self, index: int) -> None:
+        """A fix's button: its values over the current form, as an edit; the
+        run's gate again (a fix must not get past A13); then the check again."""
+        dialog, flow = self._preflight_dialog, self._flow
+        if dialog is None or flow is None or dialog.check_result is None or self._form is None:
+            return
+        if self._command is not None:
+            return
+        fix = dialog.check_result.warnings[index].fix
+        if fix is None:
+            return
+        try:
+            self._form.apply_values(dict(fix.values))
+            params = self._form.values()
+            missing = self._form.empty_required()
+        except ParamsError:
+            params, missing = None, []
+        if params is None or missing:
+            # shown exactly as Run shows it, once the dialog has gone
+            self._flow = None
+            self._close_preflight_dialog()
+            QTimer.singleShot(0, self, self._checked_params)
+            self._end_flow()
+            return
+        old = flow["request"]
+        preset = self.current_preset()
+        flow["request"] = JobRequest(
+            engine=old.engine,
+            action=old.action,
+            params=params,
+            inputs=old.inputs,
+            preset=preset[0] if preset else None,
+            preset_modified=preset[1] if preset else False,
+        )
+        dialog.set_busy(True)
+        self._start_command(
+            "preflight", old.engine, old.action, params=params,
+            preset=preset[0] if preset else None, inputs=old.inputs,
+        )
 
     # -- the form remembers (amendment A5) ----------------------------------- #
 
@@ -1083,6 +1386,8 @@ class EnginePanel(QWidget):
             ready = False  # broken params file - refuse to run blind
         if action is not None and action.presets and self._presets is None:
             ready = False  # broken presets file - same rule
+        if self._command is not None:
+            ready = False  # A11: an engine command runs - one at a time
         self._run_button.setEnabled(bool(ready))
 
     # -- presets (amendment A4, 2026-11-09) ----------------------------------- #
@@ -1256,10 +1561,41 @@ class EnginePanel(QWidget):
             return None
         return str(self._preset_combo.currentData()), self._preset_modified
 
+    def _checked_params(self) -> "dict[str, Any] | None":
+        """The form's values for a run, or None when Run stops here: a params
+        error (the status line names it, the field is shown - unless hidden)
+        or an empty required field (A13: the "Fill first" line). No form:
+        no values."""
+        if self._form is None:
+            return {}
+        try:
+            params = self._form.values()
+        except ParamsError as exc:
+            key = self._form.problem_key()          # A10: a cell typed in place
+            hidden = self._form.hidden_note(key) if key is not None else ""
+            # a hidden field still blocks Run, never sending what the
+            # operator did not set; it is named, the focus stays (Mohammad,
+            # 2026-11-25)
+            self._status.setText(str(exc) + (" - " + hidden if hidden else ""))
+            if key is not None and not hidden:
+                self._reveal(key)
+            return None
+
+        # A13, after the checks above: an empty required field stops the
+        # run here
+        missing = self._form.empty_required()
+        self._set_fill_line(missing)
+        if missing:
+            self._reveal(missing[0].key)
+            return None
+        return params
+
     def _on_run(self) -> None:
         engine, action = self.current_engine(), self.current_action()
         if engine is None or action is None:
             return
+        if self._flow_active():
+            return                        # A11: a command or its dialog is open
 
         for key, picker in self._pickers.items():
             if not picker.is_satisfied():
@@ -1279,28 +1615,11 @@ class EnginePanel(QWidget):
                     )
                 )
 
-        params: dict[str, Any] = {}
+        params = self._checked_params()
+        if params is None:
+            return
         if self._form is not None:
-            try:
-                params = self._form.values()
-            except ParamsError as exc:
-                key = self._form.problem_key()          # A10: a cell typed in place
-                hidden = self._form.hidden_note(key) if key is not None else ""
-                # a hidden field still blocks Run, never sending what the
-                # operator did not set; it is named, the focus stays (Mohammad,
-                # 2026-11-25)
-                self._status.setText(str(exc) + (" - " + hidden if hidden else ""))
-                if key is not None and not hidden:
-                    self._reveal(key)
-                return
-
-            # A13, after the checks above: an empty required field stops the
-            # run here; an empty "confirm" field is asked about once
-            missing = self._form.empty_required()
-            self._set_fill_line(missing)
-            if missing:
-                self._reveal(missing[0].key)
-                return
+            # A13: an empty "confirm" field is asked about once
             should = self._form.empty_required(confirm=True)
             if should and not self._confirm_empty(should):
                 return
@@ -1310,18 +1629,34 @@ class EnginePanel(QWidget):
             for key, picker in self._pickers.items()
             if picker.value() not in (None, [])
         }
-        self._status.setText("Note: " + "; ".join(notes) if notes else "")
         preset = self.current_preset()
+        request = JobRequest(
+            engine=engine,
+            action=action,
+            params=params,
+            inputs=inputs,
+            preset=preset[0] if preset else None,
+            preset_modified=preset[1] if preset else False,
+        )
+        if action.preflight:
+            # A11: the engine's own check first; the run starts from its outcome
+            self._status.setText("")
+            self._flow = {"request": request, "notes": notes}
+            self._start_command(
+                "preflight", engine, action, params=params,
+                preset=request.preset, inputs=inputs,
+            )
+            return
+        self._launch(request, notes)
+
+    def _launch(self, request: JobRequest, notes: "list[str]", check_notes=()) -> None:
+        """Start the run - exactly as before A11: the request as built when
+        Run was pressed (or after a pre-flight's fix); the check's notes go
+        to the log."""
+        self._status.setText("Note: " + "; ".join(notes) if notes else "")
+        for note in check_notes:
+            self.log_message.emit("pre-flight: " + note)
         # A5: remember what is launched - the slots as they are shown now
         self._pending_inputs = {}
         self._remember_shown(persist=True)
-        self.run_requested.emit(
-            JobRequest(
-                engine=engine,
-                action=action,
-                params=params,
-                inputs=inputs,
-                preset=preset[0] if preset else None,
-                preset_modified=preset[1] if preset else False,
-            )
-        )
+        self.run_requested.emit(request)
