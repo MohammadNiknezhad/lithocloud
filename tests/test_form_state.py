@@ -37,6 +37,9 @@ EVERY_TYPE = {
         {"key": "edges", "label": "Edges", "type": "edge_list", "default": []},
         {"key": "points", "label": "Points", "type": "xyz_list", "default": []},
         {"key": "ties", "label": "Ties", "type": "indexed_xyz_list", "default": []},
+        {"key": "sets", "label": "Sets", "type": "record_list", "default": [], "columns": [
+            {"key": "id", "label": "Set", "type": "int", "min": 0, "optional": True},
+            {"key": "dip", "label": "Dip", "type": "float", "min": 0, "max": 90}]},
     ],
 }
 #: a non-default value for each of them, as a form would hold it
@@ -49,6 +52,7 @@ EDITED = {
     "edges": [[0, 1], [1, 2]],
     "points": [[1.0, 2.0, 3.0], [607760.5, 5047840.25, -10.0]],
     "ties": [[2, 0.5, 0.25, 0.125], [0, 1.0, 1.0, 1.0]],
+    "sets": [{"id": 2, "dip": 62.0}, {"dip": 10.5}],
 }
 
 

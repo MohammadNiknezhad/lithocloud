@@ -10,9 +10,11 @@ from lithocloud.core import REQUIRABLE_TYPES, ParamsError, ParamSpec
 from lithocloud.core.params import ParamField
 
 DEFAULTS = {
-    "str": "", "edge_list": [], "xyz_list": [], "indexed_xyz_list": [],
+    "str": "", "edge_list": [], "xyz_list": [], "indexed_xyz_list": [], "record_list": [],
     "float": 0.0, "int": 0, "bool": False,
 }
+#: what a type needs besides its default (A10: a record_list declares its columns)
+EXTRA = {"record_list": {"columns": [{"key": "a", "label": "A", "type": "float"}]}}
 
 
 def field(**extra) -> dict:
@@ -32,13 +34,13 @@ def refusal(*fields, version: int = 2) -> str:
 
 
 def test_the_requirable_types() -> None:
-    assert REQUIRABLE_TYPES == ("str", "edge_list", "xyz_list", "indexed_xyz_list")
+    assert REQUIRABLE_TYPES == ("str", "edge_list", "xyz_list", "indexed_xyz_list", "record_list")
 
 
 @pytest.mark.parametrize("ftype", REQUIRABLE_TYPES)
 @pytest.mark.parametrize("required", [True, "confirm"])
 def test_required_is_accepted_where_a_field_can_be_empty(ftype: str, required) -> None:
-    item = spec(field(type=ftype, default=DEFAULTS[ftype], required=required)).field("k")
+    item = spec(field(type=ftype, default=DEFAULTS[ftype], required=required, **EXTRA.get(ftype, {}))).field("k")
     assert item.required == required
     assert item.must_fill is (required is True) and item.should_fill is (required == "confirm")
 

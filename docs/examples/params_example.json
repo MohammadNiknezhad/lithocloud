@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "fields": [
     {
       "key": "voxel_size",
@@ -61,6 +61,18 @@
       "type": "indexed_xyz_list",
       "default": [],
       "help": "indexed_xyz_list (2026-09-24): [index, x, y, z] rows - at most one row per non-negative whole index (e.g. a scan number, 0 = REF). The adapter checks the index range."
+    },
+    {
+      "key": "excluded_sets",
+      "label": "Excluded sets",
+      "type": "record_list",
+      "default": [],
+      "columns": [
+        {"key": "id", "label": "Set", "type": "int", "min": 0, "optional": true},
+        {"key": "dip", "label": "Dip (deg)", "type": "float", "min": 0, "max": 90},
+        {"key": "dip_direction", "label": "Dip direction (deg)", "type": "float", "min": 0, "max": 360, "max_exclusive": true}
+      ],
+      "help": "record_list (A10, 2026-11-25; needs \"version\": 2): rows of named numbers, one object per row, e.g. [{\"id\": 3, \"dip\": 62.0, \"dip_direction\": 135.0}]. Each column is an int or float with optional bounds (min_exclusive / max_exclusive make min / max exclusive); an optional column left empty is absent from its row."
     }
   ]
 }

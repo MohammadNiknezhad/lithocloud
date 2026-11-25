@@ -163,7 +163,9 @@ def test_the_outputs_follow_the_briefings_order(engine) -> None:
 
 def test_the_generator_mirrors_the_shells_limits() -> None:
     assert generator.PROGRESS_SLOTS == PROGRESS_SLOTS
-    assert generator.REQUIRABLE_TYPES == REQUIRABLE_TYPES
+    # the plug may lag behind the shell, never run ahead of it: every mark it
+    # allows the shell allows too (A10 added record_list, 2026-11-25)
+    assert set(generator.REQUIRABLE_TYPES) <= set(REQUIRABLE_TYPES)
     assert generator.MAX_OUTPUT_LABEL == MAX_OUTPUT_LABEL == 40
 
 

@@ -17,7 +17,8 @@ A bare JSON array of field objects is also accepted, so a hand-written file can
 skip the wrapper. :func:`dump_params` always writes the versioned form.
 
 Field types: ``float``, ``int``, ``str``, ``bool``, ``choice`` (v1), plus
-``edge_list``, ``xyz_list`` and ``indexed_xyz_list`` - see :data:`FIELD_TYPES`.
+``edge_list``, ``xyz_list``, ``indexed_xyz_list`` and (amendment A10, schema
+v2) ``record_list`` - see :data:`FIELD_TYPES`.
 
 Rule 2 of CLAUDE.md applies to these files: a ``default``, ``min`` or ``max``
 is part of an engine's numeric behaviour and may not be changed without
@@ -44,6 +45,7 @@ __all__ = [
     "ParamField",
     "ParamSpec",
     "ParamsError",
+    "RecordColumn",
     "VisibleWhen",
     "dump_params",
     "load_params",
@@ -79,14 +81,25 @@ FIELD_TYPES: tuple[str, ...] = (
     "edge_list",
     "xyz_list",
     "indexed_xyz_list",
+    "record_list",
 )
+
+#: Amendment A10 (2026-11-25): ``record_list`` - rows of named numbers, one
+#: object per row (``{"id": 3, "dip": 62.0}``), declared by ``columns`` (each
+#: an int or float column with optional bounds; a column may be optional, and
+#: an optional cell left empty is simply absent from its row). The empty list
+#: is a valid value - the field's "empty" for A13. The type needs schema v2.
+_V2_TYPES: tuple[str, ...] = ("record_list",)
+#: what a record_list column may declare
+_COLUMN_KEYS = frozenset({"key", "label", "type", "min", "max", "min_exclusive", "max_exclusive", "optional"})
+COLUMN_TYPES: tuple[str, ...] = ("int", "float")
 
 _NUMERIC = ("float", "int")
 
 #: Amendment A13 (2026-11-24): the types whose value can be empty - text
 #: after trimming, or a list with no row - and so may carry ``required``. A
 #: number's spin box, a bool's tick and a choice's combo always hold a value.
-REQUIRABLE_TYPES: tuple[str, ...] = ("str", "edge_list", "xyz_list", "indexed_xyz_list")
+REQUIRABLE_TYPES: tuple[str, ...] = ("str", "edge_list", "xyz_list", "indexed_xyz_list", "record_list")
 #: ``"required": "confirm"`` - the field should be filled: Run asks once.
 REQUIRED_CONFIRM = "confirm"
 
@@ -143,6 +156,140 @@ class VisibleWhen:
         return {"field": self.field, "in": list(self.values)}
 
 
+def _is_number(value: Any) -> bool:
+    """An int or a float, never a bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+@dataclass(frozen=True)
+class RecordColumn:
+    """One column of a ``record_list`` field (amendment A10, 2026-11-25).
+
+    ``min`` / ``max`` are inclusive bounds; ``min_exclusive`` / ``max_exclusive``
+    (flags, Mohammad 2026-11-25) make them exclusive - each needs its bound.
+    An ``optional`` column may be left empty: the row then has no such key."""
+
+    key: str
+    label: str
+    type: str
+    min: float | int | None = None
+    max: float | int | None = None
+    min_exclusive: bool = False
+    max_exclusive: bool = False
+    optional: bool = False
+
+    @classmethod
+    def from_dict(cls, data: Any, *, where: str) -> "RecordColumn":
+        if not isinstance(data, Mapping):
+            raise ParamsError(
+                "{0} must be an object {{\"key\", \"label\", \"type\", ...}}, got {1!r}".format(where, data)
+            )
+        unknown = set(data) - _COLUMN_KEYS
+        if unknown:
+            raise ParamsError(
+                "{0}: unknown key(s) {1} (a column has {2})".format(
+                    where, ", ".join(sorted(map(str, unknown))), ", ".join(sorted(_COLUMN_KEYS))
+                )
+            )
+        key = data.get("key")
+        if not isinstance(key, str) or not key.strip():
+            raise ParamsError("{0}: 'key' must be a non-empty string".format(where))
+        where = "{0} ({1!r})".format(where, key)
+        label = data.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise ParamsError("{0}: 'label' must be a non-empty string".format(where))
+        ctype = data.get("type")
+        if ctype not in COLUMN_TYPES:
+            raise ParamsError(
+                "{0}: type {1!r} is not a column type ({2})".format(where, ctype, " or ".join(COLUMN_TYPES))
+            )
+        bounds = {}
+        for name in ("min", "max"):
+            bound = data.get(name)
+            if bound is not None and (not _is_number(bound) or not math.isfinite(bound)):
+                raise ParamsError("{0}: {1!r} must be a finite number, got {2!r}".format(where, name, bound))
+            bounds[name] = bound
+        flags = {}
+        for name in ("min_exclusive", "max_exclusive", "optional"):
+            flag = data.get(name, False)
+            if not isinstance(flag, bool):
+                raise ParamsError("{0}: {1!r} must be true or false, got {2!r}".format(where, name, flag))
+            flags[name] = flag
+        for name in ("min", "max"):
+            if flags[name + "_exclusive"] and bounds[name] is None:
+                raise ParamsError(
+                    "{0}: '{1}_exclusive' makes {1!r} exclusive - it needs a {1!r}".format(where, name)
+                )
+        low, high = bounds["min"], bounds["max"]
+        if low is not None and high is not None and (
+            low > high or (low == high and (flags["min_exclusive"] or flags["max_exclusive"]))
+        ):
+            raise ParamsError("{0}: min ({1}) and max ({2}) leave no number".format(where, low, high))
+        return cls(key=key, label=label, type=ctype, min=low, max=high, **flags)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"key": self.key, "label": self.label, "type": self.type}
+        for name in ("min", "max"):
+            if getattr(self, name) is not None:
+                out[name] = getattr(self, name)
+        for name in ("min_exclusive", "max_exclusive", "optional"):
+            if getattr(self, name):
+                out[name] = True
+        return out
+
+    def parse(self, text: str) -> Any:
+        """A cell's text as the value it stands for: None when blank, a number
+        when it reads as one (an int column keeps whole-number text as an int
+        and anything else as a float, which the check refuses), else the text
+        itself - the check names it. The widget uses this as the operator types."""
+        text = text.strip()
+        if not text:
+            return None
+        if self.type == "int":
+            try:
+                return int(text)
+            except ValueError:
+                pass
+        try:
+            return float(text)
+        except ValueError:
+            return text
+
+    def problem(self, value: Any) -> str | None:
+        """Why *value* cannot be this column's number, or None when it can."""
+        whole = self.type == "int"
+        if not _is_number(value) or (whole and not isinstance(value, int)):
+            return "expected a {0}, got {1!r}".format("whole number" if whole else "number", value)
+        if not math.isfinite(value):
+            return "expected a finite number, got {0!r}".format(value)
+        if self.min is not None:
+            if self.min_exclusive and not value > self.min:
+                return "{0} is not above the minimum {1} (exclusive)".format(value, self.min)
+            if not self.min_exclusive and value < self.min:
+                return "{0} is below the minimum {1}".format(value, self.min)
+        if self.max is not None:
+            if self.max_exclusive and not value < self.max:
+                return "{0} is not below the maximum {1} (exclusive)".format(value, self.max)
+            if not self.max_exclusive and value > self.max:
+                return "{0} is above the maximum {1}".format(value, self.max)
+        return None
+
+    def coerce(self, value: Any) -> Any:
+        """A checked value in the column's type (a float column accepts 1 as 1.0)."""
+        return int(value) if self.type == "int" else float(value)
+
+    def bounds_text(self) -> str:
+        """The bounds in words, for a tooltip: '' when there are none."""
+        parts = []
+        if self.min is not None:
+            parts.append("{0} {1}".format("above" if self.min_exclusive else "at least", self.min))
+        if self.max is not None:
+            parts.append("{0} {1}".format("below" if self.max_exclusive else "at most", self.max))
+        kind = "whole number" if self.type == "int" else "number"
+        text = "a {0}{1}".format(kind, (" " + " and ".join(parts)) if parts else "")
+        return text + ("; may stay empty" if self.optional else "")
+
+
 @dataclass(frozen=True)
 class ParamField:
     """One parameter: one row in the generated form."""
@@ -170,6 +317,8 @@ class ParamField:
     #: schema v2, A13 - with "confirm" only: why the field is needed and when
     #: it may stay empty, one sentence from the engine
     required_note: str | None = None
+    #: A10 - 'record_list' only: its columns, in display order
+    columns: tuple[RecordColumn, ...] | None = None
 
     @property
     def uses_v2(self) -> bool:
@@ -180,6 +329,7 @@ class ParamField:
             or self.choice_labels is not None
             or bool(self.required)
             or self.required_note is not None
+            or self.type in _V2_TYPES
         )
 
     @property
@@ -194,8 +344,8 @@ class ParamField:
 
     def is_empty(self, value: Any) -> bool:
         """Whether *value* is this field's empty value: text that is blank
-        after trimming, or a list with no row. A type that cannot be empty
-        never is (A13)."""
+        after trimming, or a list with no row (a record_list too). A type
+        that cannot be empty never is (A13)."""
         if self.type == "str":
             return not isinstance(value, str) or not value.strip()
         if self.type in REQUIRABLE_TYPES:
@@ -232,6 +382,7 @@ class ParamField:
             "choice_labels",
             "required",
             "required_note",
+            "columns",
         }
         if unknown:
             raise ParamsError(
@@ -305,6 +456,14 @@ class ParamField:
             if len(set(choice_labels)) != len(choice_labels):
                 raise ParamsError("{0}: 'choice_labels' contains duplicates".format(where))
 
+        columns_data = data.get("columns")
+        if ftype == "record_list":
+            columns = _parse_columns(columns_data, where="{0}: field {1!r}".format(where, key))
+        elif columns_data is not None:
+            raise ParamsError("{0}: 'columns' is only allowed for type 'record_list'".format(where))
+        else:
+            columns = None
+
         low, high = data.get("min"), data.get("max")
         if ftype not in _NUMERIC and (low is not None or high is not None):
             raise ParamsError(
@@ -370,6 +529,7 @@ class ParamField:
             choice_labels=choice_labels,
             required=required,
             required_note=required_note,
+            columns=columns,
         )
         # A default that its own field would reject is always a bug.
         try:
@@ -389,6 +549,8 @@ class ParamField:
             out["min"] = self.min
         if self.max is not None:
             out["max"] = self.max
+        if self.columns is not None:
+            out["columns"] = [column.to_dict() for column in self.columns]
         if self.choices is not None:
             out["choices"] = list(self.choices)
         if self.choice_labels is not None:
@@ -423,6 +585,10 @@ class ParamField:
 
         if self.type in ("xyz_list", "indexed_xyz_list"):
             return _check_xyz_list(name, value, indexed=self.type == "indexed_xyz_list")
+
+        if self.type == "record_list":
+            assert self.columns is not None  # guaranteed by from_dict
+            return _check_record_list(self.label, self.columns, value)
 
         if self.type == "bool":
             if not isinstance(value, bool):
@@ -465,6 +631,63 @@ class ParamField:
         if self.max is not None and number > self.max:
             raise ParamsError("{0}: {1} is above the maximum {2}".format(name, number, self.max))
         return number
+
+
+def _parse_columns(data: Any, *, where: str) -> tuple[RecordColumn, ...]:
+    """The ``columns`` of a record_list field: at least one, keys unique."""
+    if not isinstance(data, list) or not data:
+        raise ParamsError(
+            "{0}: type 'record_list' needs a non-empty 'columns' list, one object per column".format(where)
+        )
+    columns: list[RecordColumn] = []
+    for index, raw in enumerate(data):
+        column = RecordColumn.from_dict(raw, where="{0}: columns[{1}]".format(where, index))
+        if column.key in [c.key for c in columns]:
+            raise ParamsError("{0}: columns[{1}]: duplicate column key {2!r}".format(where, index, column.key))
+        columns.append(column)
+    return tuple(columns)
+
+
+def _check_record_list(name: str, columns: Sequence[RecordColumn], value: Any) -> list[dict[str, Any]]:
+    """The check of a ``record_list`` value: a list of objects, every
+    non-optional column present, no unknown key, each number of its column's
+    type and inside its bounds. A message names the field, the row (counted
+    from 1) and the column's label. Returns the rows with their columns in
+    declaration order and the numbers in the column's type."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise ParamsError("{0}: expected a list of rows (one object per row), got {1!r}".format(name, value))
+    keys = [column.key for column in columns]
+    out: list[dict[str, Any]] = []
+    for number, row in enumerate(value, 1):
+        if not isinstance(row, Mapping):
+            raise ParamsError("{0}: row {1} must be an object of column values, got {2!r}".format(name, number, row))
+        unknown = [key for key in row if key not in keys]
+        if unknown:
+            raise ParamsError(
+                "{0}: row {1} has unknown column(s) {2} - the columns are {3}".format(
+                    name, number, ", ".join(repr(key) for key in unknown), ", ".join(keys)
+                )
+            )
+        clean: dict[str, Any] = {}
+        for column in columns:
+            if column.key not in row:
+                if column.optional:
+                    continue
+                raise ParamsError(
+                    "{0}: row {1}, {2}: missing - every row needs it".format(name, number, column.label)
+                )
+            cell = row[column.key]
+            if cell is None and column.optional:
+                raise ParamsError(
+                    "{0}: row {1}, {2}: leave it out of the row when it is empty (null is not a "
+                    "number)".format(name, number, column.label)
+                )
+            problem = column.problem(cell)
+            if problem is not None:
+                raise ParamsError("{0}: row {1}, {2}: {3}".format(name, number, column.label, problem))
+            clean[column.key] = column.coerce(cell)
+        out.append(clean)
+    return out
 
 
 def _check_edge_list(name: str, value: Any) -> list[list[int]]:
@@ -746,9 +969,10 @@ class ParamSpec:
             v2_users = [f.key for f in fields if f.uses_v2]
             if v2_users:
                 raise ParamsError(
-                    "{0}: field(s) {1} use {2}, which need \"version\": 2 - declare it "
-                    "so an older studio cannot silently ignore them".format(
-                        where, ", ".join(repr(k) for k in v2_users), " / ".join(_V2_KEYS)
+                    "{0}: field(s) {1} use {2} or the type(s) {3}, which need \"version\": 2 - "
+                    "declare it so an older studio cannot silently ignore them".format(
+                        where, ", ".join(repr(k) for k in v2_users), " / ".join(_V2_KEYS),
+                        " / ".join(_V2_TYPES),
                     )
                 )
 
