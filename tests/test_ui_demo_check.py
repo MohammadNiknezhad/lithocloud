@@ -75,12 +75,14 @@ def test_an_empty_message_is_an_error(qtbot, panel) -> None:
     assert panel.sent == []
 
 
-def test_the_crash_preset_is_a_two_line_error(qtbot, panel) -> None:
+def test_the_crash_preset_is_a_three_line_error(qtbot, panel) -> None:
     panel.choose_preset("slow_crash")
     wait(qtbot, panel, panel._run_button)
     dialog = panel.preflight_dialog
     label = dialog.items.labels()[0]
-    assert label.text().startswith("Mode 'crash' stops the run halfway on purpose:\n")
+    assert label.text() == ("Mode 'crash' stops the run halfway on purpose:\n"
+                            "    no outputs.json is written and nothing registers.\n"
+                            "    Choose another preset to run this action.")
     assert label.property("monospace") is True
     dialog.reject()
 

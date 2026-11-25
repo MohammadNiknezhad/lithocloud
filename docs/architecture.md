@@ -843,14 +843,16 @@ import.json     {"values": {"rows": 1000}, "notes": ["..."]}     or     {"error"
   non-empty; a fix's label is one line. `ok` must agree with `errors`: false
   with at least one error, true with none (Mohammad, 2026-11-25).
   `config_file` is a path inside the folder (no absolute path, no `..`, no
-  `:`).
+  `:`, no control character).
 * A missing or malformed file - not UTF-8, larger than 4 MB, not JSON, NaN,
-  a number too large for a float, a key given twice, a lone surrogate, a
-  wrong shape - a non-zero exit (an `adapter_error.txt` the command left
+  a number too large for a float (a decimal or a whole number), a key given
+  twice, a lone surrogate, a wrong shape - a non-zero exit (an `adapter_error.txt` the command left
   gives its first line), a timeout, or a command that cannot start: "the
   check could not run", with one line saying why - never an exception.
   **Errors win** (Mohammad, 2026-11-25): when `ok` is false and `errors` is
   a good list, the errors stand even if the rest of the file is malformed -
+  a wrong shape or a refused token alike (the file is then read once more,
+  leniently, for `ok` and `errors` only; not when either is given twice) -
   the run stays blocked and the malformed part is named.
 * A fix's `set` and an import's `values` are checked against the action's
   params like a preset's values, and against the form's widgets: a number a
@@ -875,7 +877,9 @@ job's refresh of the form waits until the check is over. Then:
   a warning remains). A fix applies its values over the current form as an
   edit - the other fields keep what they hold; "(modified)" and A5 as for a
   manual edit - then Run's gate again (a fix that empties a required field
-  closes the dialog with "Fill first", as Run would), then the check again
+  closes the dialog with "Fill first", as Run would; one that empties a
+  "confirm" field asks A13's question - Fill it closes the dialog, Run anyway
+  goes on), then the check again
   by itself, and the dialog shows the new result (clean: "no warnings
   remain", Run anyway the default). Closing the dialog while it checks again
   cancels that check; the fix stays in the form;
@@ -886,7 +890,10 @@ job's refresh of the form waits until the check is over. Then:
 
 The run then starts exactly as before, with the values that were checked;
 nothing from the check is passed to it. Closing the window stops a running
-check.
+check. A process that a kill cannot end within 5 s gets its outcome anyway
+and is left to end on its own (never waited for on the GUI thread); its
+folder goes when it ends. A refresh held back during a call does not wipe the
+status line the outcome wrote.
 
 **Config view.** An action with `preflight` gets **Preview config**: the
 same check, into a `preview-` folder, then a window showing, read-only, the

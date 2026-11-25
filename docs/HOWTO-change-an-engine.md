@@ -293,7 +293,11 @@ the config a run would get, in the folder: *Preview config* shows it and
 or `{"error": "Not a config file: ..."}`, which is shown as it is. The
 values must be keys of the action's params file and pass its checks (a run's
 `"preset"` key is ignored), or the whole import is refused; they replace the
-form like a preset. A ten-line check, stdlib only:
+form like a preset. Fix and import values must also fit the form exactly -
+at most 6 decimals, a float within its box (+-1e12 when unbounded), an int
+within its box (+-2e9 when unbounded), a text of at most 32767 characters -
+or the fix is not offered and the import refused: nothing is rounded or
+clamped. A ten-line check, stdlib only:
 
 ```python
 import json, sys
