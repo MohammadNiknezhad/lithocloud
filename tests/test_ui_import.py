@@ -183,3 +183,26 @@ def test_the_saved_settings_note_is_cleared(fake: Fake, tmp_path: Path, monkeypa
     assert fake.panel.state_note
     do_import(fake, monkeypatch, picked(tmp_path, {"answer": {"values": {}}}))
     assert fake.panel.state_note == ""
+
+
+# -- review of V8 ---------------------------------------------------------------------- #
+
+
+def test_every_bad_key_is_named_those_the_form_cannot_hold_too(fake: Fake, tmp_path: Path, monkeypatch) -> None:
+    before = fake.form.raw_values()
+    do_import(fake, monkeypatch, picked(tmp_path, {"answer": {"values": {"rows": 0, "ratio": 0.1234567}}}))
+    assert fake.form.raw_values() == before
+    assert fake.panel.import_dialog.texts() == [
+        "key 'rows': rows: 0 is below the minimum 1",
+        "key 'ratio': the form cannot hold 0.1234567 - its box shows 6 decimals",
+    ]
+    fake.panel.import_dialog.reject()
+
+
+def test_a_refresh_during_an_import_keeps_its_line(qtbot, fake: Fake, tmp_path: Path, monkeypatch) -> None:
+    path = picked(tmp_path, {"exit": 2})
+    monkeypatch.setattr(panel_module.QFileDialog, "getOpenFileName", lambda *a: (str(path), ""))
+    with qtbot.waitSignal(fake.panel.command_finished, timeout=20000):
+        fake.panel._import_button.click()
+        fake.panel.set_artifacts([])                                     # a job finished meanwhile
+    assert fake.panel._status.text() == "The import could not run: the command exited with code 2 - nothing changed."

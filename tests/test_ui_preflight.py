@@ -382,11 +382,14 @@ def test_the_busy_line_and_its_cancel(qtbot, fake: Fake) -> None:
     qtbot.waitUntil(lambda: fake.checks() == [], timeout=5000)           # Windows may hold it a moment
 
 
-def test_cancel_before_the_process_has_started(qtbot, fake: Fake) -> None:
+def test_cancel_at_once_after_run(qtbot, fake: Fake) -> None:
+    """On Windows the process exists when start() returns (review PROCESS-3:
+    the name no longer claims 'no pid yet'; see test_ui_engine_command for
+    a cancel before the process has started)."""
     fake.set_case("sleep")
     with qtbot.waitSignal(fake.panel.command_finished, timeout=20000) as blocker:
         fake.panel._run_button.click()
-        fake.panel.cancel_command()                                      # no pid yet
+        fake.panel.cancel_command()
     assert blocker.args[0].status == "cancelled" and fake.sent == []
 
 
@@ -437,3 +440,82 @@ def test_python_follows_the_provider(qtbot, fake: Fake) -> None:
     fake.panel.set_python(provider)
     fake.run()
     assert asked == [1]
+
+
+# -- review of V8 ---------------------------------------------------------------------- #
+
+
+def test_errors_win_over_a_token_the_contract_refuses(fake: Fake) -> None:
+    fake.set_case("errors_win_nan")
+    outcome = fake.run()
+    assert outcome.status == "done"
+    dialog = fake.panel.preflight_dialog
+    assert not dialog.can_run and dialog.texts()[0] == "Blocked."
+    assert "NaN is not a JSON number" in dialog.texts()[1]
+    dialog.reject()
+
+
+def test_the_could_not_run_line_shows_the_engines_text_unchanged(fake: Fake) -> None:
+    fake.set_case("adapter_markup")
+    outcome = fake.run()
+    reason = "the command exited with code 2 - Config refused: <b>K</b> must be 2-5."
+    assert outcome.reason == reason
+    dialog = fake.panel.preflight_dialog
+    assert dialog.headline.textFormat() == Qt.TextFormat.PlainText
+    assert dialog.headline.text() == COULD_NOT_RUN.format(reason)
+    assert fake.panel._status.textFormat() == Qt.TextFormat.PlainText
+    dialog.reject()
+
+
+def test_the_log_shows_the_adapters_utf8_text_beside_locale_output(fake: Fake) -> None:
+    fake.set_case("adapter_accent")
+    outcome = fake.run()
+    assert outcome.reason == "the command exited with code 2 - Temp\u00e9rature n\u00e9gative refus\u00e9e"
+    assert "r\u00e9sum\u00e9 20\u00b0C" in outcome.output
+    assert outcome.output.endswith("--- adapter_error.txt ---\nTemp\u00e9rature n\u00e9gative refus\u00e9e\n")
+    assert "Temp\u00e9rature n\u00e9gative refus\u00e9e" in fake.logs
+    fake.panel.preflight_dialog.reject()
+
+
+def test_a_cut_output_starts_at_a_line(fake: Fake) -> None:
+    fake.set_case("big_accent")
+    outcome = fake.run()
+    assert outcome.output == "fin: d\u00e9j\u00e0 vu!\n"
+    assert fake.logs[-1] == "fin: d\u00e9j\u00e0 vu!"
+    fake.panel.preflight_dialog.reject()
+
+
+@pytest.mark.parametrize("answer", [FILL_IT, A13_RUN_ANYWAY])
+def test_a_fix_that_empties_a_confirm_field_asks_as_run_does(qtbot, fake: Fake, answer: str) -> None:
+    fake.set_case("confirmfix")
+    fake.run()
+    dialog = fake.panel.preflight_dialog
+    asked: list[str] = []
+
+    def reply() -> None:
+        box = QApplication.activeModalWidget()
+        assert isinstance(box, QMessageBox)
+        asked.append(box.text())
+        next(b for b in box.buttons() if b.text() == answer).click()
+
+    QTimer.singleShot(0, reply)
+    if answer == FILL_IT:
+        dialog.fix_buttons[0].click()
+        assert asked == ["Tag is empty. It names the run."]
+        assert fake.panel.preflight_dialog is None and fake.panel.command is None and fake.sent == []
+    else:
+        with qtbot.waitSignal(fake.panel.command_finished, timeout=20000):
+            dialog.fix_buttons[0].click()
+        assert asked == ["Tag is empty. It names the run."]
+        assert fake.panel.preflight_dialog is dialog and len(fake.seen()) == 2
+        dialog.reject()
+    assert fake.form.values()["tag"] == ""
+
+
+def test_a_held_back_refresh_keeps_the_outcomes_line(qtbot, fake: Fake) -> None:
+    fake.set_case("exit3")
+    fake.panel.set_artifacts([])                                         # not held back: nothing runs
+    fake.run()
+    fake.panel.set_artifacts([])                                         # held back: the dialog is open
+    fake.panel.preflight_dialog.cancel_button.click()
+    assert fake.panel._status.text() == "The run was not started."

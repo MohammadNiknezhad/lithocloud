@@ -697,9 +697,11 @@ class ParamForm(QWidget):
                 elif field.type == "float" and round(value, widget.decimals()) != value:
                     problems.append("key {0!r}: the form cannot hold {1!r} - its box shows {2} decimals".format(
                         key, value, widget.decimals()))
-            elif field.type == "str" and isinstance(value, str) and len(value) > widget.maxLength():
-                problems.append("key {0!r}: the form cannot hold a text of {1} characters - its box takes "
-                                "{2}".format(key, len(value), widget.maxLength()))
+            elif field.type == "str" and isinstance(value, str):
+                length = len(value.encode("utf-16-le", errors="surrogatepass")) // 2   # as the box counts
+                if length > widget.maxLength():
+                    problems.append("key {0!r}: the form cannot hold a text of {1} characters - its box "
+                                    "takes {2}".format(key, length, widget.maxLength()))
         return problems
 
     def reset_to_defaults(self) -> None:

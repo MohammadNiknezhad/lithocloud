@@ -617,6 +617,7 @@ class EnginePanel(QWidget):
         self._scroll = scroll
 
         self._status = QLabel("", self)
+        self._status.setTextFormat(Qt.TextFormat.PlainText)    # A11: it may carry an engine's text
         self._status.setWordWrap(True)
 
         self._run_button = QPushButton("Run", self)
@@ -774,10 +775,14 @@ class EnginePanel(QWidget):
         return self._command is not None or self._preflight_dialog is not None
 
     def _end_flow(self) -> None:
-        """A command or its dialog is over: a refresh held back runs now."""
+        """A command or its dialog is over: a refresh held back runs now,
+        keeping the line the outcome just wrote (review PANEL-2)."""
         if self._rebuild_pending and not self._flow_active():
             self._rebuild_pending = False
+            status = self._status.text()
             self._rebuild_detail()
+            if not self._status.text():
+                self._status.setText(status)
 
     def _set_busy(self, kind: "str | None") -> None:
         busy = kind is not None
@@ -898,7 +903,7 @@ class EnginePanel(QWidget):
         action = self.current_action()
         view = ConfigView(
             action.label if action is not None else "",
-            outcome.result,
+            self._fitted(outcome.result),         # as Run would offer the fixes
             outcome.config_bytes,
             outcome.config_note,
             start_dir=self._last_browse_dir,
@@ -960,9 +965,10 @@ class EnginePanel(QWidget):
                 "Import refused - {0}".format(label), "The engine refused {0}:".format(name), [result.error]
             )
             return
-        problems = list(result.problems)
-        if not problems and self._form is not None:
-            problems = self._form.unfit(dict(result.values))  # never clamped or rounded
+        # every bad key at once: those the params refuse and those the form
+        # cannot hold exactly - never clamped or rounded (review VIEWS-3)
+        checked = dict(result.values) if result.values is not None else dict(result.accepted)
+        problems = list(result.problems) + (self._form.unfit(checked) if self._form is not None else [])
         if problems or self._form is None:
             self._status.setText("The engine's values for {0} were refused - nothing changed.".format(name))
             self._show_import_dialog(
@@ -1088,6 +1094,7 @@ class EnginePanel(QWidget):
         fix = dialog.check_result.warnings[index].fix
         if fix is None:
             return
+        asked = {field.key for field in self._form.empty_required(confirm=True)}
         try:
             self._form.apply_values(dict(fix.values))
             params = self._form.values()
@@ -1099,6 +1106,14 @@ class EnginePanel(QWidget):
             self._flow = None
             self._close_preflight_dialog()
             QTimer.singleShot(0, self, self._checked_params)
+            self._end_flow()
+            return
+        # A13's question for a "confirm" field the fix emptied - asked once,
+        # as Run asks it (review PANEL-1)
+        emptied = [field for field in self._form.empty_required(confirm=True) if field.key not in asked]
+        if emptied and not self._confirm_empty(emptied):
+            self._flow = None
+            self._close_preflight_dialog()
             self._end_flow()
             return
         old = flow["request"]

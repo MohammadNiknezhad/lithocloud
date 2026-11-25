@@ -23,7 +23,8 @@ from lithocloud.ui.engine_panel import EnginePanel
 CASES = [
     "clean", "error", "warn", "warn_fix", "warn_fix_slow", "badfix", "hugefix", "roundfix", "emptyfix",
     "errors_win", "garbage", "nofile", "exit3", "adapter", "mismatch", "sleep", "slow_clean", "ask",
-    "big_output", "config",
+    "big_output", "config", "nulconfig", "errors_win_nan", "adapter_accent", "adapter_markup", "big_accent",
+    "confirmfix",
 ]
 
 MANIFEST = """
@@ -154,6 +155,27 @@ def preflight(params_file, out, extra):
         (out / "config used.json").write_bytes(config.encode("utf-8"))
         answer(out, {"ok": True, "warnings": [{"text": "Config warning.", "fix": {"label": "L", "set": {"rows": 5}}}],
                      "notes": ["config written"], "config_file": "config used.json"})
+    elif case == "nulconfig":
+        answer(out, {"ok": True, "config_file": "config\u0000.json"})
+    elif case == "errors_win_nan":
+        (out / "preflight.json").write_text(
+            '{"ok": false, "errors": ["Blocked."], "warnings": [{"text": "w", "fix": {"label": "L", '
+            '"set": {"ratio": NaN}}}]}', encoding="utf-8")
+    elif case == "adapter_accent":
+        print("r\u00e9sum\u00e9 20\u00b0C")                      # piped: the locale's code page
+        (out / "adapter_error.txt").write_text("Temp\u00e9rature n\u00e9gative refus\u00e9e", encoding="utf-8")
+        sys.exit(2)
+    elif case == "adapter_markup":
+        (out / "adapter_error.txt").write_text("Config refused: <b>K</b> must be 2-5.", encoding="utf-8")
+        sys.exit(2)
+    elif case == "big_accent":
+        sys.stdout.flush()
+        sys.stdout.buffer.write("\u00e9".encode("utf-8") * 40001 + b"\n")
+        sys.stdout.buffer.write("fin: d\u00e9j\u00e0 vu!\n".encode("utf-8"))
+        sys.stdout.buffer.flush()
+        sys.exit(1)
+    elif case == "confirmfix":
+        answer(out, {"ok": True, "warnings": [{"text": "w", "fix": {"label": "Clear tag", "set": {"tag": ""}}}]})
     print("fake: done", case)
 
 

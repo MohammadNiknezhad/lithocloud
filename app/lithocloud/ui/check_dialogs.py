@@ -181,6 +181,7 @@ class PreflightDialog(QDialog):
         self.setMinimumWidth(520)
         layout = QVBoxLayout(self)
         self.headline = QLabel("", self)
+        self.headline.setTextFormat(Qt.TextFormat.PlainText)    # it may carry the engine's text
         self.headline.setWordWrap(True)
         self.headline.setObjectName("preflightHeadline")
         layout.addWidget(self.headline)

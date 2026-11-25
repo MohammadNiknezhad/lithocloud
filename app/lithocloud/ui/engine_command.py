@@ -22,7 +22,9 @@ and reports once, through :attr:`EngineCommand.finished`, with a
   killed and the call could not run.
 * **Cancel**: kills the process tree the same way (``taskkill /T /F`` on
   Windows, as a run's Cancel); the outcome is "cancelled". Should the process
-  not report its end within :data:`KILL_GRACE_S`, the outcome is given anyway.
+  not report its end within :data:`KILL_GRACE_S`, the outcome is given anyway
+  and the process is left to end on its own - never waited for on the GUI
+  thread; its folder goes when it ends.
 * A command that cannot start, exits non-zero, times out, or writes no answer
   file or a malformed one could not run, with one line saying why
   (:attr:`CommandOutcome.reason`; an ``adapter_error.txt`` the command left
@@ -50,12 +52,11 @@ from lithocloud.core import (
     ManifestError,
     ParamSpec,
     PreflightResult,
+    load_import,
+    load_preflight,
     make_check_dir,
-    parse_import,
-    parse_preflight,
     purge_stale_check_dirs,
     read_config_bytes,
-    read_contract_file,
     remove_check_dir,
     render_action_argv,
     template_placeholders,
@@ -76,6 +77,13 @@ OUTPUT_LIMIT = 64 * 1024
 #: The three kinds of call: the check before a run, the same check for the
 #: config view, and an import.
 KINDS = ("preflight", "preview", "import")
+
+#: Processes a kill could not end within KILL_GRACE_S: kept here, without a
+#: parent, until they end - destroying a running QProcess would kill and wait
+#: for it on the GUI thread (review PROCESS-2).
+_DETACHED: set = set()
+
+_CONTINUATION = bytes(range(0x80, 0xC0))
 
 
 @dataclass
@@ -172,6 +180,10 @@ class EngineCommand(QObject):
         self._timer: QTimer | None = None
         self._grace: QTimer | None = None
         self._output = bytearray()
+        #: the output was cut to its last OUTPUT_LIMIT bytes
+        self._trimmed = False
+        #: an adapter_error.txt the command left, as text
+        self._adapter_text = ""
         self._cancelled = False
         self._timed_out = False
         self._started = False
@@ -326,6 +338,7 @@ class EngineCommand(QObject):
         self._output += bytes(self._proc.readAllStandardOutput())
         if len(self._output) > OUTPUT_LIMIT:
             del self._output[: len(self._output) - OUTPUT_LIMIT]
+            self._trimmed = True
 
     def _on_error(self, error: QProcess.ProcessError) -> None:
         # FailedToStart comes without 'finished'; the others are followed by it
@@ -362,11 +375,12 @@ class EngineCommand(QObject):
             self._read_answer()
 
     def _adapter_error(self) -> str:
+        """adapter_error.txt as a run reads it: UTF-8 (job_runner)."""
         if self.folder is None:
             return ""
         try:
             with open(self.folder / ADAPTER_ERROR_NAME, "rb") as handle:
-                return decode_output(handle.read(OUTPUT_LIMIT)).strip()
+                return handle.read(OUTPUT_LIMIT).decode("utf-8", errors="replace").strip()
         except OSError:
             return ""
 
@@ -374,24 +388,72 @@ class EngineCommand(QObject):
         text = self._adapter_error()
         if not text:
             return reason
-        if not self._output.endswith(b"\n") and self._output:
-            self._output += b"\n"
-        self._output += "--- {0} ---\n{1}\n".format(ADAPTER_ERROR_NAME, text).encode("utf-8")
+        # kept as text, joined after the command's own bytes are decoded
+        # (they may be in another encoding - review PROCESS-1)
+        self._adapter_text = text
         return "{0} - {1}".format(reason, text.splitlines()[0])
+
+    def _output_text(self) -> str:
+        """What the command printed, then an adapter_error.txt it left."""
+        data = bytes(self._output)
+        if self._trimmed:
+            # the cut may fall inside a character or a line: start at the
+            # next line (review PROCESS-1)
+            cut = data.find(b"\n")
+            data = data[cut + 1:] if cut >= 0 else data.lstrip(_CONTINUATION)
+        text = decode_output(data) if data else ""
+        if self._adapter_text:
+            if text and not text.endswith("\n"):
+                text += "\n"
+            text += "--- {0} ---\n{1}\n".format(ADAPTER_ERROR_NAME, self._adapter_text)
+        return text
 
     def _read_answer(self) -> None:
         assert self.folder is not None
         name = IMPORT_NAME if self.kind == "import" else PREFLIGHT_NAME
         try:
-            data = read_contract_file(self.folder / name)
             if self.kind == "import":
-                result: Any = parse_import(data, self.spec)
+                result: Any = load_import(self.folder / name, self.spec)
             else:
-                result = parse_preflight(data, self.spec)
+                result = load_preflight(self.folder / name, self.spec)
         except ContractError as exc:
             self._finish("failed", reason=str(exc))
             return
+        except Exception as exc:  # noqa: BLE001 - never an exception past the contract
+            self._finish("failed", reason="its answer could not be read - {0!r}".format(exc))
+            return
         self._finish("done", result=result)
+
+    def _detach_process(self) -> bool:
+        """A process still running when the outcome is given (the grace
+        fallback): leave it to end on its own, then delete it and its folder.
+        True when it was detached."""
+        proc = self._proc
+        if proc is None or proc.state() == QProcess.ProcessState.NotRunning:
+            return False
+        for signal, slot in (
+            (proc.finished, self._on_finished),
+            (proc.errorOccurred, self._on_error),
+            (proc.readyReadStandardOutput, self._drain),
+            (proc.started, self._on_started),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        proc.setParent(None)
+        _DETACHED.add(proc)
+        folder = self.folder
+
+        def ended(*_args) -> None:
+            _DETACHED.discard(proc)
+            proc.deleteLater()
+            remove_check_dir(folder)
+
+        proc.readyReadStandardOutput.connect(proc.readAllStandardOutput)   # never a full pipe
+        proc.finished.connect(ended)
+        self._proc = None
+        return True
 
     def _finish(self, status: str, *, result: Any = None, reason: str = "") -> None:
         if self._done:
@@ -400,17 +462,20 @@ class EngineCommand(QObject):
         for timer in (self._timer, self._grace):
             if timer is not None:
                 timer.stop()
-        outcome = CommandOutcome(
-            kind=self.kind,
-            status=status,
-            result=result,
-            reason=reason,
-            output=decode_output(bytes(self._output)) if self._output else "",
-        )
-        if self.kind == "preview" and status == "done" and self.folder is not None:
-            outcome.config_name = result.config_file or ""
-            outcome.config_bytes, outcome.config_note = read_config_bytes(result, self.folder)
-        if not remove_check_dir(self.folder):
+        try:
+            outcome = CommandOutcome(
+                kind=self.kind, status=status, result=result, reason=reason, output=self._output_text()
+            )
+            if self.kind == "preview" and status == "done" and self.folder is not None:
+                outcome.config_name = result.config_file or ""
+                outcome.config_bytes, outcome.config_note = read_config_bytes(result, self.folder)
+        except Exception as exc:  # noqa: BLE001 - the panel must always hear the end (review CORE-1)
+            outcome = CommandOutcome(
+                kind=self.kind, status="failed", reason="its answer could not be read - {0!r}".format(exc)
+            )
+        if self._detach_process():
+            pass                               # its folder goes when it ends
+        elif not remove_check_dir(self.folder):
             folder = self.folder               # Windows may still hold a killed command's file
             QTimer.singleShot(1000, lambda: remove_check_dir(folder))
         # always from the event loop - never from inside start()

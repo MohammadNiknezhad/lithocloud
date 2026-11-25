@@ -166,6 +166,8 @@ def test_apply_values_refuses_and_changes_nothing(form: ParamForm) -> None:
         ({"ratio": 1e-7}, "key 'ratio': the form cannot hold 1e-07 - its box shows 6 decimals"),
         ({"ratio": 34.12345678}, "key 'ratio': the form cannot hold 34.12345678 - its box shows 6 decimals"),
         ({"name": "x" * 40000}, "key 'name': the form cannot hold a text of 40000 characters - its box takes 32767"),
+        ({"name": "\U0001f600" * 16384}, "key 'name': the form cannot hold a text of 32768 characters - its box "
+                                         "takes 32767"),
     ],
 )
 def test_unfit_names_what_a_widget_cannot_hold(form: ParamForm, values, problem: str) -> None:
@@ -176,3 +178,53 @@ def test_unfit_names_what_a_widget_cannot_hold(form: ParamForm, values, problem:
 def test_unfit_accepts_what_fits(form: ParamForm) -> None:
     assert form.unfit({"rows": 1000, "big": 2_000_000_000, "ratio": 34.123456, "dip": 90.0, "name": "ok",
                        "pts": [[1e300, 0.1234567, 3.0]], "mode": "b"}) == []
+
+
+# -- review of V8 ---------------------------------------------------------------------- #
+
+
+def test_a_cancel_before_the_process_has_started(qtbot, engine, tmp_path: Path, monkeypatch) -> None:
+    """The branches for a cancel before there is a process (review PROCESS-3):
+    cancelled at once, and the process killed as soon as it starts."""
+    from PySide6.QtCore import QProcess
+
+    started: list = []
+
+    class LateStart(QProcess):
+        def start(self, *args):
+            self.parent().cancel()                       # before the process exists
+            started.append(self)
+            super().start(*args)
+
+    monkeypatch.setattr(engine_command, "QProcess", LateStart)
+    monkeypatch.setattr(engine_command, "TIMEOUT_S", 30.0)
+    call = command(engine, tmp_path, params={**load_params(engine.params_path("checked")).validate({}),
+                                             "case": "sleep"})
+    with qtbot.waitSignal(call.finished, timeout=5000) as blocker:
+        call.start()
+    assert blocker.args[0].status == "cancelled"
+    proc = started[0]
+    qtbot.waitUntil(lambda: proc.state() == QProcess.ProcessState.NotRunning, timeout=10000)
+
+
+def test_a_process_a_kill_cannot_end_is_left_to_end_on_its_own(qtbot, engine, tmp_path: Path, monkeypatch) -> None:
+    """Review PROCESS-2: after the grace the outcome comes, and the process is
+    not destroyed (and waited for) with the command."""
+    monkeypatch.setattr(engine_command, "KILL_GRACE_S", 0.5)
+    monkeypatch.setattr(EngineCommand, "_kill_tree", lambda self: None)       # a kill that does nothing
+    call = command(engine, tmp_path, params={**load_params(engine.params_path("checked")).validate({}),
+                                             "case": "sleep"})
+    with qtbot.waitSignal(call.finished, timeout=20000) as blocker:
+        call.start()
+        call.cancel()
+    assert blocker.args[0].status == "cancelled"
+    assert len(engine_command._DETACHED) == 1
+    proc = next(iter(engine_command._DETACHED))
+    assert proc.parent() is None and proc.state() != proc.ProcessState.NotRunning
+    folder = call.folder
+    assert folder.exists()                                                   # held until it ends
+    call.deleteLater()
+    qtbot.wait(50)
+    assert proc.state() != proc.ProcessState.NotRunning                      # not killed with the command
+    proc.kill()                                                              # end it now
+    qtbot.waitUntil(lambda: not engine_command._DETACHED and not folder.exists(), timeout=10000)

@@ -203,3 +203,37 @@ def test_a_long_config_shows_its_start_and_exports_whole(qtbot, tmp_path: Path, 
 
 def test_the_display_limit() -> None:
     assert config_view.DISPLAY_LIMIT == 2 * 1024 * 1024
+
+
+# -- review of V8 ---------------------------------------------------------------------- #
+
+
+def test_a_control_character_in_config_file_is_one_line_not_a_locked_panel(fake: Fake) -> None:
+    fake.set_case("nulconfig")
+    outcome = preview(fake)
+    assert outcome.status == "failed" and "holds a control character" in outcome.reason
+    assert fake.panel.command is None and fake.panel._preview_button.isEnabled() and fake.panel.busy_text() == ""
+    assert fake.panel._status.text().startswith("The config preview could not run: preflight.json: 'config_file' ")
+    assert fake.checks() == []
+
+
+def test_the_panel_hears_the_end_even_if_reading_the_config_fails(fake: Fake, monkeypatch) -> None:
+    from lithocloud.ui import engine_command
+
+    def broken(result, folder):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(engine_command, "read_config_bytes", broken)
+    fake.set_case("config")
+    outcome = preview(fake)
+    assert outcome.status == "failed" and outcome.reason == "its answer could not be read - RuntimeError('disk on fire')"
+    assert fake.panel.command is None and fake.checks() == []
+
+
+def test_the_view_says_not_offered_for_a_fix_the_form_cannot_hold(fake: Fake) -> None:
+    fake.set_case("roundfix")
+    preview(fake)
+    texts = fake.panel.config_view.findings.texts()
+    assert texts == ["Warnings", "w", "fix 'Fine' not offered - key 'ratio': the form cannot hold 0.1234567 - its box "
+                     "shows 6 decimals"]
+    fake.panel.config_view.reject()
