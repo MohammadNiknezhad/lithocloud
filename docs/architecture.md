@@ -852,12 +852,15 @@ import.json     {"values": {"rows": 1000}, "notes": ["..."]}     or     {"error"
   **Errors win** (Mohammad, 2026-11-25): when `ok` is false and `errors` is
   a good list, the errors stand even if the rest of the file is malformed -
   a wrong shape or a refused token alike (the file is then read once more,
-  leniently, for `ok` and `errors` only; not when either is given twice) -
+  leniently, for `ok` and `errors` only; not when the top-level `ok` or
+  `errors` is given twice) -
   the run stays blocked and the malformed part is named.
 * A fix's `set` and an import's `values` are checked against the action's
   params like a preset's values, and against the form's widgets: a number a
   spin box cannot hold (outside its range, or with more decimals than it
-  shows) or a text longer than its box takes is refused too - nothing is
+  shows) or a text longer than its box takes (32767, counted as the box
+  counts: a character beyond the Basic Multilingual Plane, an emoji, counts
+  twice) is refused too - nothing is
   ever clamped or rounded silently (Mohammad, 2026-11-25). A fix that fails
   is not offered and its warning says why; an import that fails is refused
   whole, every bad key named (Mohammad, 2026-11-25). An import's `"preset"` -
@@ -892,7 +895,8 @@ The run then starts exactly as before, with the values that were checked;
 nothing from the check is passed to it. Closing the window stops a running
 check. A process that a kill cannot end within 5 s gets its outcome anyway
 and is left to end on its own (never waited for on the GUI thread); its
-folder goes when it ends. A refresh held back during a call does not wipe the
+folder goes when it ends. When the studio quits it lets go of such a process
+without waiting; its folder is then left to the purge of folders a day old. A refresh held back during a call does not wipe the
 status line the outcome wrote.
 
 **Config view.** An action with `preflight` gets **Preview config**: the
