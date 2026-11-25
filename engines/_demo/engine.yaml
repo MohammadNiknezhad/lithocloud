@@ -4,7 +4,8 @@
 # progress log, outputs.json registration, failure, the interactive
 # console path and (A9, 2026-11-24) the result list and the Results view:
 # output labels, captions, key results, an optional output, and one file of
-# each kind a viewer handles - with zero science logic.
+# each kind a viewer handles; (A8) a progress file with a composed sub text;
+# (A10, 2026-11-25) record rows and number tuples - with zero science logic.
 id: demo
 name: Demo Engine (dev only)
 version: 0.1.0
@@ -111,7 +112,9 @@ actions:
         state: state
         stage: stage
         step: task
-        sub: method
+        # A8 extension (2026-11-25): composed from templates - each shown only
+        # while every key it names is present and not null
+        sub: ["{method}", "K={K}", "({k_index} of {k_total})"]
         fraction: fraction
         done: done
         total: total
@@ -120,6 +123,22 @@ actions:
         updated: updated
       terminal: [finished, failed]
       stages: [prepare, count, search, write]
+  - id: fields
+    label: Record rows and number tuples (A10)
+    description: >
+      Takes a table of record rows (an optional set number, dip and dip
+      direction, with bounds), a three-number point with Browse - required -
+      and a two-number face without, and writes what it received to
+      fields.json, so the A10 widgets can be tried: try the 'Example site'
+      preset, then edit a cell or empty one box of the face.
+    interactive: false
+    outputs:
+      - key: received
+        type: report
+        label: Received values
+        caption: The rows and the tuples exactly as the engine received them in params.json.
+    params: params_fields.json
+    presets: presets_fields.json
 run:
   # --previous={...} (embedded style) so an omitted optional input leaves no
   # dangling flag: the engine receives --previous= and treats empty as absent.

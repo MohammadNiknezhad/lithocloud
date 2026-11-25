@@ -2,8 +2,9 @@
 
 Sleeps, prints progress lines, writes a small CSV, and demonstrates the
 outputs.json contract the shell registers artifacts from. Its 'results'
-action writes one file of each kind the Results view shows (A9). Stdlib
-only: this file must run under any Python the studio hands it.
+action writes one file of each kind the Results view shows (A9); 'progress'
+writes a progress file (A8); 'fields' echoes record rows and number tuples
+(A10). Stdlib only: this file must run under any Python the studio hands it.
 
 Called by the studio as (see engine.yaml):
 
@@ -240,13 +241,17 @@ def action_progress(run_dir: Path, params: dict, previous: str) -> int:
     path = folder / "status.json"
     started = time.monotonic()
 
-    def status(state, stage, task=None, method=None, fraction=None, done=None, total=None, detail=None):
+    def status(state, stage, task=None, method=None, fraction=None, done=None, total=None, detail=None,
+               k=None, k_index=None, k_total=None):
         write_status(path, {
             "schema": "demo-progress-1",
             "state": state,
             "stage": stage,
             "task": task,
             "method": method,
+            "K": k,
+            "k_index": k_index,
+            "k_total": k_total,
             "fraction": fraction,
             "done": done,
             "total": total,
@@ -267,9 +272,12 @@ def action_progress(run_dir: Path, params: dict, previous: str) -> int:
     print("demo (progress): counted {0} rows".format(rows), flush=True)
 
     starts = 12
+    plan = (2, 3, 4, 5)                          # the K values searched, three starts each
     for start in range(1, starts + 1):
+        index = (start - 1) * len(plan) // starts
         status("running", "search", "searching", method="multi-start", fraction=None, done=start,
-               total=None, detail="start {0} of max 50".format(start))
+               total=None, detail="start {0} of max 50".format(start),
+               k=plan[index], k_index=index + 1, k_total=len(plan))
         time.sleep(seconds * 0.4 / starts)
     print("demo (progress): search done after {0} starts".format(starts), flush=True)
 
@@ -284,9 +292,20 @@ def action_progress(run_dir: Path, params: dict, previous: str) -> int:
     return 0
 
 
+def action_fields(run_dir: Path, params: dict, previous: str) -> int:
+    """A10: echo the record rows and the number tuples as received."""
+    received = {key: params.get(key) for key in ("sets", "point", "face")}
+    with open(run_dir / "fields.json", "w", encoding="utf-8") as handle:
+        json.dump(received, handle, indent=2)
+    print("demo (fields): {0} row(s), point {1}, face {2}".format(
+        len(received["sets"] or []), received["point"], received["face"]), flush=True)
+    write_outputs(run_dir, {"received": ["fields.json"]})
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["run", "ask", "results", "progress"])
+    parser.add_argument("action", choices=["run", "ask", "results", "progress", "fields"])
     parser.add_argument("--params", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--previous", default="")
@@ -301,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:
         return action_results(run_dir, params, args.previous)
     if args.action == "progress":
         return action_progress(run_dir, params, args.previous)
+    if args.action == "fields":
+        return action_fields(run_dir, params, args.previous)
     return action_ask(run_dir, params, args.previous)
 
 

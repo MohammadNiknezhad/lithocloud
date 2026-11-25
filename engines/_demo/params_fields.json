@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "fields": [
+    {
+      "key": "sets",
+      "label": "Excluded sets",
+      "type": "record_list",
+      "default": [],
+      "columns": [
+        {"key": "id", "label": "Set", "type": "int", "min": 0, "optional": true},
+        {"key": "dip", "label": "Dip (deg)", "type": "float", "min": 0, "max": 90},
+        {"key": "dip_direction", "label": "Dip direction (deg)", "type": "float", "min": 0, "max": 360, "max_exclusive": true}
+      ],
+      "help": "A10 record rows: one row per set, the set number optional (an empty Set cell shows '–' and is left out of the row), dip 0-90 and dip direction from 0 up to, not including, 360. Tab moves across the cells; Enter in the last row adds a row."
+    },
+    {
+      "key": "point",
+      "label": "Reference point",
+      "type": "number_tuple",
+      "default": null,
+      "count": 3,
+      "labels": ["E", "N", "Z"],
+      "browse": true,
+      "required": true,
+      "help": "A10 number tuple with Browse: three boxes that may all stay empty (null) - here they must be filled before Run (A13). Browse reads the first three numbers of the first line of a small text file that starts with a number."
+    },
+    {
+      "key": "face",
+      "label": "Face (dip, direction)",
+      "type": "number_tuple",
+      "default": null,
+      "count": 2,
+      "labels": ["Dip", "Dip direction"],
+      "min": 0,
+      "max": [90, 360],
+      "help": "A10 number tuple without Browse: both boxes or neither; dip 0-90, dip direction 0-360."
+    }
+  ]
+}

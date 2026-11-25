@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "default": "blank",
+  "presets": {
+    "blank": {
+      "label": "Blank (default)",
+      "values": {}
+    },
+    "example": {
+      "label": "Example site",
+      "values": {
+        "sets": [
+          {"id": 1, "dip": 62.0, "dip_direction": 135.0},
+          {"dip": 10.5, "dip_direction": 300.0}
+        ],
+        "point": [607760.5, 5047840.25, -10.0],
+        "face": [75.0, 200.0]
+      }
+    }
+  }
+}
