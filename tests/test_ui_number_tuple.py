@@ -425,3 +425,51 @@ def test_a_box_pair_shrinks_rather_than_run_past_the_edge(form: ParamForm) -> No
     width = (pair.minimumSizeHint().width() + pair.sizeHint().width()) // 2
     for item, rect in face._flow._place(QRect(0, 0, width, 0))[0]:
         assert rect.right() < width or rect.width() == item.minimumSize().width()
+
+
+# -- fix-check round ------------------------------------------------------------------- #
+
+
+def test_browse_reads_a_long_file_with_cr_line_ends(form: ParamForm, tmp_path: Path) -> None:
+    """Fix-check N3: Excel's 'CSV (Macintosh)' ends its lines with CR only."""
+    text = "X,Y,Z\r607760.5,5047840.25,-10\r" + "1,2,3\r" * 30_000
+    assert form.widget("ref").fill_from_file(write(tmp_path, "cr.csv", text))
+    assert form.values()["ref"] == [607760.5, 5047840.25, -10.0]
+
+
+def test_browse_reads_one_line_longer_than_64_kb(form: ParamForm, tmp_path: Path) -> None:
+    text = " ".join(str(n) for n in range(1, 30_000)) + "\n"
+    assert len(text) > BROWSE_LIMIT
+    assert form.widget("ref").fill_from_file(write(tmp_path, "one.txt", text))
+    assert form.values()["ref"] == [1.0, 2.0, 3.0]
+
+
+def test_browse_uses_the_last_line_of_a_file_of_exactly_64_kb(form: ParamForm, tmp_path: Path) -> None:
+    line = "607760.5 5047840.25 -10"
+    text = "#" * (BROWSE_LIMIT - len(line) - 1) + "\n" + line                # no final line break
+    assert len(text.encode()) == BROWSE_LIMIT
+    assert form.widget("ref").fill_from_file(write(tmp_path, "exact.txt", text))
+    assert form.values()["ref"] == [607760.5, 5047840.25, -10.0]
+
+
+@pytest.mark.parametrize("char", ["\u00e9", "\u20ac", "\U0001f600"])
+def test_browse_reads_a_utf8_bom_file_cut_inside_a_character(form: ParamForm, tmp_path: Path, char: str) -> None:
+    """Fix-check W5: Excel's 'CSV UTF-8' writes a BOM; the 64 KB limit may cut
+    a character of several bytes."""
+    head = b"\xef\xbb\xbf607760.5;5047840.25;-10\n"
+    filler = char.encode("utf-8")
+    body = head + b"#" * (BROWSE_LIMIT - len(head) - 1) + filler * 4
+    assert form.widget("ref").fill_from_file(write(tmp_path, "bom.csv", body))
+    assert form.values()["ref"] == [607760.5, 5047840.25, -10.0]
+
+
+def test_a_tuple_shaped_differently_after_a_params_change_is_counted(qtbot, tmp_path: Path) -> None:
+    """Fix-check N2 for the boxes: count 3 -> 2 within the session."""
+    panel, _sent = make_panel(qtbot, tmp_path, POINT)
+    panel.form.widget("ref").boxes[0].setText("1")                           # a partial point
+    params_file = tmp_path / "engines" / "tup" / "params_run.json"
+    two = {**POINT, "count": 2, "labels": ["E", "N"]}
+    params_file.write_text(json.dumps({"version": 2, "fields": [two, FACE]}), encoding="utf-8")
+    panel.set_artifacts([])
+    assert panel.form.values()["ref"] is None
+    assert panel.state_note == "1 saved setting was no longer valid and was reset."

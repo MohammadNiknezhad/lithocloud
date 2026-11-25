@@ -469,3 +469,46 @@ def test_spare_height_is_not_spread_into_gaps(qtbot) -> None:
     buttons_bottom = max(b.y() + b.height() for b in (records._add, records._remove, records._up, records._down))
     assert records.table.y() - buttons_bottom <= 12                          # the buttons may wrap: their last line
     assert not records._message.isVisible()                                  # an empty message takes no room
+
+
+# -- fix-check round ------------------------------------------------------------------- #
+
+
+def test_a_rebuild_while_a_cell_is_being_typed_keeps_the_text_and_raises_nothing(qtbot, tmp_path: Path) -> None:
+    """Fix-check N1 (a slot raised after the table was gone) and NEW-DOC-2 (the
+    open editor's text was lost): a job ends while the operator types a cell."""
+    panel, _sent = make_panel(qtbot, tmp_path)
+    records = panel.form.widget("sets")
+    records.add_row()
+    records.table.editItem(records.table.item(0, 1))
+    editor = [e for e in records.table.viewport().findChildren(QLineEdit) if e.isVisible()][0]
+    editor.setFocus()
+    QTest.keyClicks(editor, "45")
+    panel.set_artifacts([])                                                  # pytest-qt fails on a raising slot
+    qtbot.wait(50)
+    records = panel.form.widget("sets")
+    assert records.cell_text(0, 1) == "45" and panel.state_note == ""
+
+
+def test_a_params_file_changed_within_the_session_still_counts_as_a_drop(qtbot, tmp_path: Path) -> None:
+    """Fix-check N2: the typed texts no longer fit the field, so they cannot
+    bring it back - the note says the setting was reset."""
+    panel, _sent = make_panel(qtbot, tmp_path)
+    records = panel.form.widget("sets")
+    records.add_row()
+    records.set_cell_text(0, 1, "45")                                        # dip direction still to come
+    params_file = tmp_path / "engines" / "rec" / "params_run.json"
+    fewer = {**FIELD, "columns": COLUMNS[1:]}                                # a column removed meanwhile
+    params_file.write_text(json.dumps({"version": 2, "fields": [fewer]}), encoding="utf-8")
+    panel.set_artifacts([])
+    assert panel.form.widget("sets").row_count() == 0
+    assert panel.state_note == "1 saved setting was no longer valid and was reset."
+
+
+@pytest.mark.parametrize("width", range(150, 951, 50))
+def test_no_header_label_is_cut_at_any_width(qtbot, widget: RecordListWidget, width: int) -> None:
+    """Fix-check NEW-DOC-1: an equal share must hold the widest label."""
+    widget.resize(width, 300)
+    qtbot.wait(10)
+    header = widget.table.horizontalHeader()
+    assert all(header.sectionSize(i) >= header.sectionSizeHint(i) for i in range(3)), width

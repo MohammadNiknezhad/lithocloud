@@ -84,12 +84,13 @@ def _read_text(data: bytes) -> str:
     cut by the 64 KB limit is left out), else the locale's encoding."""
     if data.startswith(_UTF16_BOMS):
         return data.decode("utf-16", errors="replace")
+    body = data[3:] if data.startswith(b"\xef\xbb\xbf") else data      # the BOM, then the text
     try:
-        return data.decode("utf-8-sig")
+        return body.decode("utf-8")
     except UnicodeDecodeError as exc:
-        if len(data) == BROWSE_LIMIT and exc.start >= len(data) - 3:
+        if len(data) >= BROWSE_LIMIT and exc.start >= len(body) - 3:       # a character cut by the limit
             try:
-                return data[:exc.start].decode("utf-8-sig")
+                return body[:exc.start].decode("utf-8")
             except UnicodeDecodeError:
                 pass
         return data.decode(locale.getpreferredencoding(False) or "latin-1", errors="replace")
@@ -151,8 +152,10 @@ class NumberTupleWidget(QWidget):
             box = QLineEdit(pair)
             box.setValidator(_NumberValidator(box))
             box.setPlaceholderText(text)
-            # wide enough to read a projected coordinate such as 5047900.387
-            box.setMinimumWidth(box.fontMetrics().horizontalAdvance("-5047900.387") + 12)
+            # wide enough for most of a projected coordinate (5047900.38); a
+            # longer text scrolls in the box. Narrow enough that a pair fits
+            # the engine panel at its own minimum width (review W2)
+            box.setMinimumWidth(box.fontMetrics().horizontalAdvance("5047900.38") + 8)
             box.textChanged.connect(lambda _text, i=index: self._on_text(i))
             label.setBuddy(box)
             row.addWidget(label)
@@ -244,11 +247,17 @@ class NumberTupleWidget(QWidget):
         would otherwise fall back, its field's check refusing it (review W1)."""
         return {"boxes": [box.text() for box in self.boxes]}
 
+    def accepts_entry_state(self, state: Any) -> bool:
+        """Whether :meth:`set_entry_state` would take *state*: as many texts as
+        boxes (a params file changed within the session may not)."""
+        texts = state.get("boxes") if isinstance(state, dict) else None
+        return isinstance(texts, list) and len(texts) == len(self.boxes) and all(isinstance(t, str) for t in texts)
+
     def set_entry_state(self, state: Any) -> bool:
         """Put back what :meth:`entry_state` returned; anything else is ignored."""
-        texts = state.get("boxes") if isinstance(state, dict) else None
-        if not isinstance(texts, list) or len(texts) != len(self.boxes) or not all(isinstance(t, str) for t in texts):
+        if not self.accepts_entry_state(state):
             return False
+        texts = state["boxes"]
         self._quiet = True
         try:
             for box, text in zip(self.boxes, texts):
@@ -277,13 +286,19 @@ class NumberTupleWidget(QWidget):
         path = Path(path)
         try:
             with open(path, "rb") as handle:
-                data = handle.read(BROWSE_LIMIT)
+                data = handle.read(BROWSE_LIMIT + 1)       # one byte more: is the file longer?
         except OSError as exc:
             self._say("Cannot read {0}: {1}".format(path.name, exc.strerror or exc))
             return False
-        text = _read_text(data)
-        if len(data) == BROWSE_LIMIT:            # the last line may be cut: never use it (review TD-2)
-            text = text[: text.rfind("\n") + 1]
+        cut = len(data) > BROWSE_LIMIT
+        text = _read_text(data[:BROWSE_LIMIT])
+        if cut:                                  # the last line may be cut: never use it (TD-2, N3)
+            end = max(text.rfind("\n"), text.rfind("\r"))
+            if end >= 0:
+                text = text[: end + 1]
+            else:                                # one line longer than the limit: drop its cut word
+                text = _SEPARATORS.split(text)
+                text = " ".join(text[:-1])
         numbers, why = first_numbers(text, len(self.boxes))
         if numbers is None:
             self._say("{0}: {1} - nothing was changed.".format(path.name, why))

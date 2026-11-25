@@ -584,6 +584,9 @@ class ParamForm(QWidget):
         for field in self._spec:
             if field.type not in _TYPED_IN_PLACE or field.key not in values or field.key not in state:
                 continue
+            widget = self._widgets[field.key]
+            if not widget.accepts_entry_state(state[field.key]):
+                continue                         # the params file changed: a real drop (review N2)
             try:
                 field.check(values[field.key])
             except Exception:  # noqa: BLE001 - refused: the typed texts bring it back

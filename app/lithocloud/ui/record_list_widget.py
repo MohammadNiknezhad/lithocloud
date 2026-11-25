@@ -74,6 +74,7 @@ class _CellDelegate(QStyledItemDelegate):
         editor = QLineEdit(parent)
         editor.setFrame(False)
         editor.setProperty("record_row", index.row())
+        editor.setProperty("record_column", index.column())
         column = index.column()
         editor.textEdited.connect(lambda text, e=editor, r=index.row(), c=column: self._owner._live(e, r, c, text))
         return editor
@@ -157,7 +158,9 @@ class RecordListWidget(QWidget):
         self.table.setTabKeyNavigation(True)
         delegate = _CellDelegate(self)
         self.table.setItemDelegate(delegate)
-        delegate.closeEditor.connect(lambda *_args: self._revalidate())     # Escape too (W6)
+        # Escape too (W6); a bound method, so the connection ends with this
+        # widget - a rebuild can close an editor after the table is gone (N1)
+        delegate.closeEditor.connect(self._on_editor_closed)
         self.table.setMinimumHeight(110)
         self.table.setMaximumHeight(180)
         # never taller than it needs: the form's spare height is not spread
@@ -242,18 +245,30 @@ class RecordListWidget(QWidget):
         column cannot take. The engine panel carries it across a rebuild of the
         form within a session (amendment A5), where the value itself would fall
         back to the preset because the field's check refuses it (review W1)."""
-        return {"cells": [[self.cell_text(row, column) for column in range(len(self._columns))]
-                          for row in range(self.table.rowCount())]}
+        cells = [[self.cell_text(row, column) for column in range(len(self._columns))]
+                 for row in range(self.table.rowCount())]
+        for editor in self.table.viewport().findChildren(QLineEdit):   # a cell still being typed (NEW-DOC-2)
+            row, column = editor.property("record_row"), editor.property("record_column")
+            if editor.isVisible() and isinstance(row, int) and isinstance(column, int) \
+                    and 0 <= row < len(cells) and 0 <= column < len(self._columns):
+                cells[row][column] = editor.text().strip()
+        return {"cells": cells}
+
+    def accepts_entry_state(self, state: Any) -> bool:
+        """Whether :meth:`set_entry_state` would take *state*: rows as wide as
+        this table (a params file changed within the session may not)."""
+        cells = state.get("cells") if isinstance(state, dict) else None
+        return isinstance(cells, list) and all(
+            isinstance(row, list) and len(row) == len(self._columns) and all(isinstance(t, str) for t in row)
+            for row in cells
+        )
 
     def set_entry_state(self, state: Any) -> bool:
         """Put back what :meth:`entry_state` returned; anything else is ignored.
         True when the cells were put back."""
-        cells = state.get("cells") if isinstance(state, dict) else None
-        if not isinstance(cells, list) or any(
-            not isinstance(row, list) or len(row) != len(self._columns) or not all(isinstance(t, str) for t in row)
-            for row in cells
-        ):
+        if not self.accepts_entry_state(state):
             return False
+        cells = state["cells"]
         self._updating = True
         try:
             self.table.setRowCount(0)
@@ -277,15 +292,19 @@ class RecordListWidget(QWidget):
         self._fit_columns()
 
     def _fit_columns(self) -> None:
-        """Columns share the width while every header label fits; on a narrow
-        panel they take their labels' width and the table scrolls sideways
-        itself, so a label is never cut (review W9)."""
+        """Columns share the width equally while every header label fits in
+        an equal share; else each takes its label's width - the last one
+        filling what is left - and the table scrolls sideways itself, so a
+        label is never cut (review W9, NEW-DOC-1)."""
         header = self.table.horizontalHeader()
-        needed = sum(header.sectionSizeHint(index) for index in range(len(self._columns)))
-        mode = QHeaderView.ResizeMode.Stretch if self.table.viewport().width() >= needed else \
-            QHeaderView.ResizeMode.ResizeToContents
-        if header.sectionResizeMode(0) != mode:
+        hints = [header.sectionSizeHint(index) for index in range(len(self._columns))]
+        room = self.table.viewport().width()
+        equal = room >= max(hints) * len(hints)
+        mode = QHeaderView.ResizeMode.Stretch if equal else QHeaderView.ResizeMode.ResizeToContents
+        fill = not equal and room >= sum(hints)          # the last column takes what is left
+        if header.sectionResizeMode(0) != mode or header.stretchLastSection() != fill:
             header.setSectionResizeMode(mode)
+            header.setStretchLastSection(fill)
 
     def columns_fit(self) -> bool:
         """Whether the columns share the width (every label fits)."""
@@ -439,6 +458,12 @@ class RecordListWidget(QWidget):
         finally:
             self._updating = was
         self._say(first or "")
+
+    def _on_editor_closed(self, *_args) -> None:
+        try:
+            self._revalidate()
+        except RuntimeError:          # the table went with a rebuild of the form (N1)
+            pass
 
     def _first_problem_text(self, *, skip: "tuple[int, int] | None" = None) -> str:
         """The message for the first cell the table marks now ('' for none)."""
