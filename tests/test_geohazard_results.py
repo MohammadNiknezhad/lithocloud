@@ -75,6 +75,7 @@ RULES = {
     "edge_clouds": ("W1", "W2", "W3", "W5"),
     "hazard_maps": ("W6", "W7"),
     "hazard_tables": ("W6", "W7"),
+    "kinematics": ("W5",),                      # session V9 item 5a: 'every kinematic result' (Kinematic records)
 }
 #: ... and the plug's own sentences: the joint-set results, the edge-free results,
 #: Export for Dips, config used (GA1 Table 2a)
@@ -162,10 +163,13 @@ def test_the_outputs_follow_the_briefings_order(engine) -> None:
 
 
 def test_the_generator_mirrors_the_shells_limits() -> None:
+    from lithocloud.core.params import TUPLE_COUNTS
+    from lithocloud.core.progress import COMPOSABLE_SLOTS
     assert generator.PROGRESS_SLOTS == PROGRESS_SLOTS
-    # the plug may lag behind the shell, never run ahead of it: every mark it
-    # allows the shell allows too (A10 added record_list, 2026-11-25)
-    assert set(generator.REQUIRABLE_TYPES) <= set(REQUIRABLE_TYPES)
+    # session V9 item 1b: the list of types that may be 'required' follows the shell's (A10: record_list and
+    # number_tuple); the composed progress slots and the tuple counts are the shell's too
+    assert generator.REQUIRABLE_TYPES == tuple(REQUIRABLE_TYPES)
+    assert generator.COMPOSABLE_SLOTS == tuple(COMPOSABLE_SLOTS) and generator.TUPLE_COUNTS == tuple(TUPLE_COUNTS)
     assert generator.MAX_OUTPUT_LABEL == MAX_OUTPUT_LABEL == 40
 
 
@@ -387,10 +391,13 @@ def test_the_progress_block_is_eis_progress_file(engine) -> None:
     for action in RUN_ACTIONS:
         spec = engine.action(action).progress
         assert spec.file == "*/" + progress["file"] and spec.schema == progress["schema"] == "progress-1"
-        assert dict(spec.fields) == {"state": "state", "stage": "stage", "step": "task", "sub": "method",
+        assert dict(spec.fields) == {"state": "state", "stage": "stage", "step": "task",
+                                     "sub": ("{method}", "K={K}", "({k_index} of {k_total})"),   # V9 item 2
                                      "fraction": "fraction", "done": "done", "total": "total", "detail": "detail",
                                      "elapsed_s": "elapsed_s", "updated": "updated"}
-        assert set(dict(spec.fields).values()) <= set(names)                 # every mapped key exists in EI
+        read = [key for value in dict(spec.fields).values()
+                for key in (re.findall(r"\{([^{}]+)\}", " ".join(value)) if isinstance(value, tuple) else [value])]
+        assert set(read) <= set(names) and {"method", "K", "k_index", "k_total"} <= set(read)   # every key in EI
         assert set(dict(spec.fields)) == set(PROGRESS_SLOTS)                 # every slot the shell has
         assert spec.terminal == ("finished", "failed") and set(spec.terminal) <= set(progress["states"])
         assert spec.stages == tuple(interface()["cli"]["stages"])
@@ -411,8 +418,34 @@ def test_the_shells_reader_finds_the_file_in_the_native_run_folder(tmp_path: Pat
     snapshot = ProgressReader(tmp_path, engine.action("run").progress).poll()
     assert snapshot is not None and snapshot.path == native / "progress.json"
     assert (snapshot.state, snapshot.get("step"), snapshot.get("sub"), snapshot.fraction(), snapshot.counts()) == \
-        ("running", "joint sets", "watson", 0.4, (40, 100))
+        ("running", "joint sets", "watson K=3 (2 of 5)", 0.4, (40, 100))              # V9 item 2: method, K, k of n
     assert snapshot.stage_position(engine.action("run").progress) == (3, 6)
+
+
+#: a progress.json the engine wrote during a real run (the sibling's session F-1, recorded in its test data)
+F1_RECORD = PIPELINE_DIR / "tests" / "data" / "f_1" / "STEP3_F1.json"
+
+
+@sibling
+def test_the_composed_sub_reads_a_real_runs_progress_file(tmp_path: Path, engine) -> None:
+    """V9 item 2, against a real run's file: the snapshot of progress.json the
+    sibling recorded in session F-1 (gmm, K 2, 2 of 8) reads 'gmm K=2 (2 of 8)'
+    through the shell's own reader - EI's console line format, without its '|'."""
+    if not F1_RECORD.is_file():
+        pytest.skip("the sibling's tests/data/f_1/STEP3_F1.json is not there")
+    snapshot = json.loads(F1_RECORD.read_text(encoding="utf-8"))["partC"]["snapshot"]
+    assert snapshot["schema"] == "progress-1" and (snapshot["method"], snapshot["K"]) == ("gmm", 2)
+    native = tmp_path / snapshot["run_id"]
+    native.mkdir()
+    (native / "progress.json").write_text(json.dumps(snapshot), encoding="utf-8")
+    reading = ProgressReader(tmp_path, engine.action("run").progress).poll()
+    assert reading is not None and reading.get("sub") == "gmm K=2 (2 of 8)"
+    assert reading.get("step") == "joint sets"
+    # a task outside the joint-set K loops: no method, no K - nothing shown; a review refit: method and K only
+    for changes, expected in (({"method": None, "K": None, "k_index": None, "k_total": None}, None),
+                              ({"task": "joint sets review refit", "k_index": None, "k_total": None}, "gmm K=2")):
+        (native / "progress.json").write_text(json.dumps({**snapshot, **changes}), encoding="utf-8")
+        assert ProgressReader(tmp_path, engine.action("run").progress).poll().get("sub") == expected
 
 
 # -- the required reference (A13) ------------------------------------------------------- #
@@ -423,14 +456,17 @@ def test_the_reference_is_asked_about_in_the_run_form_only() -> None:
     Mohammad, 2026-11-24: not in the redo form."""
     run = load_params(ENGINE_DIR / "params_run.json")
     field = run.field("reference_xyz")
-    assert (field.type, field.required, field.required_note) == ("str", "confirm", REFERENCE_NOTE)
+    assert (field.type, field.required, field.required_note) == ("number_tuple", "confirm", REFERENCE_NOTE)   # V9
     assert [f.key for f in run.fields if f.required] == ["reference_xyz"]         # no other field is marked
     redo = load_params(ENGINE_DIR / "params_redo.json")
     assert not [f.key for f in redo.fields if f.required]
-    hidden = {**run.defaults(), "reference_mode": "legacy_up", "reference_xyz": ""}
+    hidden = {**run.defaults(), "reference_mode": "legacy_up", "reference_xyz": None}
     assert run.empty_required(hidden, confirm=True) == ()                    # hidden: never asked
-    shown = {**run.defaults(), "reference_mode": "direction", "reference_xyz": "  "}
-    assert [f.key for f in run.empty_required(shown, confirm=True)] == ["reference_xyz"]
+    for empty in (None, [None, None, None]):                                 # V9: every box empty
+        shown = {**run.defaults(), "reference_mode": "direction", "reference_xyz": empty}
+        assert [f.key for f in run.empty_required(shown, confirm=True)] == ["reference_xyz"]
+    filled = {**run.defaults(), "reference_mode": "direction", "reference_xyz": [0.0, -1.0, 0.2]}
+    assert run.empty_required(filled, confirm=True) == ()
 
 
 def _needed_by_the_note(legacy: bool, own: bool, policy: str, to_stage: str, waiver: bool) -> bool:
@@ -455,7 +491,7 @@ def test_the_note_follows_the_adapters_reference_rule(preset: str, normals: str)
         assert clause in REFERENCE_NOTE, clause
     own = normals != "computed"
     for to_stage, waiver in itertools.product(STAGES, (False, True)):
-        params = preset_params(preset, reference_mode="reference_point", reference_xyz="", to_stage=to_stage,
+        params = preset_params(preset, reference_mode="reference_point", reference_xyz=None, to_stage=to_stage,
                                facets_use_input_normals=own, orientation_allow_unverified_outward=waiver,
                                **({"facets_input_normal_orientation": normals} if own else {}))
         try:
@@ -477,7 +513,7 @@ BUILD_WALL75 = (
     "xyz, normals = wall_cloud(outward(75.0)); write_cloud(sys.argv[2], xyz, normals)"
 )
 #: a direction away from the rock: the wall's outward dip direction, 200 degrees (EI example form)
-WALL75_REFERENCE = {"reference_mode": "direction", "reference_xyz": "-0.342020 -0.939693 0"}
+WALL75_REFERENCE = {"reference_mode": "direction", "reference_xyz": [-0.342020, -0.939693, 0.0]}
 #: what each real run registers (Working set: three methods, fit on CLEAN facets; the
 #: labeled cloud not ticked)
 REGISTERED = {

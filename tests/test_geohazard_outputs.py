@@ -380,7 +380,7 @@ BUILD_FAM4 = (
     "print(len(x), write_cloud(sys.argv[2], x, n))"
 )
 #: the V1 smoke run's settings (a direction away from the rock)
-FAM4_REFERENCE = {"reference_mode": "direction", "reference_xyz": "0.3 -0.5 0.8"}
+FAM4_REFERENCE = {"reference_mode": "direction", "reference_xyz": [0.3, -0.5, 0.8]}
 
 
 @pytest.fixture(scope="module")

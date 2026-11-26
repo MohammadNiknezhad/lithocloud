@@ -48,7 +48,7 @@ METHODS = "joint_sets.methods"
 ALL_JOINTS = "kinematics.all_sets_are_joints"
 
 #: orientation.reference as the operator gives it in these tests
-OPERATOR_REFERENCE = {"reference_point": [float(part) for part in REFERENCE.split()]}
+OPERATOR_REFERENCE = {"reference_point": [float(part) for part in REFERENCE]}
 
 #: the proposed text of GA1 section 9b.2, presets_run.json row (a test compares it with the document)
 LEGACY_WARNING = (
@@ -206,11 +206,14 @@ def _shown(field: str) -> dict:
     return values
 
 
-def _other_text(field) -> str:
-    """A valid, non-default text for a text field, by the widget of its entry."""
+def _other_text(field):
+    """A valid, non-default value for a text, row or box field, by the widget of its entry
+    (session V9: rows for a record list, numbers for a tuple)."""
     (entry,) = [entry for entry in adapter.ENTRIES if entry.get("field") == field.key]
     if entry["widget"] == "records":
-        text = "1 45 90 10"
+        text = [{"id": 1, "dip": 45.0, "dip_direction": 90.0, "tolerance_deg": 10.0}]
+    elif entry["widget"] == "number_tuple":
+        text = [70.0, 135.0]
     elif entry["widget"] == "numbers":
         text = "10, 20"
     elif entry["widget"] == "optional_number":
@@ -232,7 +235,7 @@ def _non_default(field):
         return not field.default
     if field.type == "choice":
         return [choice for choice in field.choices if choice != field.default][-1]
-    if field.type == "str":
+    if field.type in ("str", "record_list", "number_tuple"):
         return _other_text(field)
     for value in (field.min, field.max, field.default + 1):
         if value is not None and value != field.default:
@@ -663,7 +666,7 @@ LEGACY_UP_TEXT = ("legacy_up is reproduction-only. Choose the 'Legacy reproducti
 @pytest.mark.parametrize("action", ACTIONS)
 def test_legacy_up_is_refused_outside_a_legacy_preset(action: str) -> None:
     forms = [preset_params(name, action, reference_mode="legacy_up", reference_xyz=reference)
-             for name in DEFAULT_MODE_PRESETS for reference in ("", REFERENCE)]
+             for name in DEFAULT_MODE_PRESETS for reference in (None, REFERENCE)]
     forms.append(params_with_reference(action, reference_mode="legacy_up"))   # an old params.json: no preset
     assert len(forms) == 5
     for params in forms:
@@ -674,7 +677,7 @@ def test_legacy_up_is_refused_outside_a_legacy_preset(action: str) -> None:
 
 
 def test_legacy_up_sends_the_token_and_its_waivers_without_a_reference_point() -> None:
-    config = adapter.build_config_overrides(preset_params(LEGACY, reference_xyz=""))
+    config = adapter.build_config_overrides(preset_params(LEGACY, reference_xyz=None))
     orientation = config["orientation"]
     assert orientation["reference"] == "legacy_up"
     assert orientation["allow_legacy_up"] is True and orientation["allow_unverified_outward"] is True
@@ -746,9 +749,12 @@ def test_the_audited_only_fields_are_the_existing_ones_and_the_new_ones() -> Non
 
 def test_audited_only_fields_are_not_written_under_legacy() -> None:
     lingering = dict(
-        stereonet_cat_jj=False, stereonet_exclude_sets="0 62 135 10",
-        stereonet_ask_exclusion=True, kinematics_declared_joint_families="1 45 90 10",
-        kinematics_face_surface_families="3 70 200 15", joint_sets_method_watson=False,
+        stereonet_cat_jj=False,
+        stereonet_exclude_sets=[{"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0}],
+        stereonet_ask_exclusion=True,
+        kinematics_declared_joint_families=[{"id": 1, "dip": 45.0, "dip_direction": 90.0, "tolerance_deg": 10.0}],
+        kinematics_face_surface_families=[{"id": 3, "dip": 70.0, "dip_direction": 200.0, "tolerance_deg": 15.0}],
+        joint_sets_method_watson=False,
         joint_sets_crit_silhouette=False, joint_sets_crit_elbow=False, joint_sets_crit_ch=False,
         joint_sets_downstream_source="gmm", hazard_set_spacing_min_facets=5,
         convexity_estimator="facet_centroid", joint_sets_em_min_starts=99,

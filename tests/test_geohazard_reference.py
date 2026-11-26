@@ -118,7 +118,7 @@ def test_working_set_starts_as_audited(action: str) -> None:
     audited, working = form("audited", action), form("working_set", action)
     for name, field in FIELDS.items():
         assert working.get(field) == audited.get(field), name
-    assert audited[FIELDS["xyz"]] == "" and audited[FIELDS["own_normals"]] is False
+    assert audited[FIELDS["xyz"]] is None and audited[FIELDS["own_normals"]] is False
     assert audited[FIELDS["waiver"]] is False and audited[FIELDS["to"]] == STAGES[-1]
 
 
@@ -130,7 +130,8 @@ def test_the_reference_is_a_point_a_direction_or_legacy_up(action: str) -> None:
     mode, xyz = spec.field(FIELDS["mode"]), spec.field(FIELDS["xyz"])
     assert mode.choices == adapter.REFERENCE_MODES + adapter.REFERENCE_TOKENS
     assert mode.default == "reference_point"
-    assert xyz.default == ""                                    # must be filled by the operator
+    assert xyz.default is None                                  # must be filled by the operator
+    assert (xyz.type, xyz.labels, xyz.browse) == ("number_tuple", ("E / dx", "N / dy", "Z / dz"), True)   # V9
     # the three numbers are asked for a point or a direction only
     assert (xyz.visible_when.field, xyz.visible_when.values) == (mode.key, adapter.REFERENCE_MODES)
 
@@ -195,7 +196,7 @@ def test_the_reference_help_says_when_it_is_not_required(action: str) -> None:
 def test_a_filled_reference_is_written_as_before(preset: str, mode: str) -> None:
     """Under every preset, whoever orients the normals."""
     for normals in ({}, OWN_NORMALS):
-        params = form(preset, mode=mode, xyz="0.3 -0.5 0.8", **normals)
+        params = form(preset, mode=mode, xyz=[0.3, -0.5, 0.8], **normals)
         assert reference_of(params) == {mode: [0.3, -0.5, 0.8]}
         assert adapter.reference_decision(params) == (adapter.REFERENCE_GIVEN, {mode: [0.3, -0.5, 0.8]})
 
@@ -208,7 +209,7 @@ def test_an_empty_reference_is_refused_when_the_engine_computes_the_normals(
     """Engine rule S2. Neither stopping at 03 or 04 nor the outward waiver
     helps: the engine has nothing to orient the computed normals with."""
     params = form(preset, to=to_stage, waiver=waiver)
-    assert params[FIELDS["xyz"]] == "" and params[FIELDS["own_normals"]] is False
+    assert params[FIELDS["xyz"]] is None and params[FIELDS["own_normals"]] is False
     assert refusal(params) == S2_MESSAGE
 
 
@@ -231,7 +232,7 @@ def test_decision_23_a_run_that_stops_before_03_needs_no_reference(preset: str, 
     for normals in ({}, OWN_NORMALS, REORIENTED):
         for waiver in (False, True):
             params = form(preset, to=to_stage, mode=mode, waiver=waiver, **normals)
-            assert params[FIELDS["xyz"]] == ""
+            assert params[FIELDS["xyz"]] is None
             assert reference_of(params) == "omitted"
             assert adapter.reference_decision(params) == (adapter.REFERENCE_NOT_READ, None)
     assert "decision 23" in adapter.REFERENCE_NOT_READ_NOTE and "03_facets" in adapter.REFERENCE_NOT_READ_NOTE
@@ -271,19 +272,20 @@ def test_past_04_the_clouds_normals_need_a_reference_or_the_waiver(preset: str, 
 def test_the_legacy_preset_is_unchanged() -> None:
     """legacy_up needs no reference (G3b); a Legacy run with a point or
     direction form still needs it, whatever the normals."""
-    legacy_up = form(LEGACY_PRESET, xyz="")
+    legacy_up = form(LEGACY_PRESET, xyz=None)
     assert legacy_up[FIELDS["mode"]] == "legacy_up"             # the preset's own choice
     assert reference_of(legacy_up) == "legacy_up"
     for mode in adapter.REFERENCE_MODES:
         for normals in ({}, OWN_NORMALS):
-            empty = form(LEGACY_PRESET, mode=mode, xyz="", to="04_edges", **normals)
+            empty = form(LEGACY_PRESET, mode=mode, xyz=None, to="04_edges", **normals)
             assert refusal(empty) == S2_MESSAGE
 
 
 @default_mode_presets
 def test_a_malformed_reference_is_still_refused(preset: str) -> None:
-    assert "expected three numbers" in refusal(form(preset, xyz="1 2", **OWN_NORMALS))
-    assert "zero vector" in refusal(form(preset, mode="direction", xyz="0 0 0", **OWN_NORMALS))
+    assert "expected 3 numbers or null" in refusal(form(preset, xyz=[1.0, 2.0], **OWN_NORMALS))
+    assert "fill all 3 boxes or none" in refusal(form(preset, xyz=[1.0, None, 2.0], **OWN_NORMALS))
+    assert "zero vector" in refusal(form(preset, mode="direction", xyz=[0, 0, 0], **OWN_NORMALS))
     assert FIELDS["mode"] + ": expected one of" in refusal(form(preset, mode="upward", **OWN_NORMALS))
 
 
@@ -297,7 +299,7 @@ def test_a_redo_from_04_or_later_never_needs_the_reference(redo: str, preset: st
     mode = {"mode": "reference_point"}                          # (Legacy defaults to legacy_up)
     for normals in ({}, OWN_NORMALS, REORIENTED):
         params = form(preset, "redo_stage", redo=redo, to="06_hazard", **mode, **normals)
-        assert params[FIELDS["xyz"]] == ""
+        assert params[FIELDS["xyz"]] is None
         assert reference_of(params) == "omitted"
         assert adapter.reference_decision(params) == (adapter.REFERENCE_REUSED, None)
     filled = form(preset, "redo_stage", redo=redo, xyz=REFERENCE, **mode)
@@ -320,7 +322,7 @@ def test_a_redo_from_03_or_earlier_follows_the_run_rule(preset: str, redo: str) 
 
 
 def test_the_legacy_up_redo_is_unchanged() -> None:
-    params = form(LEGACY_PRESET, "redo_stage", redo="05_stereonet", xyz="")
+    params = form(LEGACY_PRESET, "redo_stage", redo="05_stereonet", xyz=None)
     config = adapter.build_config_overrides(params)
     assert written(config, P_REFERENCE) == "legacy_up"
     assert written(config, "orientation.allow_legacy_up") is True and written(config, P_WAIVER) is True

@@ -40,8 +40,9 @@ SIBLING_CONFIG = PIPELINE_DIR / "geohazard_pipeline" / "config.py"
 INTERFACE_FILE = PIPELINE_DIR / "docs" / "engine_interface.json"
 PRESETS_FILE = ENGINE_DIR / "presets_run.json"
 
-#: a plausible UTM reference point (the form's placeholder in configs/README.md)
-REFERENCE = "607760.0 5047840.0 -10.0"
+#: a plausible UTM reference point (the form's placeholder in configs/README.md) - the
+#: reference field's value since session V9: a number_tuple, three numbers (null = empty)
+REFERENCE = [607760.0, 5047840.0, -10.0]
 CLOUD = r"D:\clouds\francon south face.txt"
 
 #: the registered output keys of the run and redo actions, in engine.yaml's order: the

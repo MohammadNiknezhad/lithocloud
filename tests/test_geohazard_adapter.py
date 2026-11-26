@@ -264,7 +264,9 @@ def test_the_stage_choices_and_the_to_default_are_the_engines() -> None:
         assert field.choices == tuple(to["choices"]), action
         assert field.default == to["default"], action
     redo_field = spec_for("redo_stage").field(adapter.option_field("redo"))
-    assert redo_field.choices == (adapter.REDO_AUTO,) + tuple(redo["choices"])        # V3: Auto first
+    # V3: Auto first; V9 item 5b: 01_ingest is not offered (the overlay's not_offered, with its reason)
+    assert redo_field.choices == (adapter.REDO_AUTO,) + tuple(redo["choices"])[1:]
+    assert redo["choices"][0] == "01_ingest" == adapter.STAGES[0]
     assert redo_field.default == adapter.REDO_AUTO and adapter.REDO_AUTO not in redo["choices"]
     yes_field = spec_for("run").field(adapter.option_field("yes"))
     assert (yes_field.type, yes_field.default) == ("bool", cli_argument("yes")["default"])

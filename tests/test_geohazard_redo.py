@@ -186,7 +186,7 @@ def test_the_conditional_rows(fit_on: str, set_probability: bool, direct_topplin
 ONE_PER_BLOCK = [
     ("orientation_reject_geographic", False, "02_orientation"),
     ("orientation_min_reference_margin", 0.2, "03_facets"),
-    ("reference_xyz", "607770.0 5047840.0 -10.0", "03_facets"),
+    ("reference_xyz", [607770.0, 5047840.0, -10.0], "03_facets"),
     ("facets_rg_angle_deg", 15.0, "03_facets"),
     ("joint_sets_k_max", 6, "03_facets"),
     ("stereonet_dpi", 200, "03_facets"),
@@ -759,7 +759,7 @@ def test_an_empty_reference_left_by_a_redo_is_no_change_at_its_later_stages(tmp_
     B's config_used.json). This form on B with the reference filled as in A:
     nothing changed - only 03 reads the reference, and A computed it."""
     first = previous_studio_run(tmp_path, run_form(), name="2026-11-20_10-00-00_a")
-    empty = this_form(slope_face="global", reference_xyz="")
+    empty = this_form(slope_face="global", reference_xyz=None)
     assert plan(first, empty)["redo"] == "05_stereonet"
     used = adapter.settings_config(empty)
     assert "reference" not in used.get("orientation", {})
@@ -768,7 +768,7 @@ def test_an_empty_reference_left_by_a_redo_is_no_change_at_its_later_stages(tmp_
     filled = this_form(slope_face="global")
     assert refused(second, filled).startswith("Nothing to do")
     assert plan(second, {**filled, "redo": "06_hazard"})["redo"] == "06_hazard"
-    assert plan(second, this_form(slope_face="global", reference_xyz="607770 5047840 -10"))["redo"] == "03_facets"
+    assert plan(second, this_form(slope_face="global", reference_xyz=[607770.0, 5047840.0, -10.0]))["redo"] == "03_facets"
 
 
 # --------------------------------------------------------------------------- #
@@ -820,7 +820,7 @@ def test_main_refuses_both_before_launch(tmp_path: Path, monkeypatch, case: str)
 def test_the_redo_help_names_both_refusals() -> None:
     redo = spec_for("redo_stage").field("redo").help
     assert "never later than 'Run up to stage' (refused: nothing would be redone)" in redo
-    assert "01_ingest itself is refused: start a new run with 'Run pipeline'" in redo
+    assert "01_ingest itself is not offered: start a new run with 'Run pipeline'" in redo   # V9 item 5b
 
 
 @sibling

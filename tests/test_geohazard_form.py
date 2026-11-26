@@ -160,7 +160,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.7.0"                 # V6: progress, results, required reference (V3: 1.6.0)
+    assert engine.version == "1.8.0"                 # V9: rows and boxes, pre-flight, import (V6: 1.7.0)
     assert engine.name == "Geohazard (structure & hazard layers)"                       # spec 1.11
     assert engine.action_ids == ("run", "redo_stage", "stereonets")
     assert engine.action("run").interactive and engine.action("redo_stage").interactive  # prompts need a console
@@ -242,7 +242,8 @@ def test_redo_adds_the_settings_and_the_redo_choice_first() -> None:
     assert settings.choices == (adapter.SETTINGS_SAME, adapter.SETTINGS_FORM) and settings.default == adapter.SETTINGS_SAME
     assert settings.choice_labels == ("Same as the continued run", "This form")
     assert "same as the run being continued" in settings.help
-    assert redo.choices == (adapter.REDO_AUTO,) + adapter.STAGES and redo.default == adapter.REDO_AUTO
+    # V9 item 5b: 01_ingest is not offered (a redo from it is always refused - the refusal stays)
+    assert redo.choices == (adapter.REDO_AUTO,) + adapter.STAGES[1:] and redo.default == adapter.REDO_AUTO
     assert redo.choice_labels[0] == "Auto (what my changes need)"
     assert settings.group is None and redo.group is None
 
@@ -499,17 +500,19 @@ def test_tick_boxes_are_the_ei_lists_in_ei_order() -> None:
 
 @sibling
 def test_text_field_defaults_are_the_ei_defaults_in_the_syntax_of_the_form() -> None:
-    """A key shown as text (optional number, number list, rows, JSON): the
-    default of the field is the EI default written the way the form writes
-    it. The one exception is the downstream source: "auto" is the form's own
-    choice (the adapter resolves it and never sends it)."""
+    """A key shown as text (optional number, number list, JSON), rows or boxes
+    (session V9: record_list, number_tuple): the default of the field is the
+    EI default written the way the form writes it. The one exception is the
+    downstream source: "auto" is the form's own choice (the adapter resolves
+    it and never sends it)."""
     spec, keys = form(), ei_keys()
+    kinds = {"auto_choice": "choice", "records": "record_list", "number_tuple": "number_tuple"}
     differs = {}
     for entry in adapter.ENTRIES:
         if entry["widget"] == "scalar" or "field" not in entry:
             continue
         field = spec.field(entry["field"])
-        assert field.type == ("choice" if entry["widget"] == "auto_choice" else "str"), entry["path"]
+        assert field.type == kinds.get(entry["widget"], "str"), entry["path"]
         written = adapter.to_form(entry, keys[entry["path"]]["default"])[entry["field"]]
         if field.default != written:
             differs[entry["field"]] = field.default
@@ -525,7 +528,7 @@ def test_run_options_come_from_the_ei_command_line() -> None:
     assert to.type == "choice" and to.choices == tuple(cli["to"]["choices"]) == stages
     assert to.default == cli["to"]["default"]
     redo = redo_form.field(adapter.option_field("redo"))
-    assert redo.type == "choice" and redo.choices[1:] == tuple(cli["redo"]["choices"]) == stages
+    assert redo.type == "choice" and redo.choices[1:] == tuple(cli["redo"]["choices"])[1:] == stages[1:]   # V9 5b
     assert redo.choices[0] == adapter.REDO_AUTO                    # V3: resolved by the adapter, never sent
     batch = run.field(adapter.option_field("yes"))
     assert cli["yes"]["type"] == "flag"
@@ -772,14 +775,15 @@ def test_spot_checked_defaults() -> None:
     assert p["joint_sets_kmeans_tol"] == 1e-6
     assert p["adopt"] == ""                           # empty = decide at the review
     assert p["reference_mode"] == "reference_point"
-    assert p["reference_xyz"] == ""                   # must be filled by the operator
+    assert p["reference_xyz"] is None                 # must be filled by the operator (V9: boxes, null = empty)
     assert p["edges_min_chain_length_m"] == 0.4
     assert all(p[k] is True for k in adapter.tick_fields("stereonet.wedge_edge_categories"))
-    assert p["stereonet_exclude_sets"] == ""
+    assert p["stereonet_exclude_sets"] == []
     assert p["stereonet_ask_exclusion"] is False
     assert p["kinematics_friction_deg"] == 34.0       # preset value; the engine itself defaults to 30
-    assert p["kinematics_declared_joint_families"] == ""
-    assert p["kinematics_face_surface_families"] == ""
+    assert p["kinematics_declared_joint_families"] == []
+    assert p["kinematics_face_surface_families"] == []
+    assert p["stereonet_face_override_dip_dipdir"] is None
     assert (p["hazard_grid_mode_face"], p["hazard_grid_mode_plan"]) == (True, True)
     assert p["point_density_radius_m"] == ""         # empty = propose at runtime
     assert all(p[k] is False for k in WAIVER_KEYS)
@@ -1058,8 +1062,8 @@ def test_choices_and_help_kept_from_plug_1_3_2() -> None:
     assert spec.field("stereonet_ask_exclusion").help.startswith(
         "Also ask about exclusion at the set-role question (adds x = exclude). When ticked")
     excluded = spec.field("stereonet_exclude_sets").help
-    for words in ("Rows 'id dip dipdir tolerance' separated by ';'", "e.g. '0 62 135 10; 2 80 300 10'",
-                  "without id is an axial target", "Empty = [-1] is written"):
+    for words in ("e.g. a row 0, 62, 135, 10 excludes set 0", "A row without a set id is an axial target",
+                  "No row = [-1] is written"):
         assert words in excluded, words
 
 

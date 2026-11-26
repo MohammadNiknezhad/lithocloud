@@ -122,11 +122,15 @@ def inside(bounds, integer: bool = False):
     return int(value) if integer else value
 
 
-def sample_text(entry: dict) -> str:
-    """A well-formed, non-empty text for a text field (never its default)."""
+def sample_text(entry: dict):
+    """A well-formed, non-empty value for a text, row or box field (never its
+    default): a text, the rows of a record list, the numbers of a tuple
+    (session V9: the record and point fields are record_list / number_tuple)."""
     widget = entry["widget"]
     if widget == "records":
-        return "1 70 120 10"
+        return [{"id": 1, "dip": 70.0, "dip_direction": 120.0, "tolerance_deg": 10.0}]
+    if widget == "number_tuple":
+        return [70.0, 135.0][:entry["count"]]
     if widget == "numbers":
         return "30, 35"
     if widget == "optional_number":
@@ -140,7 +144,7 @@ def sample_text(entry: dict) -> str:
     if widget == "int_or_choice":
         return entry["choices"][-1]
     if widget == "reference":
-        return "1 2 3"
+        return [1.0, 2.0, 3.0]
     raise AssertionError("no sample text for widget {0!r}".format(widget))
 
 
@@ -266,10 +270,11 @@ def _every_option(**extra) -> dict:
         joint_sets_k_mode="fixed", joint_sets_fixed_k=4, joint_sets_crit_bootstrap=True,
         facets_use_input_normals=True, facets_input_normal_orientation="pipeline",
         facets_multiscale_radii_mult="3, 5, 8", facets_max_neighbors="64",
-        orientation_rotation_angle_deg="12.5", stereonet_face_override_dip_dipdir="70, 135",
-        stereonet_exclude_sets="0 62 135 10; 2 80 300 10",
-        kinematics_declared_joint_families="1 45 90 10", kinematics_face_surface_families="3 70 200 15",
-        adopt='{"K": 4}', reference_mode="direction", reference_xyz="0.3, -0.5, 0.8",
+        orientation_rotation_angle_deg="12.5", stereonet_face_override_dip_dipdir=[70.0, 135.0],
+        stereonet_exclude_sets=_EXCLUDED,
+        kinematics_declared_joint_families=[{"id": 1, "dip": 45.0, "dip_direction": 90.0, "tolerance_deg": 10.0}],
+        kinematics_face_surface_families=[{"id": 3, "dip": 70.0, "dip_direction": 200.0, "tolerance_deg": 15.0}],
+        adopt='{"K": 4}', reference_mode="direction", reference_xyz=[0.3, -0.5, 0.8],
         batch_yes=True, point_density_radius_m="1.5", **{k: True for k in WAIVER_FIELDS}, **extra
     )
 
@@ -404,47 +409,66 @@ def test_the_adapter_source_holds_no_hand_written_path_table() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The record parser
+# The record rows (record_list since session V9: the shell sends a list of
+# row objects; the adapter checks a hand-written one with the table's columns)
 # --------------------------------------------------------------------------- #
 
+COLUMNS = adapter._entry("kinematics.declared_joint_families")["columns"]
 
-@pytest.mark.parametrize("text", [
-    "0 62 135 10; 2 80 300 10",
-    "0, 62, 135, 10 ; 2, 80, 300, 10",
-    " 0 62 135 10 ;\n2\t80 300 10 ;",
-])
-def test_record_rows_become_config_entries(text: str) -> None:
-    assert adapter.parse_records(text, what="x") == [
+
+@pytest.mark.parametrize("rows", [
+    [{"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0},
+     {"id": 2, "dip": 80.0, "dip_direction": 300.0, "tolerance_deg": 10.0}],
+    [{"id": 0, "dip": 62, "dip_direction": 135, "tolerance_deg": 10},                  # whole numbers
+     {"tolerance_deg": 10.0, "dip_direction": 300.0, "dip": 80.0, "id": 2}],            # another key order
+], ids=["floats", "ints and order"])
+def test_record_rows_become_config_entries(rows: list) -> None:
+    """The loader's entries, keys in the columns' order, an int id and float
+    angles - what the old text rows gave (session V9 item 1)."""
+    out = adapter.check_rows(COLUMNS, rows, what="x")
+    assert out == [
         {"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0},
         {"id": 2, "dip": 80.0, "dip_direction": 300.0, "tolerance_deg": 10.0},
     ]
-    assert adapter.parse_records("", what="x") == []
-    assert adapter.parse_records("   ", what="x") == []
+    assert [list(row) for row in out] == [["id", "dip", "dip_direction", "tolerance_deg"]] * 2
+    assert [type(row["id"]) for row in out] == [int, int] and type(out[0]["dip"]) is float
+    assert adapter.check_rows(COLUMNS, [], what="x") == []
     # the loader's boundary values pass: dip 0 and 90, dipdir 0, tolerance 90
-    assert adapter.parse_records("5 0 0 90; 6 90 359.9 0.5", what="x") == [
+    assert adapter.check_rows(COLUMNS, [{"id": 5, "dip": 0, "dip_direction": 0, "tolerance_deg": 90},
+                                        {"id": 6, "dip": 90, "dip_direction": 359.9, "tolerance_deg": 0.5}],
+                              what="x") == [
         {"id": 5, "dip": 0.0, "dip_direction": 0.0, "tolerance_deg": 90.0},
         {"id": 6, "dip": 90.0, "dip_direction": 359.9, "tolerance_deg": 0.5},
     ]
 
 
-@pytest.mark.parametrize(("text", "message"), [
-    ("0 62 135", "four numbers"),
-    ("0 62 135 10 4", "four numbers"),
-    ("-1 62 135 10", "id must be a whole number >= 0"),
-    ("1.5 62 135 10", "not a whole number"),
-    ("a 62 135 10", "not a whole number"),
-    ("0 91 135 10", r"dip must lie in \[0, 90\]"),
-    ("0 -1 135 10", r"dip must lie in \[0, 90\]"),
-    ("0 62 360 10", r"dip_direction must lie in \[0, 360\)"),
-    ("0 62 -5 10", r"dip_direction must lie in \[0, 360\)"),
-    ("0 62 135 0", r"tolerance_deg must lie in \(0, 90\]"),
-    ("0 62 135 91", r"tolerance_deg must lie in \(0, 90\]"),
-    ("0 62 nan 10", "not a finite number"),
-    ("0 x 135 10", "not a number"),
+def _row(**changes) -> dict:
+    return {**{"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0}, **changes}
+
+
+@pytest.mark.parametrize(("rows", "message"), [
+    ("0 62 135 10", "expected a list of rows"),
+    ([[0, 62, 135, 10]], "row 1 must be an object"),
+    ([{"dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0}], "row 1, Set id: missing"),
+    ([_row(extra=1)], "row 1 has unknown column"),
+    ([_row(id=-1)], "row 1, Set id: -1 is below the minimum 0"),
+    ([_row(id=1.5)], "row 1, Set id: expected a whole number"),
+    ([_row(id="a")], "row 1, Set id: expected a whole number"),
+    ([_row(dip=91)], r"row 1, Dip \(deg\): 91 is above the maximum 90"),
+    ([_row(dip=-1)], r"row 1, Dip \(deg\): -1 is below the minimum 0"),
+    ([_row(dip_direction=360)], r"Dip direction \(deg\): 360 is not below the maximum 360 \(exclusive\)"),
+    ([_row(dip_direction=-5)], r"Dip direction \(deg\): -5 is below the minimum 0"),
+    ([_row(tolerance_deg=0)], r"Tolerance \(deg\): 0 is not above the minimum 0 \(exclusive\)"),
+    ([_row(tolerance_deg=91)], r"Tolerance \(deg\): 91 is above the maximum 90"),
+    ([_row(dip_direction=float("nan"))], "expected a finite number"),
+    ([_row(dip="x")], r"Dip \(deg\): expected a number"),
+    ([_row(), _row(dip=95)], "row 2,"),
 ])
-def test_record_bounds_are_the_loaders_own(text: str, message: str) -> None:
-    with pytest.raises(adapter.AdapterError, match="exclusions: .*" + message):
-        adapter.parse_records(text, what="exclusions")
+def test_record_bounds_are_the_loaders_own(rows, message: str) -> None:
+    """The bounds come from the table's columns (form_overlay.json record_columns,
+    the loader's; tests/test_geohazard_fields.py runs the loader on them)."""
+    with pytest.raises(adapter.AdapterError, match="families: .*" + message):
+        adapter.check_rows(COLUMNS, rows, what="families")
 
 
 def test_exclude_sets_empty_minus_one_or_entries() -> None:
@@ -453,13 +477,13 @@ def test_exclude_sets_empty_minus_one_or_entries() -> None:
     # ask_exclusion is ignored in batch mode (an adapter rule since G3b; its form gate is the preset)
     assert build(params_with_reference(stereonet_ask_exclusion=True, batch_yes=True)
                  )["stereonet"]["exclude_sets"] == [-1]
-    assert build(params_with_reference(stereonet_exclude_sets="0 62 135 10; 2 80 300 10",
+    assert build(params_with_reference(stereonet_exclude_sets=_EXCLUDED,
                                        stereonet_ask_exclusion=True))["stereonet"]["exclude_sets"] == [
         {"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0},
         {"id": 2, "dip": 80.0, "dip_direction": 300.0, "tolerance_deg": 10.0},
     ]
-    with pytest.raises(adapter.AdapterError, match="stereonet_exclude_sets: row '0 62'"):
-        build(params_with_reference(stereonet_exclude_sets="0 62"))
+    with pytest.raises(adapter.AdapterError, match="stereonet_exclude_sets: row 1, Dip direction"):
+        build(params_with_reference(stereonet_exclude_sets=[{"id": 0, "dip": 62.0, "tolerance_deg": 10.0}]))
 
 
 def test_the_empty_and_ask_values_of_exclude_sets_come_from_the_table() -> None:
@@ -468,45 +492,46 @@ def test_the_empty_and_ask_values_of_exclude_sets_come_from_the_table() -> None:
     asked = params_with_reference(**{entry["ask"]["field"]: True})
     assert build(asked)["stereonet"]["exclude_sets"] == entry["ask"]["writes"]
     for preset in LEGACY_PRESETS:               # hidden there: the recorded 'exclude nothing'
-        config = build(shipped(preset, **{entry["field"]: "0 62 135 10", entry["ask"]["field"]: True}))
+        config = build(shipped(preset, **{entry["field"]: _EXCLUDED[:1], entry["ask"]["field"]: True}))
         assert config["stereonet"]["exclude_sets"] == entry["empty"]
 
 
-def test_an_exclude_sets_row_of_three_numbers_is_an_axial_target() -> None:
-    """'dip dipdir tolerance' gives an entry without id (EI's valid example
+def _axial_id(entry: dict) -> bool:
+    """Whether a row may leave out its set id (an axial target): the table's id column is optional."""
+    return any(column["key"] == "id" and column.get("optional") for column in entry["columns"])
+
+
+def test_an_exclude_sets_row_without_an_id_is_an_axial_target() -> None:
+    """A row with no set id gives an entry without id (EI's valid example
     [{dip, dip_direction, tolerance_deg}] of stereonet.exclude_sets)."""
-    assert adapter._entry("stereonet.exclude_sets")["axial"] is True
+    assert _axial_id(adapter._entry("stereonet.exclude_sets")) is True
     axial = {"dip": 75.0, "dip_direction": 120.0, "tolerance_deg": 10.0}
-    assert build(params_with_reference(stereonet_exclude_sets="75 120 10")
+    assert build(params_with_reference(stereonet_exclude_sets=[axial])
                  )["stereonet"]["exclude_sets"] == [axial]
-    assert build(params_with_reference(stereonet_exclude_sets="2 80 300 10; 75, 120, 10")
-                 )["stereonet"]["exclude_sets"] == [
-        {"id": 2, "dip": 80.0, "dip_direction": 300.0, "tolerance_deg": 10.0}, axial]
-    assert adapter.parse_records("75 120 10", what="x", axial=True) == [axial]
-    assert adapter.records_text([axial]) == "75 120 10"                 # and back
-    # an axial row has the same bounds, and five numbers are still too many
-    with pytest.raises(adapter.AdapterError, match=r"dip must lie in \[0, 90\]"):
-        build(params_with_reference(stereonet_exclude_sets="95 120 10"))
-    with pytest.raises(adapter.AdapterError, match="stereonet_exclude_sets: row '0 62 135 10 4'"):
-        build(params_with_reference(stereonet_exclude_sets="0 62 135 10 4"))
+    assert build(params_with_reference(stereonet_exclude_sets=[_EXCLUDED[1], {"dip": 75, "dip_direction": 120,
+                                                                             "tolerance_deg": 10}])
+                 )["stereonet"]["exclude_sets"] == [_EXCLUDED[1], axial]
+    # an axial row has the same bounds
+    with pytest.raises(adapter.AdapterError, match=r"Dip \(deg\): 95.0 is above the maximum 90"):
+        build(params_with_reference(stereonet_exclude_sets=[{**axial, "dip": 95.0}]))
 
 
-@pytest.mark.parametrize("entry", [e for e in RECORD_ENTRIES if not e.get("axial")], ids=lambda e: e["path"])
-def test_a_family_list_refuses_a_row_of_three_numbers(entry: dict) -> None:
-    with pytest.raises(adapter.AdapterError, match=entry["field"] + ": row '75 120 10' must be .*four numbers"):
-        build(shown({entry["field"]: "75 120 10"}))
-    with pytest.raises(adapter.AdapterError, match="four numbers"):
-        adapter.parse_records("75 120 10", what=entry["field"])
+@pytest.mark.parametrize("entry", [e for e in RECORD_ENTRIES if not _axial_id(e)], ids=lambda e: e["path"])
+def test_a_family_list_refuses_a_row_without_an_id(entry: dict) -> None:
+    with pytest.raises(adapter.AdapterError, match=entry["field"] + ": row 1, Set id: missing - every row needs it"):
+        build(shown({entry["field"]: [{"dip": 75.0, "dip_direction": 120.0, "tolerance_deg": 10.0}]}))
 
 
-def test_the_family_lists_use_the_same_parser() -> None:
+def test_the_family_lists_use_the_same_check() -> None:
     config = build(params_with_reference(
-        kinematics_declared_joint_families="1 45 90 10", kinematics_face_surface_families=""))
+        kinematics_declared_joint_families=[{"id": 1, "dip": 45, "dip_direction": 90, "tolerance_deg": 10}],
+        kinematics_face_surface_families=[]))
     assert config["kinematics"]["declared_joint_families"] == [
         {"id": 1, "dip": 45.0, "dip_direction": 90.0, "tolerance_deg": 10.0}]
     assert config["kinematics"]["face_surface_families"] == []
-    with pytest.raises(adapter.AdapterError, match="kinematics_face_surface_families: row"):
-        build(params_with_reference(kinematics_face_surface_families="3 70 200"))
+    with pytest.raises(adapter.AdapterError, match="kinematics_face_surface_families: row 1, Tolerance"):
+        build(params_with_reference(kinematics_face_surface_families=[
+            {"id": 3, "dip": 70.0, "dip_direction": 200.0}]))
 
 
 # --------------------------------------------------------------------------- #
@@ -824,6 +849,34 @@ def test_an_empty_optional_text_field_omits_its_key(entry: dict) -> None:
     assert written(filled, entry["path"]) is not NOT_WRITTEN
 
 
+TUPLE_ENTRIES = tuple(entry for entry in adapter.ENTRIES if entry["widget"] == "number_tuple")
+
+
+@pytest.mark.parametrize("entry", TUPLE_ENTRIES, ids=lambda e: e["path"])
+def test_an_empty_number_tuple_omits_its_key(entry: dict) -> None:
+    """The global face override (session V9): its boxes all empty (null, or a
+    list of empty boxes) = the key is not written; filled = the floats."""
+    field = entry["field"]
+    assert SPEC.field(field).type == "number_tuple" and entry["blank"] is None
+    for empty in (None, [None] * entry["count"]):
+        assert written(build(shown({field: empty})), entry["path"]) is NOT_WRITTEN, repr(empty)
+    assert written(build(shown({field: [70, 135.5][:entry["count"]]})), entry["path"]) == [70.0, 135.5][
+        :entry["count"]]
+
+
+@pytest.mark.parametrize(("value", "message"), [
+    ([70.0], "expected 2 numbers or null"),
+    ([70.0, 135.0, 2.0], "expected 2 numbers or null"),
+    ("70, 135", "expected 2 numbers or null"),
+    ([70.0, None], "fill all 2 boxes or none - box 2 is empty"),
+    (["70", 135.0], "box 1: expected a number"),
+    ([70.0, float("inf")], "box 2: expected a finite number"),
+])
+def test_a_bad_number_tuple_is_an_early_error(value, message: str) -> None:
+    with pytest.raises(adapter.AdapterError, match="stereonet_face_override_dip_dipdir: " + message):
+        build(params_with_reference(stereonet_face_override_dip_dipdir=value))
+
+
 def test_the_optional_text_fields_include_the_pair_fields() -> None:
     pairs = [entry for entry in OPTIONAL_ENTRIES if entry.get("count") == 2]
     assert pairs and all(entry["widget"] == "numbers" for entry in pairs)
@@ -837,9 +890,8 @@ def test_the_optional_text_fields_include_the_pair_fields() -> None:
 def test_an_empty_record_list_writes_its_empty_value(entry: dict) -> None:
     """The record lists are never omitted while shown: the two family lists
     write [], the exclusions the table's 'empty' ([-1], exclude nothing)."""
-    for empty in ("", "  ", " ; "):
-        config = build(shown({entry["field"]: empty}))
-        assert written(config, entry["path"]) == entry.get("empty", [])
+    config = build(shown({entry["field"]: []}))
+    assert written(config, entry["path"]) == entry.get("empty", [])
 
 
 def test_the_two_family_lists_write_an_empty_list() -> None:
@@ -847,7 +899,7 @@ def test_the_two_family_lists_write_an_empty_list() -> None:
     assert [entry["path"] for entry in families] == [
         "kinematics.declared_joint_families", "kinematics.face_surface_families"]
     for preset in DEFAULT_MODE_PRESETS:
-        params = shipped(preset, **{entry["field"]: "" for entry in families})
+        params = shipped(preset, **{entry["field"]: [] for entry in families})
         config = build(params)
         for entry in families:
             expected = [] if adapter.is_live(entry["field"], params) else NOT_WRITTEN
@@ -885,6 +937,9 @@ def _expected_keys(params: dict) -> dict:
                 expected[path] = params[first]
         elif widget in OPTIONAL_WIDGETS:
             if live and str(params[first]).strip():
+                expected[path] = ANY
+        elif widget == "number_tuple":
+            if live and not adapter.tuple_empty(params[first]):
                 expected[path] = ANY
         elif widget == "ticks":
             if live:
@@ -1083,13 +1138,13 @@ def test_all_sets_are_joints_hides_the_face_surface_families() -> None:
     families = field_of("kinematics.face_surface_families")
     rows = [{"id": 1, "dip": 70.0, "dip_direction": 120.0, "tolerance_deg": 10.0}]
     for preset in DEFAULT_MODE_PRESETS:
-        ticked = build(shipped(preset, **{joints: True, families: "1 70 120 10"}))
+        ticked = build(shipped(preset, **{joints: True, families: rows}))
         assert ticked["kinematics"]["all_sets_are_joints"] is True
         assert "face_surface_families" not in ticked["kinematics"]
-        unticked = build(shipped(preset, **{joints: False, families: "1 70 120 10"}))
+        unticked = build(shipped(preset, **{joints: False, families: rows}))
         assert unticked["kinematics"]["all_sets_are_joints"] is False
         assert unticked["kinematics"]["face_surface_families"] == rows
-        empty = build(shipped(preset, **{joints: False, families: ""}))
+        empty = build(shipped(preset, **{joints: False, families: []}))
         assert empty["kinematics"]["face_surface_families"] == []
     # the Working set ships it ticked: its config holds no face-surface families
     working = build(shipped("working_set"))
@@ -1125,8 +1180,6 @@ def test_text_fields_parse_or_are_omitted() -> None:
     ("facets_max_neighbors", "", "facets_max_neighbors"),
     ("facets_multiscale_radii_mult", "3, x", "not a number"),
     ("orientation_rotation_angle_deg", "north", "not a number"),
-    ("stereonet_face_override_dip_dipdir", "70", "expected 2 numbers"),
-    ("stereonet_face_override_dip_dipdir", "70 135 2", "expected 2 numbers"),
     ("edges_clip_percentiles", "1", "expected 2 numbers"),
     ("point_density_radius_m", "0", "must be > 0"),
     ("point_density_radius_m", "-1", "must be > 0"),
@@ -1165,27 +1218,29 @@ def test_an_optional_numbers_bounds_are_the_tables() -> None:
 # -- reference / adopt (G1) -------------------------------------------------- #
 
 
-@pytest.mark.parametrize("text", ["1.5, 2, 3", "1.5 2 3", "1.5,2,3", " 1.5 ,2\t3 "])
+@pytest.mark.parametrize("value", [[1.5, 2.0, 3.0], [1.5, 2, 3], (1.5, 2.0, 3.0)], ids=["floats", "ints", "tuple"])
 @pytest.mark.parametrize("mode", adapter.REFERENCE_MODES)
-def test_reference_xyz_builds_the_right_dict(text: str, mode: str) -> None:
-    config = build(params_with_reference(reference_mode=mode, reference_xyz=text))
+def test_reference_xyz_builds_the_right_dict(value, mode: str) -> None:
+    config = build(params_with_reference(reference_mode=mode, reference_xyz=value))
     assert config["orientation"]["reference"] == {mode: [1.5, 2.0, 3.0]}
     assert list(config["orientation"]["reference"]) == [mode]        # exactly one key
 
 
 @pytest.mark.parametrize(
-    ("text", "message"),
-    [("a b c", "not a number"), ("1 2", "three numbers"), ("1 2 3 4", "three numbers"),
-     ("1 nan 3", "finite"), ("", "Fill the reference point")],
+    ("value", "message"),
+    [(["a", "b", "c"], "box 1: expected a number"), ([1, 2], "expected 3 numbers"),
+     ([1, 2, 3, 4], "expected 3 numbers"), ([1, float("nan"), 3], "finite"), ("1 2 3", "expected 3 numbers"),
+     ([1, None, 3], "fill all 3 boxes or none"), (None, "Fill the reference point"),
+     ([None, None, None], "Fill the reference point")],
 )
-def test_bad_reference_xyz_is_an_early_error(text: str, message: str) -> None:
+def test_bad_reference_xyz_is_an_early_error(value, message: str) -> None:
     with pytest.raises(adapter.AdapterError, match=message):
-        build(params_with_reference(reference_xyz=text))
+        build(params_with_reference(reference_xyz=value))
 
 
 def test_a_zero_direction_and_an_unknown_mode_are_refused() -> None:
     with pytest.raises(adapter.AdapterError, match="zero vector"):
-        build(params_with_reference(reference_mode="direction", reference_xyz="0 0 0"))
+        build(params_with_reference(reference_mode="direction", reference_xyz=[0, 0, 0]))
     with pytest.raises(adapter.AdapterError, match="reference_mode"):
         build(params_with_reference(reference_mode="upward"))
     # 'legacy_up' is a known token, refused outside a legacy preset
@@ -1365,11 +1420,12 @@ def test_the_forms_choices_are_the_interfaces() -> None:
         assert token["also_writes"][path] == value                 # the waiver EI pairs with the token
 
     for entry in RECORD_ENTRIES:
-        rows = [value for example in ei_key(entry["path"])["examples"]["valid"]
+        rows = [value for example in ei_key(entry["path"])["examples"]["valid"] if "with" not in example
                 for value in example["value"] if isinstance(value, dict)]
-        assert rows and tuple(max(rows, key=len)) == adapter.RECORD_KEYS, entry["path"]
-        axial = any(set(row) == set(adapter.RECORD_KEYS[1:]) for row in rows)
-        assert axial is bool(entry.get("axial")), entry["path"]
+        keys = [column["key"] for column in entry["columns"]]
+        assert rows and list(max(rows, key=len)) == keys, entry["path"]
+        axial = any(set(row) == set(keys) - {"id"} for row in rows)
+        assert axial is _axial_id(entry), entry["path"]
 
 
 @sibling
@@ -1426,7 +1482,7 @@ def test_every_form_default_is_the_interface_default() -> None:
             continue
         if entry["widget"] == "reference":          # EI default null: nothing typed
             assert DEFAULTS[entry["fields"]["mode"]] == adapter.REFERENCE_MODES[0]
-            assert DEFAULTS[entry["fields"]["xyz"]] == "" and key["default"] is None
+            assert DEFAULTS[entry["fields"]["xyz"]] is None and key["default"] is None
             continue
         expected = adapter.to_form(entry, key["default"])
         if entry.get("nullable_number") and key["default"] is None:
@@ -1531,7 +1587,7 @@ def test_the_example_vectors_cover_every_text_and_list_widget() -> None:
     covered = {adapter._BY_PATH[path]["widget"] for path, key in ei_keys().items()
                if key.get("examples") and path in adapter._BY_PATH}
     assert {"numbers", "json", "records", "ticks", "reference", "adopt", "int_or_choice",
-            "rotation_angle"} <= covered
+            "rotation_angle", "number_tuple"} <= covered
     assert any(adapter._BY_PATH[path].get("count") == 2 for path, key in ei_keys().items()
                if key.get("examples") and path in adapter._BY_PATH)          # the 'pair' fields
     for path, others in EI_DEFAULT_CONTEXT.items():      # the pinned context is EI's own pairing
@@ -1622,7 +1678,19 @@ def test_an_invalid_interface_example_is_never_silently_accepted(path: str, exam
 
 # -- the pipeline's strict loader ---------------------------------------------- #
 
-TEXT_WIDGETS = OPTIONAL_WIDGETS + ("records", "int_or_choice", "reference")
+TEXT_WIDGETS = OPTIONAL_WIDGETS + ("records", "int_or_choice", "reference", "number_tuple")
+
+
+def _filled(field: str, value) -> bool:
+    """A field value that fills its field: a text with something in it, a row, every box."""
+    kind = SPEC.field(field).type
+    if kind == "str":
+        return bool(value.strip())
+    if kind == "record_list":
+        return bool(value)
+    if kind == "number_tuple":
+        return not adapter.tuple_empty(value)
+    return False
 
 
 def _every_text_field_filled() -> dict:
@@ -1644,8 +1712,8 @@ def _every_text_field_filled() -> dict:
                           and _cannot_express(entry, example["value"]) is None]
         for value in candidates:
             fields = adapter.to_form(entry, value)
-            texts = [text for field, text in fields.items() if SPEC.field(field).type == "str"]
-            if texts and all(text.strip() for text in texts) and all(
+            typed = [field for field in fields if SPEC.field(field).type in ("str", "record_list", "number_tuple")]
+            if typed and all(_filled(field, fields[field]) for field in typed) and all(
                     adapter.is_live(field, DEFAULTS) for field in fields):
                 form.update(fields)
                 break
@@ -1660,24 +1728,28 @@ STRICT_CASES = {
     "gmm_only": {"joint_sets_method_watson": False, "joint_sets_method_gmm": True},
     "fixed_k": {"joint_sets_k_mode": "fixed", "joint_sets_fixed_k": 4},
     "bootstrap": {"joint_sets_crit_bootstrap": True},
-    "families_exclusions": {"stereonet_exclude_sets": "0 62 135 10; 2 80 300 10",
-                            "kinematics_declared_joint_families": "1 45 90 10",
-                            "kinematics_face_surface_families": "3 70 200 15"},
-    "axial_exclusion": {"stereonet_exclude_sets": "75 120 10"},
+    "families_exclusions": {"stereonet_exclude_sets": [
+                                {"id": 0, "dip": 62.0, "dip_direction": 135.0, "tolerance_deg": 10.0},
+                                {"id": 2, "dip": 80.0, "dip_direction": 300.0, "tolerance_deg": 10.0}],
+                            "kinematics_declared_joint_families": [
+                                {"id": 1, "dip": 45.0, "dip_direction": 90.0, "tolerance_deg": 10.0}],
+                            "kinematics_face_surface_families": [
+                                {"id": 3, "dip": 70.0, "dip_direction": 200.0, "tolerance_deg": 15.0}]},
+    "axial_exclusion": {"stereonet_exclude_sets": [{"dip": 75.0, "dip_direction": 120.0, "tolerance_deg": 10.0}]},
     "ask_exclusion": {"stereonet_ask_exclusion": True},
     "all_waivers": {k: True for k in WAIVER_FIELDS},
     "text_fields": {"facets_multiscale_radii_mult": "3, 5, 8", "orientation_rotation_angle_deg": "12.5",
-                    "stereonet_face_override_dip_dipdir": "70, 135", "facets_max_neighbors": "64",
+                    "stereonet_face_override_dip_dipdir": [70.0, 135.0], "facets_max_neighbors": "64",
                     "point_density_radius_m": "1.5"},
     "input_normals": {"facets_use_input_normals": True, "facets_input_normal_orientation": "pipeline",
                       "facets_invalid_input_normal_policy": "replace_with_computed"},
     "flip_normals": {"facets_flip_normals": True},
     "adopt_string": {"adopt": "selected_valid"},
     "adopt_object": {"adopt": '{"K": 3}'},
-    "direction": {"reference_mode": "direction", "reference_xyz": "0.3 -0.5 0.8"},
+    "direction": {"reference_mode": "direction", "reference_xyz": [0.3, -0.5, 0.8]},
     # V1 (brief item 8)
     "slope_face_global": {"slope_face": "global"},
-    "slope_face_global_override": {"slope_face": "global", "stereonet_face_override_dip_dipdir": "75, 120"},
+    "slope_face_global_override": {"slope_face": "global", "stereonet_face_override_dip_dipdir": [75.0, 120.0]},
     "all_sets_are_joints": {"kinematics_all_sets_are_joints": True},
     "overhang_0": {"kinematics_overhang_tolerance_deg": 0.0},
     "overhang_20": {"kinematics_overhang_tolerance_deg": 20.0},

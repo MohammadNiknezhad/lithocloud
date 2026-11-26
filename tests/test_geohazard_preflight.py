@@ -6,9 +6,11 @@ cannot reach (shown unreachable), 'Run unattended' (decision 24, scope decided
 2026-11-23) and a LAS/LAZ cloud laspy cannot read - each refused before launch.
 C: the warnings (a reference point far from or inside the cloud's bounding
 box, a near-zero direction, a big cloud past 04_edges, GMM on a big cloud, the
-Legacy preset): a block at the top of the console, preflight_warnings.txt, and
-the one question of the far reference point. D1: the engine and the tool write
-no bytecode into the pipeline folder; D2: warnings stay in a failure text.
+Legacy preset): a block at the top of the console and preflight_warnings.txt.
+Session V9 removed the one console question of the far reference point (the
+studio's pre-flight dialog asks before the job starts) and gave the memory and
+GMM warnings their one-click fixes. D1: the engine and the tool write no
+bytecode into the pipeline folder; D2: warnings stay in a failure text.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ PROBES = {
             "joint_sets_fixed_k": 2},
     "X25": {"convexity_estimator": "facet_centroid"},
     "S3a": {"adopt": "selected_valid", tick_field(METHODS, "gmm"): True, "joint_sets_downstream_source": "gmm"},
-    "S6a": {"kinematics_declared_joint_families": "0 75 180 10", "kinematics_face_surface_families": "0 80 10 10"},
+    "S6a": {"kinematics_declared_joint_families": [{"id": 0, "dip": 75.0, "dip_direction": 180.0, "tolerance_deg": 10.0}], "kinematics_face_surface_families": [{"id": 0, "dip": 80.0, "dip_direction": 10.0, "tolerance_deg": 10.0}]},
 }
 
 
@@ -96,7 +98,7 @@ def write_las(path: Path, low, high, count: int, version=(1, 2)) -> Path:
 #: a wall 30 x 12 x 15 m just behind the tests' reference point (REFERENCE = 607760 5047840 -10: outside the
 #: box, 18.7 m from it, far less than 10 times its 35.6 m diagonal - no warning)
 WALL_LOW, WALL_HIGH = (607740.0, 5047810.0, -30.0), (607770.0, 5047822.0, -15.0)
-INSIDE = "607755 5047815 -20"
+INSIDE = [607755.0, 5047815.0, -20.0]
 
 
 # --------------------------------------------------------------------------- #
@@ -238,8 +240,8 @@ def test_unattended_without_adopt_and_roles_is_refused_with_both_reasons() -> No
 @sibling
 @pytest.mark.parametrize("values", [
     {"kinematics_all_sets_are_joints": True},
-    {"kinematics_declared_joint_families": "0 75 180 10"},
-    {"kinematics_face_surface_families": "0 80 10 10"},
+    {"kinematics_declared_joint_families": [{"id": 0, "dip": 75.0, "dip_direction": 180.0, "tolerance_deg": 10.0}]},
+    {"kinematics_face_surface_families": [{"id": 0, "dip": 80.0, "dip_direction": 10.0, "tolerance_deg": 10.0}]},
 ], ids=["all sets are joints", "a joint family", "a face family"])
 def test_unattended_passes_with_adopt_and_a_role_decision(values: dict) -> None:
     assert unattended(form(batch_yes=True, adopt="selected_valid", **values)) is None
@@ -353,7 +355,7 @@ def test_a_text_cloud_gives_the_bounds_of_its_first_rows_and_an_estimated_count(
 
 def test_c1_a_reference_point_far_from_the_cloud(tmp_path: Path) -> None:
     summary = adapter.cloud_summary(str(write_las(tmp_path / "w.las", WALL_LOW, WALL_HIGH, 50000)))
-    (warning,) = warnings_for(form(reference_xyz="0 0 0"), summary)
+    (warning,) = warnings_for(form(reference_xyz=[0.0, 0.0, 0.0]), summary)
     assert warning["kind"] == "reference_far"
     text = warning["text"]
     assert text.startswith("Reference point (0, 0, 0) lies ") and "m from the cloud's bounding box (the LAS header), " \
@@ -370,16 +372,17 @@ def test_c1_a_reference_point_inside_the_box_and_a_near_zero_direction(tmp_path:
     (inside,) = warnings_for(form(reference_xyz=INSIDE), summary)
     assert inside == {"kind": "reference_inside", "text": adapter.INSIDE_WARNING.format(
         point="(607755, 5047815, -20)", source="the LAS header")}
-    (tiny,) = warnings_for(form(reference_mode="direction", reference_xyz="1e-9 0 0"), summary)
+    (tiny,) = warnings_for(form(reference_mode="direction", reference_xyz=[1e-9, 0.0, 0.0]), summary)
     assert tiny["kind"] == "direction_near_zero" and "almost the zero vector (length 1e-09)" in tiny["text"]
-    assert warnings_for(form(reference_mode="direction", reference_xyz="0 -1 0.3"), summary) == []
-    assert warnings_for(form(reference_mode="direction", reference_xyz="1e-9 0 0"), None)[0]["kind"] == \
+    assert warnings_for(form(reference_mode="direction", reference_xyz=[0.0, -1.0, 0.3]), summary) == []
+    assert warnings_for(form(reference_mode="direction", reference_xyz=[1e-9, 0.0, 0.0]), None)[0]["kind"] == \
         "direction_near_zero"                                             # no cloud needed for a direction
 
 
 def test_c2_a_big_cloud_past_04_gets_the_memory_note(tmp_path: Path) -> None:
     summary = adapter.cloud_summary(str(write_las(tmp_path / "w.las", WALL_LOW, WALL_HIGH, 6000000)))
     (memory,) = warnings_for(form(), summary)
+    assert memory["fix"] == {"label": "Stop after 04_edges", "set": {"to_stage": "04_edges"}}     # V9
     assert memory["text"] == (
         "6,000,000 points. The pipeline documents 40.2 GB at stage 05 for a 9.6 M-point wall and 26.6 GB at "
         "stage 04 for 11.7 M points. About 1 M points: roughly an hour for six stages (operator's experience). "
@@ -406,7 +409,8 @@ def test_c3_gmm_on_a_big_cloud_and_the_legacy_preset(tmp_path: Path) -> None:
     gmm = {tick_field(METHODS, "gmm"): True}
     (warning,) = warnings_for(form(**gmm), summary)
     assert warning == {"kind": "gmm", "text": "'Gaussian mixture (GMM)' is ticked and the cloud has 2,000,000 points: "
-                       "GMM fits every K twice, hours on a wall. Consider leaving it out for this cloud."}
+                       "GMM fits every K twice, hours on a wall. Consider leaving it out for this cloud.",
+                       "fix": {"label": "Untick GMM", "set": {tick_field(METHODS, "gmm"): False}}}     # V9
     assert warnings_for(form(**gmm), summary, computes=STAGES[4:]) == []  # 03 reused: GMM does not run
     assert warnings_for(form(), summary) == []
     small = dict(summary, points=1000000)
@@ -435,53 +439,40 @@ def test_the_warnings_are_a_block_before_the_engine_line_and_a_file(tmp_path: Pa
     assert code == 0 and not (run_dir / adapter.PREFLIGHT_WARNINGS_NAME).exists()
 
 
-def _far(tmp_path: Path, monkeypatch, *, answer=None, terminal=True, batch=False):
+def _far(tmp_path: Path, monkeypatch, *, batch=False):
+    """A run whose reference point lies far from its cloud, its stdin a console
+    that fails the test if anything asks."""
     cloud = write_las(tmp_path / "w.las", WALL_LOW, WALL_HIGH, 50000)
     modules(monkeypatch, "laspy", "lazrs")
-    asked = []
-
-    def ask(prompt):
-        asked.append(prompt)
-        if isinstance(answer, BaseException):
-            raise answer
-        return answer
-
-    monkeypatch.setattr("builtins.input", ask)
-    monkeypatch.setattr(adapter, "_stdin_is_terminal", lambda: terminal)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("asked: " + prompt))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     values = {"batch_yes": True, "adopt": "selected_valid", "kinematics_all_sets_are_joints": True} if batch else {}
-    code, run_dir, engine = run_main(tmp_path, monkeypatch, form(reference_xyz="0 0 0", **values), cloud=str(cloud))
-    return code, run_dir, engine, asked
+    return run_main(tmp_path, monkeypatch, form(reference_xyz=[0.0, 0.0, 0.0], **values), cloud=str(cloud))
 
 
-@pytest.mark.parametrize("answer", ["n", "", "N", "no", EOFError()], ids=["n", "Enter", "N", "no", "end of input"])
-def test_the_far_reference_asks_once_and_anything_but_y_cancels(tmp_path: Path, monkeypatch, answer) -> None:
-    code, run_dir, engine, asked = _far(tmp_path, monkeypatch, answer=answer)
-    assert asked == ["Continue anyway? [y/N] "]
-    assert code == 1 and engine.commands == []
-    assert (run_dir / adapter.CANCELLED_NAME).read_text(encoding="utf-8") == adapter.FAR_CANCELLED.format(
-        factor=10) + "\n"
-    assert (run_dir / adapter.PREFLIGHT_WARNINGS_NAME).is_file()
-
-
-@pytest.mark.parametrize("answer", ["y", "Y", " yes "])
-def test_the_far_reference_goes_on_with_y(tmp_path: Path, monkeypatch, answer: str) -> None:
-    code, run_dir, engine, asked = _far(tmp_path, monkeypatch, answer=answer)
-    assert len(asked) == 1 and code == 0 and len(engine.commands) == 1
-
-
-@pytest.mark.parametrize("terminal,batch", [(False, False), (True, True)], ids=["not a console", "unattended"])
-def test_the_far_reference_never_asks_outside_an_interactive_console(tmp_path: Path, monkeypatch,
-                                                                     terminal: bool, batch: bool) -> None:
-    code, run_dir, engine, asked = _far(tmp_path, monkeypatch, answer=AssertionError("asked"), terminal=terminal,
-                                        batch=batch)
-    assert asked == [] and code == 0 and len(engine.commands) == 1
+@pytest.mark.parametrize("batch", [False, True], ids=["interactive", "unattended"])
+def test_the_far_reference_no_longer_asks_on_the_console(tmp_path: Path, monkeypatch, capsys, batch: bool) -> None:
+    """Session V9 item 3: the console question 'Continue anyway? [y/N]' is
+    gone - the studio's pre-flight dialog asks before the job starts; the
+    warning is still printed as a block and kept in preflight_warnings.txt."""
+    code, run_dir, engine = _far(tmp_path, monkeypatch, batch=batch)
+    assert code == 0 and len(engine.commands) == 1
+    saved = (run_dir / adapter.PREFLIGHT_WARNINGS_NAME).read_text(encoding="utf-8")
+    assert "Reference point (0, 0, 0) lies " in saved
+    out = capsys.readouterr().out
+    assert out.index(adapter.WARNINGS_HEADER) < out.index("engine: ") and "Continue anyway" not in out
+    assert not (run_dir / adapter.CANCELLED_NAME).exists()
+    for name in ("FAR_QUESTION", "FAR_CANCELLED", "ask_continue", "_stdin_is_terminal"):
+        assert not hasattr(adapter, name), name
+    assert "Continue anyway" not in (ENGINE_DIR / "adapter.py").read_text(encoding="utf-8")
+    from lithocloud.core import load_manifest
+    assert all("Continue anyway" not in action.description for action in load_manifest(ENGINE_DIR).actions)
 
 
 def test_no_other_warning_asks(tmp_path: Path, monkeypatch) -> None:
     cloud = write_las(tmp_path / "w.las", WALL_LOW, WALL_HIGH, 6000000)
     modules(monkeypatch, "laspy", "lazrs")
     monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("asked: " + prompt))
-    monkeypatch.setattr(adapter, "_stdin_is_terminal", lambda: True)
     params = form("legacy_aug2026", reference_mode="reference_point", reference_xyz=INSIDE)
     code, run_dir, engine = run_main(tmp_path, monkeypatch, params, cloud=str(cloud))
     saved = (run_dir / adapter.PREFLIGHT_WARNINGS_NAME).read_text(encoding="utf-8")
@@ -526,13 +517,6 @@ def test_min_k_stays_never_written_under_legacy() -> None:
 # --------------------------------------------------------------------------- #
 # V3 review round 1: the confirmed findings
 # --------------------------------------------------------------------------- #
-
-
-def test_ctrl_c_at_the_far_question_cancels(tmp_path: Path, monkeypatch) -> None:
-    code, run_dir, engine, asked = _far(tmp_path, monkeypatch, answer=KeyboardInterrupt())
-    assert len(asked) == 1 and code == 1 and engine.commands == []
-    assert (run_dir / adapter.CANCELLED_NAME).read_text(encoding="utf-8") == adapter.FAR_CANCELLED.format(
-        factor=10) + "\n"
 
 
 @sibling
@@ -600,7 +584,7 @@ def test_a_text_header_without_x_y_z_gives_no_bounds_but_the_count(tmp_path: Pat
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     summary = adapter.cloud_summary(str(path))
     assert summary["low"] is None and summary["high"] is None and summary["points"] == 500
-    assert warnings_for(form(reference_xyz="0 0 0"), summary) == []
+    assert warnings_for(form(reference_xyz=[0.0, 0.0, 0.0]), summary) == []
     labelled = tmp_path / "labelled.txt"
     labelled.write_text("Point,Easting,Northing,Elevation\n" + "".join(
         "P{0},607740.0,5047810.0,-30.0\n".format(i) for i in range(300)), encoding="utf-8")

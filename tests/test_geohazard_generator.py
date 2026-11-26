@@ -200,7 +200,7 @@ def test_engine_yaml_states_the_generator_rule(engine) -> None:
     assert "edit the overlay (form_overlay.json), never the generated JSON" in head
     assert all(name in head for name in generator.GENERATED)
     assert "engine_interface.json" in head and generator.INTERFACE_SCHEMA in head
-    assert engine.version == "1.7.0"
+    assert engine.version == "1.8.0"
     source = [line for line in text.splitlines() if line.startswith("# source:")]
     assert len(source) == 1 and "../geohazard-pipeline at 53e43ff" in source[0]
     assert "dd806ff" not in text                                              # the pin of plug 1.3.2 is gone
@@ -369,14 +369,18 @@ def test_the_run_options_follow_the_command_line_of_the_interface() -> None:
         assert builder.table["run_options"][option["cli"]] == dict(
             {"field": name, "flag": argument["flags"][0]}, **({"auto": auto[0]} if auto else {}))
         if argument["choices"]:
-            assert (field["type"], field["choices"]) == ("choice", auto + list(argument["choices"])), name
+            offered = [choice for choice in argument["choices"] if choice not in option.get("not_offered", ())]
+            assert (field["type"], field["choices"]) == ("choice", auto + offered), name
             assert field["default"] == option.get("default", argument["default"]), name
         elif argument["type"] == "flag":
             assert (field["type"], field["default"]) == ("bool", argument["default"]), name
         else:
             assert (field["type"], field["default"]) == ("str", ""), name
     redo = redo_form[adapter.option_field("redo")]
-    assert redo["choices"][1:] == interface()["cli"]["stages"] == builder.table["stages"]
+    # V9 item 5b: 01_ingest is not offered (its refusal stays in the adapter for a hand-written params file)
+    assert OVERLAY["run_options"]["redo"]["not_offered"] == ["01_ingest"]
+    assert OVERLAY["run_options"]["redo"]["not_offered_reason"].strip()
+    assert redo["choices"][1:] == interface()["cli"]["stages"][1:] == builder.table["stages"][1:]
     assert redo["choices"][0] == redo["default"] == adapter.REDO_AUTO            # V3: Auto, the default
     assert redo["choice_labels"][0] == OVERLAY["run_options"]["redo"]["auto"]["label"] == "Auto (what my changes need)"
 
@@ -427,8 +431,9 @@ def test_the_reference_help_says_when_it_is_not_required(action: str) -> None:
             "past 04_edges only with 'Allow unverified outward' ticked.") in field.help
     # V2 item 0b: the V1 rewrite keeps its place behind the decided lead sentence
     assert field.help.startswith("Three numbers: E N Z of a point in the open air in front of the face (or dx "
-                                 "dy dz for a direction), in the cloud's own coordinates. Separate them with "
-                                 "spaces or commas. " + NEW_REFERENCE_SENTENCE)
+                                 "dy dz for a direction), in the cloud's own coordinates. Browse reads them "
+                                 "from a text file (the first three numbers of its first line that starts with a "
+                                 "number). " + NEW_REFERENCE_SENTENCE)
     assert (field.label, field.help) == (xyz["label"], xyz["help"])
 
 
@@ -944,7 +949,8 @@ def test_an_overlay_entry_that_is_not_an_object_is_refused(inputs: Inputs) -> No
 def test_an_unknown_or_missing_overlay_section_is_refused(inputs: Inputs) -> None:
     required = generator.OVERLAY_SECTIONS - {"schema", "interface_schema", "about"}
     assert required == {"defaults", "groups", "stage_of_block", "stage_rules", "presets", "run_options", "controls",
-                        "keys", "launch", "outputs", "preflight", "progress_block"}
+                        "keys", "launch", "outputs", "preflight", "progress_block",
+                        "record_columns", "commands", "import_config"}          # V9
     assert set(OVERLAY) == generator.OVERLAY_SECTIONS
     inputs.overlay["extras"] = {}
     inputs.refused("unknown section(s) ['extras']")
@@ -1479,7 +1485,10 @@ def test_the_only_numbers_typed_in_the_overlay() -> None:
     """Orders, the bound overrides (each with its reason), what the
     slope-face control and the exclusion widget write, the three exit codes
     of the launch (each one checked against EI cli.exit) and the five
-    thresholds of the pre-flight warnings (V3 item C)."""
+    thresholds of the pre-flight warnings (V3 item C); session V9: the record
+    columns' bounds (the loader's - EI gives none; Mohammad, 2026-11-26: typed
+    once, tests/test_geohazard_fields.py runs the loader on both sides of each)
+    and the path limit of the pre-flight (the brief's 260 / 250)."""
     stray = []
     for trail, value in leaves(OVERLAY):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -1498,6 +1507,10 @@ def test_the_only_numbers_typed_in_the_overlay() -> None:
         if trail[:2] == ("preflight", "warnings") and trail[2] in (
                 "far_factor", "text_rows", "near_zero_direction", "memory_points", "gmm_points"):
             continue                                     # V3 item C: the brief's thresholds (positive, checked)
+        if trail[:2] == ("record_columns", "columns") and trail[3] in ("min", "max"):
+            continue                                     # V9: the loader's bounds (decision 1)
+        if trail[:2] == ("preflight", "path_limit") and trail[2] in ("limit", "error_at"):
+            continue                                     # V9 item 5c: the brief's numbers
         stray.append((trail, value))
     assert stray == []
 
@@ -1767,7 +1780,8 @@ def test_every_field_label_in_the_overlay_has_at_most_28_characters() -> None:
     the presets' names - the shell's preset list, not a field of the form -
     and the 'defaults' rule."""
     labels = [(trail, value) for trail, value in leaves(OVERLAY) if trail[-1] == "label"]
-    of_fields = [(trail, value) for trail, value in labels if trail[0] in ("keys", "controls", "run_options")]
+    of_fields = [(trail, value) for trail, value in labels
+                 if trail[0] in ("keys", "controls", "run_options", "record_columns")]     # V9: the column labels
     assert len(of_fields) > len(OVERLAY["keys"]) // 2
     of_choices = [(trail, value) for trail, value in leaves(OVERLAY) if len(trail) > 1 and trail[-2] == "choice_labels"]
     assert {trail[:2] for trail, _value in of_choices} >= {("controls", "slope_face"), ("keys", "joint_sets.fit_on")}
@@ -2025,6 +2039,14 @@ REQUIRED_EXAMPLES = {
     "progress_block": lambda o: o["progress_block"],
     "preflight": lambda o: o["preflight"],
     "preflight.warnings": lambda o: o["preflight"]["warnings"],
+    # session V9
+    "preflight.path_limit": lambda o: o["preflight"]["path_limit"],
+    "record_columns": lambda o: o["record_columns"],
+    "record_columns.columns[*]": lambda o: o["record_columns"]["columns"][0],
+    "commands": lambda o: o["commands"],
+    "commands.actions.*": lambda o: o["commands"]["actions"]["run"],
+    "import_config": lambda o: o["import_config"],
+    "import_config.legacy_switches": lambda o: o["import_config"]["legacy_switches"],
 }
 REQUIRED_CASES = [(pattern, attribute) for pattern, attributes in generator.REQUIRED.items()
                   for attribute in attributes]
@@ -2544,3 +2566,95 @@ def test_a_malformed_v6_entry_is_a_named_refusal(case: str, inputs: Inputs) -> N
     doctor, fragments = V6_REVIEW_DOCTORS[case]
     doctor(inputs.overlay)
     inputs.refused(*fragments)
+
+
+# -- session V9: the generator's new refusals ------------------------------------------------ #
+
+def _column(o, key):
+    return next(column for column in o["record_columns"]["columns"] if column["key"] == key)
+
+
+V9_DOCTORS = {
+    "a list on a slot that is not composed": (lambda o: o["progress_block"]["fields"].update(stage=["{stage}"]),
+                                              ["fields.stage: only step, sub, detail may give a list of templates"]),
+    "an empty list of templates": (lambda o: o["progress_block"]["fields"].update(sub=[]),
+                                   ["fields.sub: only step, sub, detail may give a list of templates, and not an empty"]),
+    "unbalanced braces": (lambda o: o["progress_block"]["fields"].update(sub=["{method", "K={K}"]),
+                          ["template '{method' has unbalanced braces"]),
+    "an empty key": (lambda o: o["progress_block"]["fields"].update(sub=["{ }"]), ["has an empty key in braces"]),
+    "a template naming no key": (lambda o: o["progress_block"]["fields"].update(sub=["K="]),
+                                 ["template 'K=' names no key of the progress file"]),
+    "a foreign key in a template": (lambda o: o["progress_block"]["fields"].update(sub=["{method}", "{kappa}"]),
+                                    ["['kappa'] is not a key of the engine's progress file"]),
+    "a key in two slots": (lambda o: o["progress_block"]["fields"].update(sub=["{method}", "{task}"]),
+                           ["a key of the progress file is mapped twice"]),
+    "a command of another script": (lambda o: o["commands"]["actions"]["run"].update(
+        preflight="{python} other.py preflight --action {action} --params {params_file} --out {run_dir}"),
+        ["commands.actions.run.preflight must start with '{python} adapter.py preflight'"]),
+    "a command without the form": (lambda o: o["commands"]["actions"]["run"].update(
+        preflight="{python} adapter.py preflight --action {action} --out {run_dir}"),
+        ["must pass {params_file} as an argument of its own"]),
+    "the operator's file in the pre-flight": (lambda o: o["commands"]["actions"]["run"].update(
+        preflight="{python} adapter.py preflight --action {action} --params {params_file} --out {run_dir} "
+                  "--json {json_file}"), ["{json_file} goes in import_config only"]),
+    "one run action without commands": (lambda o: o["commands"]["actions"].pop("redo_stage"),
+                                        ["commands.actions must give both run actions"]),
+    "a rule the interface lacks": (lambda o: o["import_config"]["legacy_switches"].update(rule="X99"),
+                                   ["'X99' is not a rule of the engine interface"]),
+    "a subject the rule does not name": (lambda o: o["import_config"]["legacy_switches"].update(
+        subject="joint_sets.k_max"), ["rule X24 does not name the subject 'joint_sets.k_max'"]),
+    "an unattended key that is no flag": (lambda o: o["import_config"].update(unattended_key="random_seed"),
+                                          ["import_config.unattended_key 'random_seed' must be a top-level bool key"]),
+    "an error past the limit": (lambda o: o["preflight"]["path_limit"].update(error_at=270),
+                                ["preflight.path_limit: limit and error_at are whole numbers"]),
+    "ignored requirements that are no object": (lambda o: o["preflight"]["path_limit"].update(
+        ignore_requires=["hazard.friction_sweep_deg"]), ["ignore_requires must be an object {EI path: reason}"]),
+    "an ignored requirement without its reason": (lambda o: o["preflight"]["path_limit"].update(
+        ignore_requires={"hazard.friction_sweep_deg": " "}), ["ignore_requires.hazard.friction_sweep_deg: give the reason"]),
+    "a column type the examples refute": (lambda o: _column(o, "dip").update(type="int"),
+                                          ["type 'int' does not fit the engine interface's examples"]),
+    "a bound that is not a number": (lambda o: _column(o, "dip").update(max="90"), ["'max' must be a finite number"]),
+    "an exclusive flag without its bound": (lambda o: _column(o, "id").update(max_exclusive=True),
+                                            ["'max_exclusive' must be true or false, and true only with its bound"]),
+    "bounds that leave no number": (lambda o: _column(o, "dip").update(min=90, min_exclusive=True),
+                                    ["min and max leave no number"]),
+    "an optional flag typed (EI decides it)": (lambda o: _column(o, "id").update(optional=True),
+                                               ["has unknown attribute(s) ['optional']"]),
+    "a column the interface does not name": (lambda o: _column(o, "tolerance_deg").update(key="tolerance"),
+                                             ["elements text names the entry keys"]),
+    "every redo stage left out": (lambda o: o["run_options"]["redo"].update(
+        not_offered=["01_ingest", "02_orientation", "03_facets", "04_edges", "05_stereonet", "06_hazard"]),
+        ["'not_offered' leaves no choice"]),
+    "not_offered on an option without choices": (lambda o: o["run_options"]["tag"].update(
+        not_offered=["x"], not_offered_reason="a test"), ["run_options.tag: 'not_offered' lists choices"]),
+    "a stage left out without its reason": (lambda o: o["run_options"]["redo"].pop("not_offered_reason"),
+                                            ["'not_offered' lists choices"]),
+    "box labels on a scalar": (lambda o: o["keys"]["edges.min_chain_length_m"].update(labels=["m"]),
+                               ["'labels' and 'browse' belong to a number_tuple widget"]),
+    "box labels on the reference mode": (lambda o: o["keys"]["orientation.reference"]["fields"]["mode"].update(
+        browse=True), ["fields.mode: 'labels' and 'browse' belong to the boxes"]),
+    "one label for two boxes": (lambda o: o["keys"]["stereonet.face_override_dip_dipdir"].update(labels=["Dip"]),
+                                ["a number_tuple needs 'labels', 2 non-empty texts"]),
+}
+
+
+@sibling
+@pytest.mark.parametrize("case", V9_DOCTORS)
+def test_each_v9_refusal_of_the_generator(case: str, inputs: Inputs) -> None:
+    doctor, fragments = V9_DOCTORS[case]
+    doctor(inputs.overlay)
+    inputs.refused(*fragments)
+
+
+@sibling
+def test_the_interface_decides_the_columns_and_the_boxes(inputs: Inputs) -> None:
+    """A float column takes whole-number examples (R10: int only whole numbers,
+    float numbers); a vector example of another length is refused."""
+    for example in inputs.ei("stereonet.exclude_sets")["examples"]["valid"]:
+        for item in example["value"]:
+            if isinstance(item, dict) and "tolerance_deg" in item:
+                item["tolerance_deg"] = int(item["tolerance_deg"])
+    inputs.build()
+    tuples = Inputs()
+    tuples.ei("stereonet.face_override_dip_dipdir")["examples"]["valid"].append({"value": [65.0, 120.0, 1.0]})
+    tuples.refused("valid examples give the lengths [2, 3]; a number_tuple needs one length of 2 or 3")
