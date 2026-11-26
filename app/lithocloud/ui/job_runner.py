@@ -475,7 +475,7 @@ class Job(QObject):
         self._operator_question = question
         self.question_asked.emit(question)
 
-    def answer(self, question: Question, text: str) -> bool:
+    def answer(self, question: Question, text: str, *, record: Mapping[str, Any] | None = None) -> bool:
         """The operator answers *question* with *text* - one line (empty =
         the engine's own Enter); one line break at its end, as a pasted cell
         brings, is dropped. False - and nothing is sent - when that question
@@ -489,9 +489,11 @@ class Job(QObject):
             or not question.same(self._operator_question)
         ):
             return False
-        return self._send(question, text, "operator")
+        return self._send(question, text, "operator", record)
 
-    def _send(self, question: Question, text: str, by: str) -> bool:
+    def _send(
+        self, question: Question, text: str, by: str, record: Mapping[str, Any] | None = None
+    ) -> bool:
         assert self._reader is not None
         self._sync_stdout()                    # output waiting? then it no longer asks
         if self._done or self._proc is None or not question.same(self._reader.pending):
@@ -508,12 +510,16 @@ class Job(QObject):
         if line is None:                  # cannot happen: pending was checked
             return False
         self.log_line.emit(answered_line(question.line, text, by))
-        self._log_prompt(question, text, by)
+        self._log_prompt(question, text, by, record)
         if question.same(self._operator_question):
             self._close_question()
         return True
 
-    def _log_prompt(self, question: Question, text: str, by: str) -> None:
+    def _log_prompt(
+        self, question: Question, text: str, by: str, extra: Mapping[str, Any] | None = None
+    ) -> None:
+        """One record per answer; A7: an answer sent from a panel answer adds
+        its "label" and its typed "fields" (*extra*)."""
         record = {
             "time": _dt.datetime.now().isoformat(timespec="milliseconds"),
             "id": question.id,
@@ -522,6 +528,8 @@ class Job(QObject):
             "by": by,
             "answer": text,
         }
+        if extra:
+            record.update({key: extra[key] for key in ("label", "fields") if key in extra})
         try:
             with open(self.run_dir / PROMPT_LOG_NAME, "a", encoding="utf-8", newline="\n") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -624,12 +632,13 @@ class JobRunner(QObject):
         if self._current is not None:
             self._current.cancel()
 
-    def answer(self, question: Question, text: str) -> bool:
+    def answer(self, question: Question, text: str, *, record: Mapping[str, Any] | None = None) -> bool:
         """A6: the operator's answer to the current job's waiting *question*;
-        False when it no longer waits (see :meth:`Job.answer`)."""
+        False when it no longer waits (see :meth:`Job.answer`). A7: *record*
+        - {"label", "fields"} of a panel answer - goes into prompt_log.jsonl."""
         if self._current is None:
             return False
-        return self._current.answer(question, text)
+        return self._current.answer(question, text, record=record)
 
     def shutdown(self) -> None:
         """A6: the window closes. A driven job cannot go on without the
@@ -686,6 +695,7 @@ class JobRunner(QObject):
                 engine.prompts_path(action),
                 params=load_params(params_path) if params_path is not None else None,
                 no_params=params_path is None,
+                inputs=[slot.key for slot in action.inputs],   # A7: an evidence command's {input:<key>}
             )
 
         run_dir = create_run_dir(self.workspace, engine.id, action.id, preset=request.preset)

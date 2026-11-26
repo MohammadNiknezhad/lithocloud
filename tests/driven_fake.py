@@ -24,7 +24,7 @@ NOTE = "Type a short note and press Enter: "
 
 CASES = (
     "flow", "refuse", "adapter_error", "engine_cancel", "wait", "ask_then_exit", "crash",
-    "chunks", "goes_on", "quiet", "reask", "split_prompt", "mixed_stderr",
+    "chunks", "goes_on", "quiet", "reask", "split_prompt", "mixed_stderr", "review_loop",
 )
 
 #: the refusal's text on stderr, as the engine writes it (indented lines kept)
@@ -102,12 +102,75 @@ def ask(text):
         return "<EOF>"
 
 
+def evidence(prompt, folder):
+    """A7: the evidence command - folder is <run_dir>/_evidence/<prompt>."""
+    run = folder.parent.parent
+    mode = (run / "evidence_mode.txt").read_text(encoding="utf-8").strip() if (run / "evidence_mode.txt").exists() else "ok"
+    with open(run / "evidence_calls.log", "a", encoding="utf-8") as log:
+        log.write(prompt + " " + mode + "\n")
+    if mode == "slow":
+        time.sleep(30)
+    state = (run / "model" / "state.csv").read_text(encoding="utf-8").splitlines()[1]
+    (folder / "k_table.csv").write_text("method,K\nward,3\nkmeans,4\n", encoding="utf-8")
+    answer = {"tabs": [{"label": "K table", "files": ["k_table.csv"]},
+                       {"label": "State", "files": [str(run / "model" / "state.csv")]}],
+              "notes": ["state " + state]}
+    (folder / "evidence.json").write_text(json.dumps(answer), encoding="utf-8")
+    return 0
+
+
+def review_loop(out):
+    """A7: a decision that comes back after its non-terminal answers (k N,
+    u), ends with a terminal one (<method> N, accept), then a confirmation
+    (s / b = back to the review / q = quit)."""
+    k, history, rounds = 3, [], 0
+    (out / "model").mkdir(exist_ok=True)
+    def state():
+        (out / "model" / "state.csv").write_text("round,k\n%%d,%%d\n" %% (rounds + 1, k), encoding="utf-8")
+    state()
+    while True:
+        undo = " / u = undo" if history else ""
+        answer = ask("Model review (K = %%d): action? [k N = refit%%s / <method> N = adopt / accept]: " %% (k, undo))
+        rounds += 1
+        if answer.startswith("k ") and answer[2:].isdigit():
+            history.append(k)
+            k = int(answer[2:])
+            print("fake: refit with K = %%d" %% k, flush=True)
+            state()
+            continue
+        if answer == "u" and history:
+            k = history.pop()
+            print("fake: undo to K = %%d" %% k, flush=True)
+            state()
+            continue
+        parts = answer.split()
+        if answer == "accept" or (len(parts) == 2 and parts[0] in ("ward", "kmeans") and parts[1].isdigit()):
+            if len(parts) == 2:
+                k = int(parts[1])
+            confirm = ask("Save this model (K = %%d)? [s = save / b = back to the review / q = quit]: " %% k)
+            if confirm == "s":
+                break
+            if confirm == "q":
+                (out / "adapter_cancelled.txt").write_text("Stopped at the confirmation.", encoding="utf-8")
+                return 1
+            print("fake: back to the review", flush=True)
+            continue
+        print("fake: unusable answer " + repr(answer), flush=True)
+    (out / "answers.json").write_text(json.dumps({"k": k, "rounds": rounds}), encoding="utf-8")
+    (out / "outputs.json").write_text(json.dumps({"answers": ["answers.json"]}), encoding="utf-8")
+    print("fake: saved K = %%d" %% k, flush=True)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action")
     parser.add_argument("--params")
     parser.add_argument("--out")
+    parser.add_argument("--prompt")
     args = parser.parse_args()
+    if args.action == "evidence":
+        return evidence(args.prompt, Path(args.out))
     params = json.loads(Path(args.params).read_text(encoding="utf-8"))
     out = Path(args.out)
     case = params.get("case", "flow")
@@ -148,6 +211,8 @@ def main():
         (out / "answers.json").write_text(json.dumps({"grid": answer}), encoding="utf-8")
         (out / "outputs.json").write_text(json.dumps({"answers": ["answers.json"]}), encoding="utf-8")
         return 0
+    if case == "review_loop":
+        return review_loop(out)
     if case == "mixed_stderr":
         # the engine's UTF-8 line, then a line a native tool writes in cp1252
         print("engine: cannot read C:/donn\u00e9es/scan \u2014 2.0 \u00b0", file=sys.stderr, flush=True)
@@ -216,3 +281,32 @@ def defaults(**over) -> dict:
     values = {field["key"]: field["default"] for field in PARAMS["fields"]}
     values.update(over)
     return values
+
+
+#: A7: a prompts file with the panel's keys for the fake's review_loop case
+PANEL_PROMPTS = {
+    "schema": 1,
+    "settle_ms": SETTLE_MS,
+    "unknown_ms": UNKNOWN_MS,
+    "prompts": [
+        {"id": "grid", "anchor": "default grid", "mode": "auto", "answer": "", "title": "Default grid"},
+        {"id": "review", "anchor": "Model review", "mode": "decision", "title": "Model review",
+         "header": "K is now {k}", "header_regex": "Model review \\(K = (?P<k>\\d+)\\)",
+         "answers": [
+             {"label": "Refit with N", "template": "k {n}", "terminal": False,
+              "fields": [{"key": "n", "label": "N", "type": "int", "min": 2, "max": 9}]},
+             {"label": "Undo", "template": "u", "terminal": False, "enabled_when": "u = undo"},
+             {"label": "Adopt", "template": "{method} {k}", "terminal": True,
+              "fields": [{"key": "method", "label": "Method", "type": "choice", "choices": ["ward", "kmeans"]},
+                         {"key": "k", "label": "K", "type": "int", "min": 2, "max": 9}]},
+             {"label": "Accept", "template": "accept", "terminal": True}],
+         "evidence": {"tables": ["model/*.csv"]},
+         "evidence_command": "{python} fake.py evidence --params {params_file} --out {evidence_dir} --prompt {prompt_id}",
+         "row_fill": [{"file": "k_table.csv", "answer": "Adopt", "map": {"method": "method", "K": "k"}}]},
+        {"id": "confirm", "anchor": "Save this model", "mode": "decision", "title": "Save the model",
+         "answers": [
+             {"label": "Save", "template": "s", "terminal": True},
+             {"label": "Back to the review", "template": "b", "terminal": True},
+             {"label": "Quit", "template": "q", "terminal": True}]},
+    ],
+}

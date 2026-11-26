@@ -10,6 +10,12 @@ operator, a third tab, *Question*, is shown and focused (the window asks for
 attention) and the progress display reads "Waiting for your answer — <title>";
 the tab goes away when no question waits. A failed driven run's message is
 shown unchanged under the log.
+
+Amendment A7 (2026-11-26): after a non-terminal panel answer the Question
+tab stays, its panel waiting for the engine, until the question comes back
+(a fresh panel, the context and evidence refreshed) or another arrives; the
+job ending removes it. A question of an entry that uses the panel's keys
+gets the Results tab's room (two thirds of the width) the first time.
 """
 
 from __future__ import annotations
@@ -40,7 +46,8 @@ from .about_dialog import AboutDialog
 from .artifact_tree import ArtifactTree
 from .engine_panel import EnginePanel
 from .job_panel import JobPanel
-from .job_runner import JobRequest, JobRunner
+from .evidence_area import EvidenceContext
+from .job_runner import PARAMS_NAME, JobRequest, JobRunner
 from .question_view import QuestionView
 from .results_view import ResultsView
 from .settings_dialog import SettingsDialog
@@ -82,6 +89,11 @@ class MainWindow(QMainWindow):
         self.question_view = QuestionView(self)
         self.question_view.setVisible(False)
         self._tab_before_question: QWidget | None = None
+        #: A7: an answer is being sent (question_closed then only noted)
+        self._answering = False
+        self._closed_during_answer = False
+        #: A7: the question shown uses the panel's keys (its room: fix B)
+        self._question_new_style = False
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.addWidget(self.tree)
@@ -92,8 +104,9 @@ class MainWindow(QMainWindow):
         self.splitter = splitter
         # Fix B (session V5): each middle tab keeps its own splitter sizes for
         # the session; the Results tab first gets two thirds of the width
-        self._tab_sizes: dict[int, list[int]] = {}
+        self._tab_sizes: dict[object, list[int]] = {}
         self._shown_tab = self.center_tabs.currentIndex()
+        self._shown_key: object = self._shown_tab
         self.center_tabs.currentChanged.connect(self._on_center_tab_changed)
 
         self._build_menu()
@@ -183,13 +196,17 @@ class MainWindow(QMainWindow):
         operator dragged); the tab being shown gets its own back - or, for
         the Results tab shown for the first time, two thirds of the width,
         the list and the jobs zone sharing the rest as they did."""
-        self._tab_sizes[self._shown_tab] = self.splitter.sizes()
+        self._tab_sizes[self._shown_key] = self.splitter.sizes()
         self._shown_tab = index
-        saved = self._tab_sizes.get(index)
+        self._shown_key = self._size_key(index)
+        saved = self._tab_sizes.get(self._shown_key)
         if saved is not None:
             self.splitter.setSizes(saved)
             return
-        if self.center_tabs.widget(index) is not self.results_view:
+        widget = self.center_tabs.widget(index)
+        # A7: a question that uses the panel's keys gets the Results tab's
+        # room; a V10-style question keeps the sizes as before
+        if widget is not self.results_view and self._shown_key != "question-panel":
             return
         tree, middle, jobs = self.splitter.sizes()
         total = tree + middle + jobs
@@ -201,6 +218,13 @@ class MainWindow(QMainWindow):
         rest = total - wanted
         left = round(rest * tree / (tree + jobs))
         self.splitter.setSizes([left, wanted, rest - left])
+
+    def _size_key(self, index: int) -> object:
+        """Fix B's key for the sizes of a tab: its index - a panel question's
+        tab has its own (A7)."""
+        if self.center_tabs.widget(index) is self.question_view and self._question_new_style:
+            return "question-panel"
+        return index
 
     def open_result(self, artifact: Artifact) -> None:
         """Show one result in the Results tab (A9), with the label and caption
@@ -215,6 +239,7 @@ class MainWindow(QMainWindow):
         still running (A11) and a result file still being read. A driven run
         is stopped and recorded CANCELLED (A6): nothing could answer it."""
         self.runner.shutdown()
+        self.question_view.shutdown()       # A7: an evidence command
         self.engine_panel.shutdown()
         self.engine_panel.save_form_state()
         self.results_view.clear()
@@ -240,6 +265,8 @@ class MainWindow(QMainWindow):
 
     def _on_job_finished(self, job, _exit_code: int, _ok: bool) -> None:
         self.job_panel.job_finished()
+        if self.center_tabs.indexOf(self.question_view) >= 0:
+            self._close_question_tab()              # A7: a panel waiting for the engine
         self.question_view.discard_draft()          # A6
         # A6: a failed driven run's message, unchanged (None for every other job)
         failure = getattr(job, "failure_text", None)
@@ -250,8 +277,15 @@ class MainWindow(QMainWindow):
 
     # -- A6: questions of a driven run ---------------------------------------- #
 
-    def _on_question_asked(self, _job, question) -> None:
+    def _on_question_asked(self, job, question) -> None:
         """Show the Question tab, focus it, ask for attention."""
+        action = job.request.action
+        self.question_view.set_evidence_context(EvidenceContext(
+            run_dir=job.run_dir, engine=job.request.engine, action=action, python=self.runner.python,
+            params_file=job.run_dir / PARAMS_NAME if action.params else None,
+            inputs=job.request.input_paths(),
+        ))
+        self._question_new_style = question.entry is not None and question.entry.panel.is_new_style
         self.question_view.show_question(question)
         index = self.center_tabs.indexOf(self.question_view)
         if index < 0:
@@ -263,18 +297,30 @@ class MainWindow(QMainWindow):
         QApplication.alert(self)
 
     def _on_question_closed(self, _job) -> None:
-        """No question waits: the tab goes; the tab shown before it comes
-        back if the operator was still on the Question tab."""
+        """No question waits: the tab goes (V10). While an answer is being
+        sent it is only noted - what follows is decided once the send has
+        returned (A7: a non-terminal answer keeps the tab)."""
+        if self._answering:
+            self._closed_during_answer = True
+            return
+        self._close_question_tab()
+
+    def _move_focus_out_of_question(self) -> None:
+        # the answer field must not hand its focus down the window's focus
+        # chain - into the Engine tab's form, where typing ahead would
+        # change a run parameter: the tab bar takes it (review V10-UI-3)
+        focused = self.focusWidget()        # the window's own (also while inactive)
+        if focused is not None and (
+            focused is self.question_view or self.question_view.isAncestorOf(focused)
+        ):
+            self.center_tabs.tabBar().setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _close_question_tab(self) -> None:
+        """The tab goes; the tab shown before it comes back if the operator
+        was still on the Question tab."""
         index = self.center_tabs.indexOf(self.question_view)
         if index >= 0:
-            # the answer field must not hand its focus down the window's focus
-            # chain - into the Engine tab's form, where typing ahead would
-            # change a run parameter: the tab bar takes it (review V10-UI-3)
-            focused = self.focusWidget()        # the window's own (also while inactive)
-            if focused is not None and (
-                focused is self.question_view or self.question_view.isAncestorOf(focused)
-            ):
-                self.center_tabs.tabBar().setFocus(Qt.FocusReason.OtherFocusReason)
+            self._move_focus_out_of_question()
             back = self._tab_before_question
             if (
                 self.center_tabs.currentIndex() == index
@@ -288,8 +334,23 @@ class MainWindow(QMainWindow):
         self.job_panel.progress_display.set_waiting(None)
 
     def _on_answer_sent(self, question, text: str) -> None:
-        if self.runner.answer(question, text):
-            self.question_view.answer_accepted()
+        # A7: a panel answer's label and typed values go into the record
+        info = self.question_view.answer_info()
+        record = {"label": info["label"], "fields": info["fields"]} if info is not None else None
+        self._answering, self._closed_during_answer = True, False
+        try:
+            ok = self.runner.answer(question, text, record=record)
+        finally:
+            self._answering = False
+        if ok and info is not None and not info["terminal"]:
+            # A7: the same question will come back - the panel waits for it
+            self._move_focus_out_of_question()
+            self.question_view.show_waiting_for_engine()
+            self.job_panel.progress_display.set_waiting(None)
+        elif ok or self._closed_during_answer:
+            self._close_question_tab()               # answered, or withdrawn meanwhile
+            if ok:
+                self.question_view.answer_accepted()
         elif question.same(self.question_view.question()):
             # still waiting, so the text was refused: it holds a line break
             self.question_view.show_message(
