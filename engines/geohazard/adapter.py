@@ -40,7 +40,11 @@ What ``run`` and ``redo_stage`` do, in order:
    --to ... --tag ... [--resume ... --redo ...] [--yes]`` with cwd = the
    pipeline root and PYTHONIOENCODING=utf-8 - no pip install, no sys.path
    change here, zero changes inside ../geohazard-pipeline. stdin and stdout
-   are this console's: the operator types there. stderr is piped: every byte
+   are inherited: the shell's pipes in a driven run (session V12: the shell's
+   reader finds the engine's questions on stdout and writes the answers on
+   stdin; the prompt panel's evidence comes from ``adapter.py evidence``), this
+   console's when Settings runs interactive engines in a console window, where
+   the operator types. stderr is piped: every byte
    is copied through as it arrives - in a console window the engine's input()
    writes its QUESTION to stderr (CPython's console readline), so a line-wise
    copy would hide it until the answer - and the lines are kept, so the end
@@ -143,6 +147,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import csv
 import hashlib
 import importlib.util
 import itertools
@@ -1512,9 +1517,12 @@ def this_form_fields() -> "tuple[str, ...]":
     """The fields a 'Same as the run being continued' redo takes from its own
     form (A1, decided 2026-11-23): the stage to stop at, the stage to redo, the
     tag, 'Run unattended', the settings choice and the plug's own tick boxes
-    (the ones an output names in only_when: 'Register the labeled cloud')."""
+    (the ones an output names in only_when: 'Register the labeled cloud'; the
+    ones a question's auto_if names: 'Accept input proposals', session V12 -
+    a run option, not a setting, so a record made before it stays usable)."""
     names = [option_field(name) for name in ("to", "redo", "tag", "yes", "settings")]
-    names += sorted({spec["only_when"] for spec in OUTPUTS if spec.get("only_when")})
+    names += sorted({spec["only_when"] for spec in OUTPUTS if spec.get("only_when")}
+                    | set(dict(TABLE.get("prompts", {})).get("options", ())))
     return tuple(names)
 
 
@@ -2077,7 +2085,8 @@ NAMED_CHOICES = {**NAMED_CHOICES, P_DOWNSTREAM_SOURCE: (WATSON,), P_METHODS: NAM
 
 UNATTENDED_MESSAGE = (
     "'{field}' is refused: the form does not hold what the questions would decide (decision 24).\n{reasons}\n"
-    "Fill them in, or untick '{field}' and answer the questions in the console."
+    "Fill them in, or untick '{field}' and answer the questions as the engine asks them (in LithoCloud's "
+    "Question tab, or in a console window when Settings runs interactive engines there)."
 )
 ADOPT_MISSING = (
     "  - '{adopt}' is empty: this run computes stage 03, and an unattended run whose joint sets are not "
@@ -3469,9 +3478,226 @@ def prepare_job(action: str, params: dict, inputs: dict, run_dir: Path, interfac
     return job
 
 
+# --------------------------------------------------------------------------- #
+# The evidence command (session V12; architecture section 25, A7)
+# --------------------------------------------------------------------------- #
+
+#: this adapter's command word for the evidence of a question (prompts_run.json evidence_command)
+EVIDENCE_COMMAND = "evidence"
+#: the shell's evidence folder {evidence_dir} = <run_dir>/_evidence/<prompt id> and its answer file
+#: (lithocloud core/evidence.py EVIDENCE_DIRNAME, EVIDENCE_FILE)
+EVIDENCE_DIRNAME = "_evidence"
+EVIDENCE_FILE = "evidence.json"
+#: the K table's columns, in order (brief V12 item 3; the generator's K_TABLE_COLUMNS - checked on use)
+K_TABLE_ROW = ("method", "K", "valid", "stable", "suggested by", "selected")
+#: form_table.json 'prompts': the questions file, its auto_if run options and the evidence plan
+PROMPTS_TABLE = dict(TABLE.get("prompts", {}))
+
+
+def run_evidence(prompt_id: str, out: Path) -> int:
+    """``adapter.py evidence``: the evidence of one question of the run the
+    shell is driving (A7), answered in *out* = the shell's {evidence_dir}:
+    evidence.json and the K table it lists. The files are found on disk while
+    the engine waits - the asking stage in this run's own folder, an earlier
+    stage through the run card (a reused stage stays in the earlier run) -
+    and the K table is copied from the engine's own files, nothing
+    recomputed. Nothing is written outside *out*. A failure: adapter_error.txt
+    in *out*, exit 1."""
+    try:
+        answer = evidence_answer(prompt_id, out)
+        with open(out / EVIDENCE_FILE, "w", encoding="utf-8") as handle:
+            json.dump(answer, handle, indent=2, ensure_ascii=False)
+    except (AdapterError, OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
+        print("ERROR: {0}".format(exc), file=sys.stderr)
+        _write_error_file(out, exc)
+        return 1
+    print("evidence: {0} tab(s), {1} note(s) -> {2}".format(
+        len(answer["tabs"]), len(answer["notes"]), out / EVIDENCE_FILE), flush=True)
+    return 0
+
+
+def evidence_answer(prompt_id: str, out: Path) -> dict:
+    """{"tabs": [{label, files}], "notes": [...]} for *prompt_id* (the plan of
+    form_table.json prompts.evidence); the K table is written into *out*."""
+    plan = PROMPTS_TABLE.get("evidence") or {}
+    point_name = (plan.get("prompts") or {}).get(prompt_id)
+    if point_name is None:
+        raise AdapterError("{0!r} is no question with evidence in {1}".format(prompt_id, PROMPTS_TABLE.get("file")))
+    point = plan["points"][point_name]
+    out = Path(os.path.abspath(str(out)))
+    if out.name != prompt_id or out.parent.name != EVIDENCE_DIRNAME:
+        raise AdapterError("--out must be the shell's evidence folder <run folder>/{0}/{1}, not {2}".format(
+            EVIDENCE_DIRNAME, prompt_id, out))
+    native = find_native_run_dir(out.parent.parent)
+    if native is None:
+        raise AdapterError("the engine has no run folder in {0} yet".format(out.parent.parent))
+    sources: dict = {}
+
+    def resolve(path: str, method: str = "") -> "Path | None":
+        stage, _slash, rest = path.partition("/")
+        if stage not in sources:
+            sources[stage] = evidence_stage_folder(native, stage, point["stage"])
+        if sources[stage] is None:
+            return None
+        return sources[stage] / stage / (rest.replace("<method>", method) if method else rest)
+
+    notes: list = []
+    methods = _evidence_methods(point, plan, resolve)
+    adopted = _adopted_method(point, resolve, notes) if "adopted" in point else None
+    tabs = []
+    for tab in point["tabs"]:
+        if "k_table" in tab:
+            if _write_k_table(tab["k_table"], methods, resolve, out / plan["k_table_file"],
+                              tuple(plan["k_table_columns"]), notes):
+                tabs.append({"label": tab["label"], "files": [plan["k_table_file"]]})
+            continue
+        if not any("<method>" in path for path in tab["files"]):
+            found = [str(path) for path in map(resolve, tab["files"]) if path is not None and path.is_file()]
+            if found:
+                tabs.append({"label": tab["label"], "files": found})
+            continue
+        for method in ([adopted] if adopted else []) if tab.get("method") == "adopted" else methods:
+            files = [(name, resolve(name, method)) for name in tab["files"]]
+            found = [str(path) for _name, path in files if path is not None and path.is_file()]
+            notes += ["{0}: not found".format(name.replace("<method>", method))
+                      for name, path in files if path is None or not path.is_file()]
+            if found:
+                tabs.append({"label": tab["label"].replace("{method}", method), "files": found})
+    for note in point.get("notes", []):
+        text = _evidence_note(note, resolve)
+        if text:
+            notes.append(text)
+    for stage, folder in sources.items():
+        if folder is not None and folder != native:
+            notes.append("{0} is reused from the earlier run {1}".format(stage, folder))
+    return {"tabs": tabs, "notes": notes}
+
+
+def evidence_stage_folder(native: Path, stage: str, asking: str) -> "Path | None":
+    """The run folder holding *stage* for the evidence of a question asked by
+    the stage *asking*: this run for the asking stage itself (while it waits,
+    the run card would name an older copy of it during a redo) and for a stage
+    completed here; else the run card's source_run (resolved_run.json; GA1 12
+    Table 1 row 1.2), else the resume chain."""
+    if stage == asking or (native / stage / "_DONE.json").is_file():
+        return native
+    card = _read_json(native / "resolved_run.json")
+    stages = card.get("stages") if isinstance(card, dict) else None
+    record = stages.get(stage) if isinstance(stages, dict) else None
+    source = record.get("source_run") if isinstance(record, dict) else None
+    if isinstance(source, str) and (Path(source) / stage / "_DONE.json").is_file():
+        return Path(source)
+    return stage_sources(resume_chain(native), [stage]).get(stage)
+
+
+def _evidence_methods(point: dict, plan: dict, resolve) -> "list[str]":
+    """The methods that ran, from the folders on disk (the stage report does
+    not exist while stage 03 waits): each folder beside the plan's <method>
+    folders holding one of its files, in the interface's method order."""
+    paths = [name for tab in point["tabs"] for name in tab.get("files", []) if "<method>" in name]
+    for tab in point["tabs"]:
+        if "k_table" in tab:
+            paths += [tab["k_table"][key] for key in ("per_k", "criteria", "selected")]
+    if not paths:
+        return []
+    parents = {name.split("<method>")[0] for name in paths}
+    if len(parents) != 1:
+        raise AdapterError("the evidence plan names <method> files in more than one folder: {0}".format(sorted(parents)))
+    folder = resolve(parents.pop().rstrip("/"))
+    if folder is None or not folder.is_dir():
+        return []
+    found = [child.name for child in folder.iterdir()
+             if child.is_dir() and _METHOD_NAME.match(child.name)
+             and any(path is not None and path.is_file() for path in (resolve(name, child.name) for name in paths))]
+    order = list(plan.get("methods", []))
+    return sorted(found, key=lambda name: (order.index(name) if name in order else len(order), name))
+
+
+def _record_value(data, keys):
+    """The value at the key path *keys* of a JSON record, or None."""
+    for key in keys:
+        if not isinstance(data, dict) or key not in data:
+            return None
+        data = data[key]
+    return data
+
+
+def _adopted_method(point: dict, resolve, notes: list) -> "str | None":
+    """The method whose model the later stages read (the point's 'adopted'
+    record); None with a note when the record names none (no adopted model,
+    the legacy single start, the K1 path)."""
+    source = point["adopted"]
+    path = resolve(source["file"])
+    value = _record_value(_read_json(path), source["path"]) if path is not None else None
+    if isinstance(value, str) and _METHOD_NAME.match(value):
+        return value
+    notes.append("{0} names no adopted method: no method stereonet".format(source["file"]))
+    return None
+
+
+def _evidence_note(note: dict, resolve) -> str:
+    path = resolve(note["file"])
+    data = _read_json(path) if path is not None else None
+    if not isinstance(data, dict):
+        return ""
+    values = {name: _record_value(data, keys) for name, keys in note["values"].items()}
+    if all(value is None for value in values.values()):
+        return ""
+    return note["text"].format_map({name: "none" if value is None else value for name, value in values.items()})
+
+
+def _write_k_table(spec: dict, methods: "list[str]", resolve, path: Path, columns: tuple, notes: list) -> bool:
+    """The K table (brief V12 item 3; GA1 5.2): one row per row of each
+    method's per_k.csv - method (the folder), K, valid and stable (the restart
+    verdict) copied; suggested by = the criteria of criteria.csv whose
+    suggested_K is this K; selected = True on the K the method's
+    criteria_plot_data.json records as selected, False on its other rows,
+    empty on every row when it records none. Nothing recomputed."""
+    if columns != K_TABLE_ROW:
+        raise AdapterError("the K table's columns are {0}, this adapter writes {1}".format(list(columns), list(K_TABLE_ROW)))
+    per_k_cols, criteria_cols = spec["per_k_columns"], spec["criteria_columns"]
+    rows = []
+    for method in methods:
+        per_k = resolve(spec["per_k"], method)
+        if per_k is None or not per_k.is_file():
+            notes.append("{0}: not found".format(spec["per_k"].replace("<method>", method)))
+            continue
+        with open(per_k, "r", encoding="utf-8", errors="replace", newline="") as handle:
+            per_k_rows = list(csv.DictReader(handle))
+        criteria = resolve(spec["criteria"], method)
+        criteria_rows = []
+        if criteria is not None and criteria.is_file():
+            with open(criteria, "r", encoding="utf-8", errors="replace", newline="") as handle:
+                criteria_rows = list(csv.DictReader(handle))
+        else:
+            notes.append("{0}: not found".format(spec["criteria"].replace("<method>", method)))
+        record = resolve(spec["selected"], method)
+        chosen = _record_value(_read_json(record), [spec["selected_key"]]) if record is not None else None
+        if isinstance(chosen, bool):
+            chosen = None
+        for row in per_k_rows:
+            k = row.get(per_k_cols["K"], "")
+            suggested = []
+            for item in criteria_rows:
+                name = item.get(criteria_cols["criterion"], "")
+                if item.get(criteria_cols["suggested_K"], "") == k and k and name and name not in suggested:
+                    suggested.append(name)
+            values = {"method": method, "K": k, "valid": row.get(per_k_cols["valid"], ""),
+                      "stable": row.get(per_k_cols["stable"], ""), "suggested by": ", ".join(suggested),
+                      "selected": "" if chosen is None else ("True" if str(chosen) == k else "False")}
+            rows.append([values[name] for name in K_TABLE_ROW])
+    if not rows:
+        return False
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(list(columns))
+        writer.writerows(rows)
+    return True
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=ACTIONS + tuple(CHECK_COMMANDS.values()))
+    parser.add_argument("action", choices=ACTIONS + tuple(CHECK_COMMANDS.values()) + (EVIDENCE_COMMAND,))
     parser.add_argument("--action", dest="checked", choices=ACTIONS[:2], default=None,
                         help="preflight / import: the action they answer for")
     parser.add_argument("--params", required=True)
@@ -3479,12 +3705,17 @@ def main(argv: "list[str] | None" = None) -> int:
     parser.add_argument("--cloud", default="")
     parser.add_argument("--previous", default="", help="the run_card artifact of the previous run")
     parser.add_argument("--json", default="", help="import: the config file to read")
+    parser.add_argument("--prompt", default="", help="evidence: the question's prompts entry id")
     args = parser.parse_args(argv)
 
     _utf8_output()
     run_dir = Path(os.path.abspath(args.out))     # the engine runs in the pipeline root
     if args.action == "stereonets":
         return run_stereonets(run_dir, args.previous)
+    if args.action == EVIDENCE_COMMAND:             # V12: --out is the shell's {evidence_dir}; no EI read
+        if not args.prompt:
+            parser.error("evidence needs --prompt <prompts entry id>")
+        return run_evidence(args.prompt, run_dir)
     if args.action in CHECK_COMMANDS.values() and args.checked is None:
         parser.error("{0} needs --action run or --action redo_stage".format(args.action))
 
@@ -3562,8 +3793,10 @@ def preflight_result(job: dict) -> dict:
 def run_preflight(action: str, params: dict, inputs: dict, out_dir: Path) -> int:
     """``adapter.py preflight``: the assessment of the run the form would start,
     answered in *out_dir* - preflight.json and, when the config was built in
-    full, config_overrides.json with exactly the bytes the run writes (in its
-    console window: progress.console 'always'; Mohammad, 2026-11-26). Every
+    full, config_overrides.json with exactly the bytes a DRIVEN run writes
+    (session V12 item 4: the shell's pipes, no progress.console; with Settings'
+    'Run interactive engines in a console window' on, the run's stderr is a
+    console and its config adds progress.console 'always' as the last key). Every
     refusal is an error of the answer (exit 0); only a crash exits non-zero
     (the shell: 'the check could not run'). The path check measures the job
     folder the run would get (predicted_job_dir)."""
@@ -3573,7 +3806,7 @@ def run_preflight(action: str, params: dict, inputs: dict, out_dir: Path) -> int
     except AdapterError as exc:
         job["errors"].append(str(exc))
     else:
-        job = assess_job(action, params, inputs, out_dir, interface, console=True,
+        job = assess_job(action, params, inputs, out_dir, interface, console=False,
                          job_dir=predicted_job_dir(out_dir, action, params.get(PRESET_KEY)))
     result = preflight_result(job)
     out_dir.mkdir(parents=True, exist_ok=True)
