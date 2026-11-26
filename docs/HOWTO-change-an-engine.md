@@ -316,3 +316,90 @@ answer = {"ok": not errors, "errors": errors, "warnings": warnings, "config_file
 
 The `_demo` engine's `check` action is a working example of both commands
 (`engines/_demo/demo_engine.py`, `preflight` and `import`).
+
+## Letting LithoCloud answer your engine's questions (amendment A6, 2026-11-26)
+
+An interactive engine asks its questions with `input()` in its own console
+window. Give the action a prompts file and LithoCloud runs it inside the
+studio instead: it answers the routine questions itself, shows the others
+in its *Question* tab, and never guesses. Your engine's code does not change.
+
+```yaml
+  - id: run
+    interactive: true
+    prompts: prompts_run.json     # next to engine.yaml
+```
+
+`prompts_run.json` names each question by a piece of text from its line -
+the anchor - and says who answers it:
+
+```json
+{"schema": 1, "settle_ms": 800, "unknown_ms": 3000,
+ "prompts": [
+   {"id": "grid", "anchor": "default grid", "mode": "auto", "answer": "",
+    "title": "Default grid", "help": "Answered with Enter."},
+   {"id": "mapping", "anchor": "column mapping", "mode": "check",
+    "auto_if": {"param": "accept_mapping", "answer": "y"},
+    "title": "Column mapping", "help": "Check the proposed columns."},
+   {"id": "face", "anchor": "Which set is the face?", "mode": "decision",
+    "title": "Face set", "help": "Type the number of the face set."}]}
+```
+
+The three modes:
+
+- **`auto`** - LithoCloud sends `answer` at once ("" is the engine's own
+  Enter). For questions the form already decided. If your engine rejects
+  it and asks the very same line again three times in a row, the fourth
+  time goes to the operator - nothing is fed to it endlessly.
+- **`check`** - the operator confirms in the Question tab. With `auto_if`, a
+  bool field of the action's params file (a run option such as "Accept
+  input proposals"): when it is ticked for the run, `answer` is sent by
+  itself.
+- **`decision`** - always the operator; never answered by itself.
+
+A question no entry knows is shown to the operator too ("The engine asks
+something this version does not know"), with what your engine printed since
+the previous answer. Every answer lands in the log, marked `[auto]` or
+`[operator]`, and in `<run_dir>/prompt_log.jsonl`.
+
+The anchor is searched inside the question's line - it does not have to end
+it, so a line with numbers in it (`Radius? [enter = 2.00 m / 0 = skip]: `)
+can be matched by its fixed part. Choose text that appears only in the
+question, never in a line your engine prints: a printed line can sit
+unfinished in the pipe for a moment, and an `auto` anchor in it would be
+answered. Two entries may share an anchor only if they are identical apart
+from their id; an anchor that contains an earlier entry's anchor is refused
+(the earlier one would always win). `settle_ms` is how long the line must be
+quiet before it counts as a question; `unknown_ms` how long before a line no
+entry knows is shown.
+
+What your engine must do - plain Python already does all of it:
+
+1. **Ask on stdout, as the last unfinished line, and flush.**
+   `input("...: ")` does all three. LithoCloud recognises a question only
+   as the unfinished last line of stdout: `print(question)` followed by a
+   bare `input()` leaves nothing unfinished and is never seen (the run just
+   waits), and a question written to stderr is never seen either.
+2. **Read one line per question.** The answer arrives as one line of UTF-8
+   text and a line break (LithoCloud sets `PYTHONIOENCODING=utf-8` and
+   `PYTHONUNBUFFERED=1` for the run).
+3. **Write errors to stderr and exit non-zero.** On a failed run the operator
+   sees `adapter_error.txt` if you wrote one, otherwise what you wrote on
+   stderr (its last megabyte) - unchanged, monospace. Exit 0 only when the
+   run succeeded.
+4. **Finish every other line.** A line left unfinished while the engine
+   works (`print("Computing...", end="")`) looks like a question after
+   `unknown_ms`. A counter redrawn with `"\r"` is shown as a question only
+   after ten times `unknown_ms` of quiet (sooner if its text ends like a
+   prompt, in `: `, `? `, `] ` or `> `); end it with a newline before the
+   next question.
+
+Cancel kills the run's process tree, as always; closing the studio during a
+driven run does the same. Settings has a switch, "Run interactive engines in
+a console window", that puts every interactive engine back in its own
+console window, exactly as before.
+
+The `_demo` engine's `ask` action is a working example: its
+`prompts_ask.json` answers one question itself, a second when "Accept input
+proposals" is ticked, shows a decision and a question no entry knows, and
+its mode `refuse` shows the failure text.

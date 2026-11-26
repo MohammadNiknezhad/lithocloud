@@ -124,6 +124,8 @@ Several of your pipelines are interactive by design: column mapping and north co
 
 **Later (optional, per engine, with your approval):** migrate specific prompts into Qt dialogs through a small question/answer protocol. The design leaves room for this but does not require it.
 
+**Amendment A6 (2026-11-26, §24) is that step:** an engine that ships a prompts file runs over pipes and its questions are answered in the studio; without one it keeps its console window.
+
 ## 8. The shell (PySide6)
 
 Layout (single window, three zones):
@@ -574,7 +576,8 @@ progress:
   of the session - for that run only: a job without a block, or whose file
   was never read, has no such line.
 * `set_waiting(text | None)` on the display replaces the bar with a text -
-  the hook for a later driven mode while a question waits.
+  the hook for a later driven mode while a question waits (used by A6,
+  §24, which also shows it for an action without a progress block).
 * **Composed text slots (session V7, 2026-11-25).** `step`, `sub` and
   `detail` may name one key, as above, or give a list of templates:
 
@@ -931,3 +934,167 @@ Code: `core/manifest.py` (the keys, their rules, `render_action_argv`),
 `ui/engine_panel.py`, `ui/param_form.py` (`apply_values`, `unfit`),
 `ui/job_runner.py` (`write_params_file`). The `_demo` engine's `check`
 action shows every case.
+## 24. Amendment A6 (2026-11-26) — driven mode
+
+**Problem.** An interactive engine asks its questions with `input()` in its
+own console window (§7). The operator answers routine questions there that
+the form already decided, the window can hide behind the studio, nothing in
+the studio says the run waits, and a refusal or crash vanishes with the
+window unless the adapter saved `adapter_error.txt`.
+
+**Decision (spec `docs/specs/engine-geohazard-v2.md` §2.1; gap analysis
+§4.3-4.4, §6.4, §7.2, §10.2; session V10).** This is §7's "later" step. The
+shell runs an interactive engine over pipes, finds its questions in what it
+prints, answers the routine ones and lets the operator answer the others.
+It learns no engine word: every text comes from a file the engine ships. An
+action that does not declare `prompts` behaves exactly as before - console
+window or background, the same log, the same run manifest.
+
+**Manifest** (per action, interactive actions only):
+
+```yaml
+    interactive: true
+    prompts: prompts_ask.json     # relative to the engine folder
+```
+
+Refused when the manifest loads, naming the action and the key: `prompts` on
+a non-interactive action; a path that is absolute or leaves the engine
+folder.
+
+**The prompts file** (`core/prompts.py`), schema 1, read when the action
+starts driven - a broken file stops the start ("could not start job",
+naming the file and the entry) before any run folder exists:
+
+```json
+{"schema": 1, "settle_ms": 800, "unknown_ms": 3000,
+ "prompts": [
+   {"id": "grid", "anchor": "default grid", "mode": "auto", "answer": "",
+    "title": "Default grid", "help": "..."},
+   {"id": "mapping", "anchor": "column mapping", "mode": "check",
+    "auto_if": {"param": "accept_mapping", "answer": "y"}, "title": "...", "help": "..."},
+   {"id": "face", "anchor": "Which set is the face?", "mode": "decision", "title": "..."}]}
+```
+
+* `settle_ms` / `unknown_ms` optional (800 / 3000), whole milliseconds 1 to
+  600000, `unknown_ms` not shorter than `settle_ms`.
+* An entry: `id` unique; `anchor` one line of non-blank text, searched INSIDE
+  the question's line; `mode` `auto` | `check` | `decision`; `answer` on
+  `auto` entries only and required there ("" = the engine's own Enter), one
+  line; `auto_if` on `check` entries only - `param` a bool field of the
+  action's params file (refused when the action has none), `answer` one
+  line; `title` (default the id) and `help` optional.
+* Two entries may share an anchor only when they are otherwise identical
+  (ids aside). The first entry in file order whose anchor is in the line
+  answers it, so an entry whose anchor holds an earlier entry's anchor
+  could never match and is refused.
+* `answers`, `evidence`, `evidence_command`, `row_fill`, `header_regex`,
+  `layout` are reserved for the next session: accepted at the top level and
+  on an entry, kept uninterpreted. Any other unknown key is refused.
+
+**The launch** (`ui/job_runner.py`, the third path). `QProcess` with separate
+channels and stdin kept open; command and cwd as for every run; the child's
+environment gains `PYTHONIOENCODING=utf-8` (a piped Python otherwise writes
+the locale's code page and misreads a UTF-8 answer - measured) and
+`PYTHONUNBUFFERED=1`. Measured with the demo: under pipes `input()` writes
+its question to stdout, unterminated and flushed; lines end `\r\n`; the pipe
+does not echo the answer. stdout goes to the reader; stderr to the log, each
+line marked `[stderr] `, and kept (the newest 1 MB). The run manifest gains
+`"driven": true` and `"prompts": "<file>"`. Exit code and status rules are
+those of every run; `adapter_cancelled.txt` still turns FAILED into
+CANCELLED.
+
+**The reader** (`core/prompt_reader.py`, no Qt; fed bytes and a clock):
+
+* UTF-8 decoded incrementally (a character split across chunks is joined,
+  an invalid byte becomes U+FFFD, never an error). A line ends at `\n`,
+  `\r\n` (one break, also split across chunks) and a bare `\r`; completed
+  lines go to the log (a line over 16 384 characters in pieces, the tail
+  keeping its newest half). The TAIL is the text after the last line end.
+* Tail not empty and quiet for `settle_ms`: the first entry whose anchor is
+  in it is the question. No anchor and quiet for `unknown_ms`: an UNKNOWN
+  question.
+* A tail after a bare `\r` is a redrawn line (a counter): an anchor still
+  makes it a question, but it is an unknown one only when it ends like a
+  prompt (`:`, `?`, `]` or `>` and a space), otherwise only after ten times
+  `unknown_ms` - a counter that pauses up to that long does not pop a
+  question, an engine waiting after one is still shown (a choice of
+  session V10, listed in its report: the brief's "never" would have hidden
+  such a wait for good).
+* A question is raised once per tail; any new byte resets the timers and
+  withdraws a question not yet answered (the engine went on).
+* Its context is what was printed since the previous answer, the question
+  line last; of a redrawn line it keeps the last state, as a console shows.
+
+**Answering.**
+
+* `auto`, or a `check` whose `auto_if` run option is exactly true in the
+  run's params: the shell sends the answer at once. The same question (same
+  entry, same line) answered by itself three times in a row and asked again
+  goes to the operator with a note - nothing is fed to an engine that keeps
+  rejecting it.
+* `check`, `decision` and unknown questions go to the operator: never
+  guessed, never answered by themselves.
+* Before an answer is written, what the pipe already holds is read: output
+  waiting means the engine went on, and nothing is sent. An answer is one
+  line (one trailing line break, as a pasted cell brings, is dropped; any
+  other is refused - it would answer the next question too), written as
+  UTF-8 + `\n`.
+* The log shows the question's line completed with the answer and who gave
+  it - `[auto]` / `[operator]`, `, Enter` added for an empty answer - and
+  the engine's next output starts a new line. `<run_dir>/prompt_log.jsonl`
+  gets one record per answer: `{time, id, anchor, mode, by, answer}` (`id`
+  and `anchor` null, `mode` "unknown" for an unknown question).
+
+**The Question tab** (`ui/question_view.py`). While an operator question
+waits, the middle zone gains a third tab, *Question*, shown and focused (the
+window asks for attention): the entry's title and help (unknown: "The engine
+asks something this version does not know"), the context in a *Context* tab
+(monospace, scrolled to the end, the question line highlighted), one line
+for the answer with [Send] (Enter sends; empty is the engine's Enter; never
+pre-filled - what the operator typed stays only if the same question comes
+back after the engine went on: the same entry, or both unknown, its line the
+same or continued), and [Cancel run]. The progress display
+reads "Waiting for your answer — <title>" through A8's `set_waiting` (shown
+also for an action without a progress block) and goes back when answered.
+The window is never blocked. The tab goes when no question waits - answered,
+withdrawn, the job ended or Cancel - and the tab shown before comes back if
+the operator was still on it; the answer field's focus goes to the tab bar,
+never down the focus chain into the Engine tab's form. The answer area is replaceable
+(`set_answer_area`) and `evidence_tabs` takes more tabs: the next session's
+panel needs neither the reader nor the runner changed. The action list marks
+a driven action `[questions]` instead of `[console]`.
+
+**Failure and stop.** On a non-zero exit (not a cancel) the job's failure
+text is `adapter_error.txt` when the engine wrote one, otherwise the kept
+stderr (each line UTF-8, else the locale's code page for that line) -
+shown unchanged, plain text, monospace, in a box under the log named by its
+run, until the operator starts another run (a run waiting in the queue does
+not hide it); the log keeps the `[stderr]` lines and the `adapter_error.txt`
+echo as before. Cancel is the existing tree kill,
+recorded CANCELLED, and closes a waiting question at once; stdin is never
+closed to stop an engine. Closing the window during a driven run kills its
+tree and records it CANCELLED at once - nothing could answer it.
+
+**Safety switch.** Settings, "Run interactive engines in a console window",
+off by default (`jobs/interactive_in_console`). On: an action with `prompts`
+runs exactly as the console path did - its prompts file not even read - and
+the action list says `[console]`.
+
+**Equivalence** (architecture §11). The demo `ask` run driven and run in a
+console with the same answers writes the same output files (`note.txt`,
+`answers.txt`, `outputs.json`, `params.json` byte for byte); the run folders
+hold the same files apart from `prompt_log.jsonl` (`manifest.json` and
+`_DONE.json` differ in their times and the driven run's `driven` / `prompts`).
+
+Not done here, on purpose: a question written to stderr is not seen (the
+HOWTO says to ask on stdout); a partial line left on stdout while the
+engine works is shown as an unknown question after `unknown_ms` (the
+brief's rule; spec §2.1 would limit unknowns to lines that end like a
+prompt - Mohammad to decide).
+
+Code: `core/manifest.py` (the key, its rules, `Engine.prompts_path`),
+`core/prompts.py`, `core/prompt_reader.py`, `ui/job_runner.py`,
+`ui/question_view.py`, `ui/main_window.py`, `ui/job_panel.py` (the failure
+box), `ui/progress_display.py` (`set_waiting`), `ui/engine_panel.py` (the
+label), `ui/settings.py`, `ui/settings_dialog.py`. The `_demo` engine's
+`ask` action shows every case.
