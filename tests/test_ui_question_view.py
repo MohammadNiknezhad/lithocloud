@@ -16,7 +16,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
 from driven_fake import FACE, MAPPING, NOTE, REFUSAL, defaults, write_driven_engine
-from lithocloud.core import create_project, parse_prompts, read_run_manifest
+from lithocloud.core import ProgressSpec, create_project, parse_prompts, read_run_manifest
 from lithocloud.core.prompt_reader import UNKNOWN_TITLE, Question
 from lithocloud.ui import main_window as main_window_module, settings
 from lithocloud.ui.job_panel import JobPanel
@@ -222,17 +222,26 @@ def test_the_failure_box_shows_the_text_unchanged_and_monospace(qtbot) -> None:
     assert panel.failure_text() is None
 
 
-def test_the_waiting_text_shows_without_a_progress_block(qtbot) -> None:
+def test_the_waiting_text_shows_without_a_progress_block(qtbot, tmp_path: Path) -> None:
     display = ProgressDisplay()
     qtbot.addWidget(display)
     assert not display.isVisibleTo(display.parentWidget() or display) or display.isHidden()
     display.set_waiting(WAITING_PREFIX + "Face set")
     assert not display.isHidden() and display.waiting_label.text() == "Waiting for your answer — Face set"
+    # the waiting text alone: no empty rows of a reading around it
+    assert all(label.isHidden() for label in (display.state_label, display.step_label, display.detail_label,
+                                              display.elapsed_label, display.updated_label))
     assert display.waiting_text() == "Waiting for your answer — Face set"
     display.set_waiting(None)
     assert display.isHidden() and display.waiting_text() is None
     display.set_waiting("x")
     assert display.stop() == "" and display.isHidden() and display.waiting_text() is None
+    # a later job with a progress block gets its rows back
+    spec = ProgressSpec.from_dict({"file": "p.json", "schema": "s-1", "fields": {"state": "state"},
+                                   "terminal": ["done"]})
+    display.start(tmp_path, spec)
+    assert not display.state_label.isHidden() and not display.elapsed_label.isHidden()
+    display.stop()
 
 
 # --------------------------------------------------------------------------- #

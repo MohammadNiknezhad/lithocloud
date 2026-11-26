@@ -118,6 +118,8 @@ class ProgressDisplay(QWidget):
         self._reader = ProgressReader(Path(run_dir), spec)
         self._waiting = None
         self._clear()
+        for label in (self.state_label, self.elapsed_label, self.updated_label):
+            label.setVisible(True)          # A6: hidden by a waiting text alone
         self.setVisible(True)
         self._timer.setInterval(spec.poll_ms)
         self._timer.start()
@@ -171,8 +173,16 @@ class ProgressDisplay(QWidget):
         (amendment A6)."""
         self._waiting = text or None
         if self._spec is None:
+            # no progress block: the waiting text alone, without the empty
+            # rows of a reading around it (start() shows them again)
+            for label in self._reading_labels():
+                label.setVisible(False)
             self.setVisible(self._waiting is not None)
         self._safe_render(self.snapshot())
+
+    def _reading_labels(self) -> tuple:
+        return (self.state_label, self.step_label, self.detail_label,
+                self.elapsed_label, self.updated_label)
 
     def waiting_text(self) -> str | None:
         return self._waiting
