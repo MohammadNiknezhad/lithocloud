@@ -2,9 +2,15 @@
 
     python adapter.py <action> --params <params.json> --out <run_dir>
                       [--cloud=F] [--previous=F]
+    python adapter.py preflight --action <run|redo_stage> --params <params.json>
+                      --out <folder> [--cloud=F] [--previous=F]
+    python adapter.py import --action <run|redo_stage> --params <params.json>
+                      --json <config file> --out <folder>
 
 Actions: ``run``, ``redo_stage`` (both start the pipeline) and ``stereonets``
-(rebuilds the edge-free stereonets of an earlier run).
+(rebuilds the edge-free stereonets of an earlier run). ``preflight`` and
+``import`` are the two commands the shell runs for run and redo_stage before a
+run (architecture section 23, A11; session V9).
 
 What ``run`` and ``redo_stage`` do, in order:
 
@@ -109,11 +115,26 @@ starts -
 * warnings - a reference point far from or inside the cloud's bounding box, a
   near-zero direction, a big cloud past 04_edges, GMM on a big cloud, the
   Legacy preset - are printed as a block at the top of the console and kept in
-  preflight_warnings.txt; only the far reference point asks (an interactive
-  run): 'Continue anyway? [y/N]', N = cancelled.
+  preflight_warnings.txt (V9: the console question of the far reference point
+  is gone - the shell's pre-flight dialog asks before the job starts).
 Every run and redo job writes form_values.json (the form values its config was
 built from). The engine gets PYTHONDONTWRITEBYTECODE=1 (nothing written into
 the pipeline folder).
+
+V9 (2026-11-26; architecture section 23, A11): ``preflight`` assesses a run
+before the shell starts it, with the very functions the run uses
+(assess_job): every refusal that applies - not only the first, each in its
+own words -, the warnings with one-click fixes where one click helps, the redo
+plan as notes, and the exact config a run writes (config_overrides.json, with
+the console window's progress key), answered in <folder>/preflight.json.
+``import`` reads a pipeline config file back into form values
+(<folder>/import.json) after the pipeline's own strict loader, run read-only in
+its own process, has accepted it; the generated table maps it back (to_form).
+The record and point fields are the shell's record_list and number_tuple (rows
+of numbers; boxes, null = empty): the text an older plug kept in a job's record
+is read once, by 'Same as the continued run'. A run whose longest result file
+would reach Windows' path limit is refused before launch unless long paths are
+enabled for this process (ntdll RtlAreLongPathsEnabled).
 
 Stdlib only.
 """
@@ -153,6 +174,13 @@ STEREONETS_REPORT_NAME = "stereonets_report.json"
 STEREONETS_REPORT_KEY = "stereonets_report"
 
 ACTIONS = ("run", "redo_stage", "stereonets")
+#: the commands the shell runs before a run (A11, session V9): manifest key -> this adapter's command word
+CHECK_COMMANDS = {"preflight": "preflight", "import_config": "import"}
+#: the files they answer with (lithocloud core/engine_check.py PREFLIGHT_NAME, IMPORT_NAME)
+PREFLIGHT_NAME = "preflight.json"
+IMPORT_NAME = "import.json"
+#: engine.yaml's id, which the shell puts into a job folder's name (lithocloud core/runs.py run_dir_name)
+ENGINE_ID = "geohazard"
 
 
 class AdapterError(ValueError):
@@ -435,13 +463,6 @@ ADOPT_HELP = (
     "{\"method\": \"watson\", \"K\": 3}"
 )
 
-RECORD_ROW_HELP = "'id dip dipdir tolerance' (four numbers; rows separated by ';')"
-AXIAL_ROW_HELP = (
-    "'id dip dipdir tolerance', or 'dip dipdir tolerance' for an axial target (rows separated "
-    "by ';')"
-)
-#: the entry form of exclusions and family declarations
-RECORD_KEYS = ("id", "dip", "dip_direction", "tolerance_deg")
 
 
 # --------------------------------------------------------------------------- #
@@ -501,18 +522,152 @@ def numbers_text(values) -> str:
     return ", ".join(number_text(value) for value in values)
 
 
-def records_text(entries) -> str:
-    """Record entries as rows: 'id dip dipdir tolerance; ...' (an axial
-    target, which has no id, as 'dip dipdir tolerance')."""
+# --------------------------------------------------------------------------- #
+# Rows and boxes (session V9): the shell's record_list and number_tuple values
+# (lithocloud core/params.py, A10), checked here once - for a hand-written
+# params file, an earlier run's record and the generator's presets
+# --------------------------------------------------------------------------- #
+
+
+def _numeric(value) -> bool:
+    """A JSON number (true / false are not)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def tuple_empty(value) -> bool:
+    """A number_tuple holds nothing: null, or boxes that are all empty (a list of none is no tuple: the
+    shell's check refuses it, and so does check_tuple)."""
+    return value is None or (isinstance(value, (list, tuple)) and bool(value) and all(item is None for item in value))
+
+
+def column_problem(column: dict, value) -> "str | None":
+    """Why *value* cannot be the number of a record_list *column* (form_table.json 'columns': its type and the
+    loader's bounds, written once in form_overlay.json record_columns), or None - the shell's RecordColumn.problem."""
+    whole = column["type"] == "int"
+    if not _numeric(value) or (whole and not isinstance(value, int)):
+        return "expected a {0}, got {1!r}".format("whole number" if whole else "number", value)
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:                           # a whole number beyond any float
+        return "the number is too large"
+    if not finite:
+        return "expected a finite number, got {0!r}".format(value)
+    low, high = column.get("min"), column.get("max")
+    if low is not None:
+        if column.get("min_exclusive") and not value > low:
+            return "{0} is not above the minimum {1} (exclusive)".format(value, low)
+        if not column.get("min_exclusive") and value < low:
+            return "{0} is below the minimum {1}".format(value, low)
+    if high is not None:
+        if column.get("max_exclusive") and not value < high:
+            return "{0} is not below the maximum {1} (exclusive)".format(value, high)
+        if not column.get("max_exclusive") and value > high:
+            return "{0} is above the maximum {1}".format(value, high)
+    return None
+
+
+def check_rows(columns, value, *, what: str) -> list:
+    """A record_list value as the shell checks it (A10): a list of objects, every column that may not stay empty
+    given, no other key, each number of its column's type, finite and inside its bounds. Returns the rows with
+    their keys in the columns' order, an int column's number an int, a float column's a float - the entries the
+    engine's loader takes ({id?, dip, dip_direction, tolerance_deg}). Raises AdapterError naming *what*, the row
+    (counted from 1) and the column."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise AdapterError("{0}: expected a list of rows (one object per row), got {1!r}".format(what, value))
+    keys = [column["key"] for column in columns]
     rows = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            raise ValueError("not a record entry: {0!r}".format(entry))
-        names = RECORD_KEYS if "id" in entry else RECORD_KEYS[1:]
-        if set(entry) != set(names):
-            raise ValueError("not a record entry: {0!r}".format(entry))
-        rows.append(" ".join(number_text(entry[name]) for name in names))
-    return "; ".join(rows)
+    for number, row in enumerate(value, 1):
+        if not isinstance(row, dict):
+            raise AdapterError("{0}: row {1} must be an object of column values, got {2!r}".format(what, number, row))
+        unknown = [key for key in row if key not in keys]
+        if unknown:
+            raise AdapterError("{0}: row {1} has unknown column(s) {2} - the columns are {3}".format(
+                what, number, ", ".join(repr(key) for key in unknown), ", ".join(keys)))
+        clean = {}
+        for column in columns:
+            label = column.get("label", column["key"])
+            if column["key"] not in row:
+                if column.get("optional"):
+                    continue
+                raise AdapterError("{0}: row {1}, {2}: missing - every row needs it".format(what, number, label))
+            if row[column["key"]] is None and column.get("optional"):
+                raise AdapterError("{0}: row {1}, {2}: leave it out of the row when it is empty (null is not a "
+                                   "number)".format(what, number, label))
+            problem = column_problem(column, row[column["key"]])
+            if problem is not None:
+                raise AdapterError("{0}: row {1}, {2}: {3}".format(what, number, label, problem))
+            cell = row[column["key"]]
+            clean[column["key"]] = int(cell) if column["type"] == "int" else float(cell)
+        rows.append(clean)
+    return rows
+
+
+def check_tuple(count: int, value, *, what: str) -> "list[float] | None":
+    """A number_tuple value as the shell checks it (A10): null, or every box empty -> None (the key is not
+    written); otherwise exactly *count* finite numbers -> floats. Raises AdapterError naming *what* - the
+    shell's order: the shape (count boxes) first, then the empty boxes."""
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)) or len(value) != count:
+        raise AdapterError("{0}: expected {1} numbers or null, got {2!r}".format(what, count, value))
+    if all(item is None for item in value):
+        return None
+    numbers = []
+    for box, item in enumerate(value, 1):
+        if item is None:
+            raise AdapterError("{0}: fill all {1} boxes or none - box {2} is empty".format(what, count, box))
+        if not _numeric(item):
+            raise AdapterError("{0}: box {1}: expected a number, got {2!r}".format(what, box, item))
+        try:
+            number = float(item)
+        except OverflowError:
+            raise AdapterError("{0}: box {1}: the number is too large".format(what, box)) from None
+        if not math.isfinite(number):
+            raise AdapterError("{0}: box {1}: expected a finite number, got {2!r}".format(what, box, item))
+        numbers.append(number)
+    return numbers
+
+
+def _old_rows(text, columns, *, what: str) -> list:
+    """The TEXT of a record field as plug 1.7.0 and earlier stored it in a job's record - rows separated by ';',
+    each row's numbers by spaces or commas: one number per column, or, when a column may stay empty (the id of an
+    axial target), one per other column - as rows for check_rows, which alone holds the bounds. Session V9 item
+    1d: read only where 'Same as the continued run' rebuilds an earlier run's form."""
+    raw = str(text).strip()
+    if not raw:
+        return []
+    keys = [column["key"] for column in columns]
+    needed = [column["key"] for column in columns if not column.get("optional")]
+    kinds = {column["key"]: column["type"] for column in columns}
+    rows = []
+    for row in (part.strip() for part in raw.split(";")):
+        if not row:
+            continue
+        tokens = _split_numbers(row)
+        if len(tokens) == len(keys):
+            names = keys
+        elif len(needed) < len(keys) and len(tokens) == len(needed):
+            names = needed
+        else:
+            counts = sorted({len(keys), len(needed)})
+            raise AdapterError("{0}: the older text row {1!r} holds {2} numbers, not {3}".format(
+                what, row, len(tokens), " or ".join(map(str, counts))))
+        where = "{0}: row {1!r}".format(what, row)
+        rows.append({name: _whole(token, what=where) if kinds[name] == "int" else _finite(token, what=where)
+                     for name, token in zip(names, tokens)})
+    return rows
+
+
+def _old_numbers(text, count: int, *, what: str) -> "list[float] | None":
+    """The TEXT of a point / pair field as plug 1.7.0 and earlier stored it ('E N Z', 'dip, dipdir': numbers
+    separated by spaces, commas or ';'); '' = None. Session V9 item 1d, as _old_rows."""
+    raw = str(text).strip()
+    if not raw:
+        return None
+    tokens = [part for part in re.split(r"[\s,;]+", raw) if part]
+    if len(tokens) != count:
+        raise AdapterError("{0}: the older text {1!r} is not {2} numbers".format(what, raw, count))
+    return [_finite(token, what=what) for token in tokens]
 
 
 def check_bounds(value, bounds, *, what: str):
@@ -574,35 +729,6 @@ def parse_optional_number(text, *, what: str, integer: bool = False, bounds=None
     return check_bounds(value, bounds, what=what)
 
 
-def parse_reference_xyz(text) -> list[float]:
-    """'E N Z' / 'dx dy dz' (spaces or commas) -> three finite floats.
-
-    Empty raises the EMPTY_REFERENCE_MESSAGE so main() writes it to
-    adapter_error.txt and exits 2 before the pipeline is launched.
-    """
-    raw = str(text).strip()
-    if not raw:
-        raise AdapterError(EMPTY_REFERENCE_MESSAGE)
-    parts = [part for part in re.split(r"[\s,;]+", raw) if part]
-    if len(parts) != 3:
-        raise AdapterError(
-            "reference_xyz: expected three numbers 'E N Z' (or 'dx dy dz'), "
-            "separated by spaces or commas, got {0!r}".format(raw)
-        )
-    values: list[float] = []
-    for part in parts:
-        try:
-            value = float(part)
-        except ValueError:
-            raise AdapterError(
-                "reference_xyz: {0!r} is not a number (in {1!r})".format(part, raw)
-            ) from None
-        if not math.isfinite(value):
-            raise AdapterError("reference_xyz: {0!r} is not a finite number".format(part))
-        values.append(value)
-    return values
-
-
 def parse_adopt(text, tokens=None):
     """'' -> None (key omitted); 'selected_valid' -> that string; otherwise a
     JSON object ({"K": N} / {"method": m, "K": N} / {"method": m, "criterion": c}).
@@ -620,45 +746,6 @@ def parse_adopt(text, tokens=None):
     if not isinstance(value, dict):
         raise AdapterError("adopt: expected {0}, got {1!r}".format(ADOPT_HELP, raw))
     return value
-
-
-def parse_records(text, *, what: str, axial: bool = False) -> list[dict]:
-    """Rows 'id dip dipdir tolerance' separated by ';' -> the loader's entries
-    ``{"id", "dip", "dip_direction", "tolerance_deg"}`` with its own bounds:
-    id a whole number >= 0, dip in [0, 90], dip_direction in [0, 360),
-    tolerance_deg in (0, 90]. With *axial*, a row of three numbers 'dip dipdir
-    tolerance' is an axial target (an entry without id). Empty -> []."""
-    raw = str(text).strip()
-    if not raw:
-        return []
-    entries: list[dict] = []
-    for row in (part.strip() for part in raw.split(";")):
-        if not row:
-            continue
-        tokens = _split_numbers(row)
-        if len(tokens) != 4 and not (axial and len(tokens) == 3):
-            raise AdapterError(
-                "{0}: row {1!r} must be {2}".format(what, row, AXIAL_ROW_HELP if axial else RECORD_ROW_HELP)
-            )
-        where = "{0}: row {1!r}".format(what, row)
-        entry: dict = {}
-        if len(tokens) == 4:
-            set_id = _whole(tokens[0], what=where + ": id")
-            if set_id < 0:
-                raise AdapterError(where + ": id must be a whole number >= 0")
-            entry["id"] = set_id
-        dip = _finite(tokens[-3], what=where + ": dip")
-        if not 0.0 <= dip <= 90.0:
-            raise AdapterError(where + ": dip must lie in [0, 90]")
-        dip_direction = _finite(tokens[-2], what=where + ": dipdir")
-        if not 0.0 <= dip_direction < 360.0:
-            raise AdapterError(where + ": dip_direction must lie in [0, 360)")
-        tolerance = _finite(tokens[-1], what=where + ": tolerance")
-        if not 0.0 < tolerance <= 90.0:
-            raise AdapterError(where + ": tolerance_deg must lie in (0, 90]")
-        entry.update({"dip": dip, "dip_direction": dip_direction, "tolerance_deg": tolerance})
-        entries.append(entry)
-    return entries
 
 
 def parse_int_or_choice(text, *, what: str, choices, minimum: "int | None" = None):
@@ -737,16 +824,18 @@ def to_form(entry: dict, value) -> dict:
                 entry["path"], value))
         return {field: choice in value for field, choice in entry["ticks"]}
     if widget == "records":
-        value = [] if value is None else list(value)
+        value = [] if value is None else value
         ask = entry.get("ask")
         out = {}
         if ask is not None:
             out[ask["field"]] = value == ask["writes"] and value != entry.get("empty")
         if value == entry.get("empty", []) or (ask is not None and value == ask["writes"]):
-            out[entry["field"]] = ""
+            out[entry["field"]] = []                # no row: the field's empty value
         else:
-            out[entry["field"]] = records_text(value)
+            out[entry["field"]] = check_rows(entry["columns"], value, what=entry["path"])
         return out
+    if widget == "number_tuple":
+        return {entry["field"]: check_tuple(entry["count"], value, what=entry["path"])}
     if widget == "adopt":
         if value is None:
             return {entry["field"]: ""}
@@ -769,7 +858,9 @@ def to_form(entry: dict, value) -> dict:
         if isinstance(value, dict) and len(value) == 1:
             (mode, vector), = value.items()
             if entry["modes"].get(mode, {}).get("kind") == "vector":
-                return {fields["mode"]: mode, fields["xyz"]: " ".join(number_text(x) for x in vector)}
+                numbers = check_tuple(entry["count"], vector, what="{0}.{1}".format(entry["path"], mode))
+                if numbers is not None:
+                    return {fields["mode"]: mode, fields["xyz"]: numbers}
         raise ValueError("{0}: {1!r} is not a form the reference field writes".format(entry["path"], value))
     raise ValueError("unknown widget {0!r}".format(widget))
 
@@ -814,7 +905,7 @@ def from_form(entry: dict, values: dict):
     """What *entry* writes for the form *values* while its fields are shown:
     the inverse of :func:`to_form` (``OMIT`` = nothing written). The writers
     add only visibility and the rules that look at other fields (the
-    downstream 'auto', the S1 reference rule, the batch exclusion rule); the
+    downstream 'auto', the S1 reference rule, the unattended exclusion rule); the
     generator uses it to prove that every preset value comes back as given."""
     widget = entry["widget"]
     field = entry.get("field")
@@ -825,7 +916,7 @@ def from_form(entry: dict, values: dict):
     if widget == "ticks":
         return ticked({tick: choice for tick, choice in entry["ticks"]}, values, what=entry["path"])
     if widget == "records":
-        entries = parse_records(values.get(field, ""), what=field, axial=entry.get("axial", False))
+        entries = check_rows(entry["columns"], values.get(field, []), what=field)
         if entries:
             return entries
         ask = entry.get("ask")
@@ -841,9 +932,8 @@ def from_form(entry: dict, values: dict):
                 mode_field, " / ".join(entry["modes"]), mode))
         if spec["kind"] == "token":
             return mode
-        if not str(values.get(xyz_field, "")).strip():
-            return OMIT
-        return {mode: parse_reference_xyz(values[xyz_field])}
+        vector = check_tuple(entry["count"], values.get(xyz_field), what=xyz_field)
+        return OMIT if vector is None else {mode: vector}
     if field not in values:
         return OMIT
     text = values[field]
@@ -861,6 +951,8 @@ def from_form(entry: dict, values: dict):
     elif widget == "rotation_angle":
         angle = _float_or_none(text, what=field)
         value = None if angle is None else {"angle_deg": angle, "pivot": entry["pivot"]}
+    elif widget == "number_tuple":
+        value = check_tuple(entry["count"], text, what=field)
     else:
         raise ValueError("unknown widget {0!r}".format(widget))
     return OMIT if value is None else value
@@ -907,7 +999,9 @@ def orientation_reference(params: dict) -> dict:
         raise AdapterError(
             "{0}: expected one of {1}, got {2!r}".format(mode_field, " / ".join(REFERENCE_MODES), mode)
         )
-    xyz = parse_reference_xyz(params.get(xyz_field, ""))
+    xyz = check_tuple(_entry(P_REFERENCE)["count"], params.get(xyz_field), what=xyz_field)
+    if xyz is None:
+        raise AdapterError(EMPTY_REFERENCE_MESSAGE)
     if mode == "direction" and all(value == 0.0 for value in xyz):
         raise AdapterError("{0}: a direction cannot be the zero vector".format(xyz_field))
     return {mode: xyz}
@@ -988,7 +1082,7 @@ def reference_decision(params: dict, *, stage03_reused: bool = True) -> "tuple[s
         raise AdapterError(
             "{0}: expected one of {1}, got {2!r}".format(mode_field, " / ".join(REFERENCE_MODES), mode)
         )
-    if str(params.get(xyz_field, "")).strip():
+    if not tuple_empty(params.get(xyz_field)):
         return REFERENCE_GIVEN, orientation_reference(params)
 
     edges = STAGES.index("04_edges")
@@ -1011,7 +1105,7 @@ def reference_decision(params: dict, *, stage03_reused: bool = True) -> "tuple[s
 
 
 # --------------------------------------------------------------------------- #
-# The downstream source and the early batch check
+# The downstream source and the early unattended check
 # --------------------------------------------------------------------------- #
 
 #: the form's downstream-source choice that defers to the ticked methods
@@ -1090,7 +1184,8 @@ def _write_ticks(entry: dict, p: dict, ctx: dict):
 def _write_auto_choice(entry: dict, p: dict, ctx: dict):
     if not is_live(entry["field"], p):
         return OMIT
-    source, _was_auto = resolve_downstream_source(p)
+    source, was_auto = resolve_downstream_source(p)
+    ctx["notes"]["downstream"] = (source, was_auto)   # the log's 'auto' line (V9: recorded, never re-asked)
     return source                                   # never "auto": the pipeline refuses it
 
 
@@ -1116,10 +1211,12 @@ def _write_reference(entry: dict, p: dict, ctx: dict):
         if spec.get("presets") == "legacy" and not ctx["legacy"]:
             raise AdapterError(LEGACY_UP_MESSAGE)
         ctx["forced"].update(spec.get("also_writes", {}))   # e.g. the waivers legacy_up needs
+        ctx["notes"]["reference"] = mode
         return mode
     # S1: an empty reference is refused or left out as the engine's own rules
     # S2 / S7g say (reference_decision); left out = the default null
-    _outcome, reference = reference_decision(p, stage03_reused=ctx["stage03_reused"])
+    outcome, reference = reference_decision(p, stage03_reused=ctx["stage03_reused"])
+    ctx["notes"]["reference"] = outcome             # the log's reference line (V9: recorded, never re-asked)
     return OMIT if reference is None else reference
 
 
@@ -1134,12 +1231,19 @@ _WRITERS = {
     "records": _write_records,
     "adopt": _write_field,
     "rotation_angle": _write_field,
+    "number_tuple": _write_field,
     "reference": _write_reference,
 }
 
 
-def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict:
+def build_config_overrides(params: dict, *, stage03_reused: bool = True, errors: "list | None" = None,
+                           failed: "set | None" = None, notes: "dict | None" = None) -> dict:
     """Nest the form's flat params back into PipelineConfig sections.
+
+    Session V9: with an *errors* list, every refusal of a field is appended to it (its own words) and its key is
+    left out, its path added to *failed* - the pre-launch assessment lists them all; without it the first one is
+    raised, as before. *notes* receives what the writers decided for the log: 'reference' (the S1 outcome, or
+    the token) and 'downstream' ((method, was_auto)).
 
     Every live field is written explicitly (defaults included) so a run's
     config_overrides.json is a complete record of what the form sent; a key
@@ -1159,9 +1263,9 @@ def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict
     * ``facets.use_input_normals`` and ``facets.flip_normals`` are always
       written, under every preset: the engine's Enter at the two stage-03
       questions takes the value only when the key is given;
-    * text fields: empty = key omitted (optional numbers, number lists, the
-      face override, the rotation, adopt, JSON text); the two family lists
-      send ``[]`` when empty;
+    * empty fields: key omitted (optional numbers, number lists, the face
+      override's boxes, the rotation, adopt, JSON text); the two family lists
+      (rows, session V9) send ``[]`` when they have no row;
     * tick boxes -> ``joint_sets.methods``, ``joint_sets.criteria``,
       ``stereonet.wedge_edge_categories``, ``hazard.grid_modes`` in the
       pipeline's order; none ticked is an error; ``downstream_source`` "auto"
@@ -1174,7 +1278,7 @@ def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict
       pipeline decides there - as for watson and gmm;
     * ``orientation.reference`` follows :func:`reference_decision` (S1);
     * ``stereonet.exclude_sets``: the rows as entries (a row without id is an
-      axial target); empty -> ``[-1]`` (exclude nothing, recorded), or ``[]``
+      axial target); no row -> ``[-1]`` (exclude nothing, recorded), or ``[]``
       when 'Ask about exclusion' is ticked in an interactive run (ignored when
       the run is unattended: [] would stop a --yes run);
     * a control that is not a config key writes the values its overlay entry
@@ -1196,7 +1300,14 @@ def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict
     p = dict(params)
     legacy = is_legacy(p)
     config: dict = {}
-    ctx = {"legacy": legacy, "stage03_reused": stage03_reused, "forced": {}}
+    ctx = {"legacy": legacy, "stage03_reused": stage03_reused, "forced": {}, "notes": {} if notes is None else notes}
+    failed = set() if failed is None else failed
+
+    def refuse(path: str, exc: AdapterError) -> None:
+        if errors is None:
+            raise exc
+        errors.append(str(exc))
+        failed.add(path)
 
     def put(path: str, value) -> None:
         section, _dot, field = path.rpartition(".")
@@ -1209,7 +1320,14 @@ def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict
     for entry in ENTRIES:
         if entry.get("written_under", mode) != mode:
             continue                                # e.g. Min K under the Legacy preset (rule X13)
-        value = _WRITERS[entry["widget"]](entry, p, ctx)
+        try:
+            value = _WRITERS[entry["widget"]](entry, p, ctx)
+        except AdapterError as exc:
+            if errors is None:
+                raise
+            errors.append(str(exc))                 # V9: listed with the others, the key left out
+            failed.add(entry["path"])
+            continue
         if value is not OMIT:
             put(entry["path"], value)
     for path, value in ctx["forced"].items():
@@ -1223,19 +1341,21 @@ def build_config_overrides(params: dict, *, stage03_reused: bool = True) -> dict
 
     joint_sets = config.get("joint_sets", {})
     k_mode = joint_sets.get(P_K_MODE.rpartition(".")[2], "auto")
-    if k_mode == "fixed" and joint_sets.get(P_FIXED_K.rpartition(".")[2]) is None:
-        raise AdapterError("{0}: K mode 'fixed' needs {1}".format(field_of(P_FIXED_K),
-                                                                  number_phrase(_entry(P_FIXED_K))))
+    if k_mode == "fixed" and joint_sets.get(P_FIXED_K.rpartition(".")[2]) is None \
+            and not failed & {P_FIXED_K, P_K_MODE}:
+        refuse(P_FIXED_K, AdapterError("{0}: K mode 'fixed' needs {1}".format(
+            field_of(P_FIXED_K), number_phrase(_entry(P_FIXED_K)))))
     if (
         p.get(option_field("yes"), False) is True
-        and parse_adopt(p.get(field_of(P_ADOPT), "")) is None
+        and not failed & {P_ADOPT, P_DOWNSTREAM_SOURCE, P_K_MODE}
+        and joint_sets.get(P_ADOPT.rpartition(".")[2]) is None     # adopt has no gate: its writer always runs
         and joint_sets.get(P_DOWNSTREAM_SOURCE.rpartition(".")[2]) == "spherical_kmeans"
         and k_mode == "auto"
         and _stage03_runs(p)
     ):
-        raise AdapterError(BATCH_KMEANS_MESSAGE)
+        refuse(P_ADOPT, AdapterError(BATCH_KMEANS_MESSAGE))
 
-    # self-checks: nothing on the blocklist (the batch switch included) is
+    # self-checks: nothing on the blocklist (the unattended switch included) is
     # sent, a legacy-only key is sent under a legacy preset only, and nothing
     # outside the declared writable keys
     written = set(flat_config_keys(config))
@@ -1335,6 +1455,11 @@ SAME_OUTDATED_MESSAGE = (
     "the form."
 )
 #: added to a refusal of the settings a 'Same' redo took from the earlier run
+#: the one log line (and pre-flight note) when an earlier run's record held the older plug's text of a record or
+#: point field (session V9 item 1d)
+OLDER_TEXT_NOTE = "settings: {path} was written by an older plug: {parts}"
+OLDER_TEXT_READ = "the text of {fields} was read as today's field values"
+OLDER_TEXT_DROPPED = "the unused text of {fields} (hidden in that run) was left out"
 SAME_HINT = (
     " (Settings 'Same as the continued run' took this from the run being continued; choose 'This "
     "form' to change it.)"
@@ -1435,16 +1560,62 @@ def _value_problem(field: dict, value) -> "str | None":
         if field.get("max") is not None and value > field["max"]:
             return "{0}: {1} is above the maximum {2}".format(name, value, field["max"])
         return None
+    if kind in ("record_list", "number_tuple"):          # session V9: rows and boxes (A10)
+        try:
+            if kind == "record_list":
+                check_rows(field.get("columns") or [], value, what=name)
+            else:
+                check_tuple(field.get("count"), value, what=name)
+        except AdapterError as exc:
+            return str(exc)
+        return None
     return "{0}: a field of type {1!r}, which this plug does not have".format(name, kind)
 
 
-def earlier_form_values(native: Path) -> dict:
+def _read_older_text(values: dict, fields: dict, path: Path, problems: list) -> "tuple[dict, str | None]":
+    """Session V9 item 1d: *values* with the older plug's TEXT of each record_list / number_tuple field read as
+    today's value (its grammar only: _old_rows / _old_numbers; the bounds stay the check's). A text that does not
+    read (or, in a field hidden under those values, breaks a bound) is a problem - or, in a field hidden under
+    those values (never sent, so never checked), the field's empty value. Returns
+    the values and the one log line saying so (None when nothing was text)."""
+    out, read, dropped = dict(values), [], []
+    for key, value in values.items():
+        field = fields.get(key)
+        if field is None or field.get("type") not in ("record_list", "number_tuple") or not isinstance(value, str):
+            continue
+        label = "'{0}'".format(field.get("label", key))
+        try:
+            if field["type"] == "record_list":
+                out[key] = _old_rows(value, field.get("columns") or [], what=key)
+                if not is_live(key, values):                # never sent: its bounds were never checked either
+                    check_rows(field.get("columns") or [], out[key], what=key)
+            else:
+                out[key] = _old_numbers(value, field.get("count"), what=key)
+                if not is_live(key, values):
+                    check_tuple(field.get("count"), out[key], what=key)
+            read.append(label)
+        except AdapterError as exc:
+            if is_live(key, values):
+                problems.append(str(exc))
+            else:
+                out[key] = [] if field["type"] == "record_list" else None
+                dropped.append(label)
+    parts = ([OLDER_TEXT_READ.format(fields=", ".join(read))] if read else []) + \
+        ([OLDER_TEXT_DROPPED.format(fields=", ".join(dropped))] if dropped else [])
+    return out, (OLDER_TEXT_NOTE.format(path=path, parts="; ".join(parts)) if parts else None)
+
+
+def earlier_form_values(native: Path, older: "list | None" = None) -> dict:
     """A1 'Same as the run being continued': the form values the earlier job's
     config was built from - <its studio run folder>/form_values.json (written
     by this plug since V3), else its params.json (the shell's record) - checked
     against today's form like the shell checks a form: no unknown field, every
     field of the run form present, each value of its type and bounds, a known
-    preset. Raises AdapterError telling the operator to choose 'This form'."""
+    preset. The fields this redo form gives itself (this_form_fields) are not
+    checked: they are replaced (session V9). An older plug's text of a record
+    or point field is read as today's value first (V9 item 1d), and the log
+    line saying so is appended to *older*. Raises AdapterError telling the
+    operator to choose 'This form'."""
     studio = Path(native).parent
     path = next((studio / name for name in (FORM_VALUES_NAME, PARAMS_NAME) if (studio / name).is_file()), None)
     if path is None:
@@ -1454,19 +1625,23 @@ def earlier_form_values(native: Path) -> dict:
         raise AdapterError(SAME_OUTDATED_MESSAGE.format(path=path, problem="not a JSON object of form values"))
     run_fields, redo_fields = _form_fields("params_run.json"), _form_fields("params_redo.json")
     problems = []
+    values, note = _read_older_text(values, redo_fields, path, problems)
+    replaced = set(this_form_fields())
     unknown = sorted(set(values) - set(redo_fields) - {PRESET_KEY})
     if unknown:
         problems.append("unknown field(s): {0}".format(", ".join(unknown)))
-    missing = sorted(set(run_fields) - set(values))
+    missing = sorted(set(run_fields) - set(values) - replaced)
     if missing:
         problems.append("missing field(s): {0}".format(", ".join(missing)))
-    problems += [problem for problem in (_value_problem(redo_fields[key], value)
-                                         for key, value in values.items() if key in redo_fields) if problem]
+    problems += [problem for problem in (_value_problem(redo_fields[key], value) for key, value in values.items()
+                                         if key in redo_fields and key not in replaced) if problem]
     if PRESET_KEY in values and values[PRESET_KEY] not in PRESET_MODES:
         problems.append("preset {0!r} is not a preset of this plug".format(values[PRESET_KEY]))
     if problems:
         shown = "; ".join(problems[:4]) + ("; and {0} more".format(len(problems) - 4) if len(problems) > 4 else "")
         raise AdapterError(SAME_OUTDATED_MESSAGE.format(path=path, problem=shown))
+    if note and older is not None:
+        older.append(note)
     return values
 
 
@@ -1775,12 +1950,13 @@ def plan_redo(native: Path, config: dict, params: dict, interface: dict, *, skip
             "stereonets_on": effective(config, P_STEREONETS_ENABLED, defaults) is not False}
 
 
-def settings_config(params: dict) -> dict:
+def settings_config(params: dict, *, errors: "list | None" = None, failed: "set | None" = None) -> dict:
     """The config R1 compares: these form values built as for a run that
     reuses 01-05, so that nothing depends on the redo stage still to be
     decided (an empty reference is left out, as a redo that reuses 03 leaves
     it; plan_redo skips it then: an empty reference is not a change)."""
-    return build_config_overrides({**params, option_field("redo"): STAGES[-1]}, stage03_reused=True)
+    return build_config_overrides({**params, option_field("redo"): STAGES[-1]}, stage03_reused=True,
+                                  errors=errors, failed=failed)
 
 
 def reference_skip(params: dict) -> "tuple[str, ...]":
@@ -1788,16 +1964,19 @@ def reference_skip(params: dict) -> "tuple[str, ...]":
     redo that reuses 03 never reads it, and one that computes 03 needs it
     filled (the S1 rule refuses it there)."""
     _mode_field, xyz_field = _reference_fields()
-    empty = _reference_mode(params) not in REFERENCE_TOKENS and not str(params.get(xyz_field, "")).strip()
+    empty = _reference_mode(params) not in REFERENCE_TOKENS and tuple_empty(params.get(xyz_field))
     return (P_REFERENCE,) if empty else ()
 
 
-def plan_lines(plan: dict, settings_from: str) -> "list[str]":
+def plan_lines(plan: dict, settings_from: str, older: "str | None" = None) -> "list[str]":
     """A6: what the log says before the engine starts - the run being
-    continued, whose settings, every reused stage and its run, each change
-    with the stage it needs, the decision, and the edge-free stereonets notes."""
+    continued, whose settings (and *older*: the older plug's text read, V9),
+    every reused stage and its run, each change with the stage it needs, the
+    decision, and the edge-free stereonets notes."""
     lines = ["continue / redo: the run being continued is {0}".format(plan["native"]),
              "settings: {0}".format(settings_from)]
+    if older:
+        lines.append(older)
     if plan["reused"]:
         groups: list = []
         for stage, run in plan["reused"].items():
@@ -1873,7 +2052,9 @@ P_ALL_SETS_ARE_JOINTS = "kinematics.all_sets_are_joints"
 P_COMMENT_PREFIXES = "ingest.comment_prefixes"
 P_SNIFF_LINES = "ingest.sniff_lines"
 P_STEREONETS_ENABLED = "stereonets.enabled"
+P_GRID_MODES = "hazard.grid_modes"
 NAMED_PATHS = NAMED_PATHS + (
+    P_GRID_MODES,
     P_MAX_NEIGHBORS, P_RG_KNN, P_NEIGHBOR_CEILING, P_EM_MIN, P_EM_MAX, P_K_MIN, P_K_MAX, P_INIT_MIN, P_INIT_MAX,
     P_CRITERIA, P_ESTIMATOR, P_ESTIMATOR_WAIVER, P_DECLARED, P_FACE_FAMILIES, P_ALL_SETS_ARE_JOINTS,
     P_COMMENT_PREFIXES, P_SNIFF_LINES, P_STEREONETS_ENABLED,
@@ -1963,17 +2144,19 @@ def _is_whole(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def config_refusals(config: dict, defaults: dict, *, computes=()) -> "list[dict]":
+def config_refusals(config: dict, defaults: dict, *, computes=(), unknown=()) -> "list[dict]":
     """B1: [{text, kind}] for each rule of the engine the form can break
     (form_table.json preflight.refusals; kind = the EI rule id), read on the
     effective config (a key left out counts at its EI default). A loader rule
     (X...) is checked always - the loader reads the whole file; a stage rule
     (S3a: 03, S6a: 05) only when *computes* holds its stage. Each text names
-    the form's fields and their values, then EI's own rule text."""
+    the form's fields and their values, then EI's own rule text. A path in
+    *unknown* (its field was refused, session V9) is UNKNOWN: no rule that
+    reads it is checked, so no refusal follows from a key left out."""
     out: list = []
 
     def value(path):
-        return effective(config, path, defaults)
+        return UNKNOWN if path in unknown else effective(config, path, defaults)
 
     def refuse(rule_id, plain):
         rule = _rule(rule_id)
@@ -2040,19 +2223,24 @@ def config_refusals(config: dict, defaults: dict, *, computes=()) -> "list[dict]
     return out
 
 
-def unattended_refusal(params: dict, config: dict, defaults: dict, *, computes=()) -> "dict | None":
+def unattended_refusal(params: dict, config: dict, defaults: dict, *, computes=(), unknown=()) -> "dict | None":
     """B3 (decision 24; scope decided 2026-11-23): 'Run unattended' (--yes)
     needs what the questions it skips would decide - the joint-set adoption
     when this run computes 03, and all-sets-are-joints or a family declaration
     when it computes 05 under a default-mode preset (Legacy has no role
-    question). {text, kind: 'unattended'} or None. The batch K-means check of
-    build_config_overrides stays."""
+    question). {text, kind: 'unattended'} or None. The unattended K-means
+    check of build_config_overrides stays. A path in *unknown* (its field was
+    refused, session V9) decides nothing."""
     if params.get(option_field("yes"), False) is not True:
         return None
+
+    def value(path):
+        return UNKNOWN if path in unknown else effective(config, path, defaults)
+
     reasons = []
-    if "03_facets" in computes and effective(config, P_ADOPT, defaults) is None:
+    if "03_facets" in computes and value(P_ADOPT) is None:
         reasons.append(ADOPT_MISSING.format(adopt=form_label(P_ADOPT)))
-    roles = [effective(config, path, defaults) for path in (P_ALL_SETS_ARE_JOINTS, P_DECLARED, P_FACE_FAMILIES)]
+    roles = [value(path) for path in (P_ALL_SETS_ARE_JOINTS, P_DECLARED, P_FACE_FAMILIES)]
     if "05_stereonet" in computes and not is_legacy(params) and UNKNOWN not in roles and not (
             roles[0] is True or roles[1] or roles[2]):
         reasons.append(ROLES_MISSING.format(joints=form_label(P_ALL_SETS_ARE_JOINTS),
@@ -2093,17 +2281,131 @@ def input_refusals(cloud: str, interface: dict, *, fresh: bool = True) -> "list[
 
 
 # --------------------------------------------------------------------------- #
+# The Windows path limit (session V9 item 5c)
+# --------------------------------------------------------------------------- #
+
+#: the engine's run folder <YYYY-MM-DD_HH-MM-SS>[_<tag>] (EI cli.semantics[13]): the stamp's length
+RUN_STAMP_LENGTH = len("2026-01-01_00-00-00")
+#: the shell's job folder <YYYY-MM-DD_HHMM>_<engine>_<action>[_<preset>][_<n>] (architecture sections 4 and
+#: 17; lithocloud core/runs.py run_dir_name): the stamp's format, and the room left for a same-minute <n>
+#: (Mohammad, 2026-11-26: three characters)
+JOB_STAMP_FORMAT = "%Y-%m-%d_%H%M"
+JOB_SUFFIX_MARGIN = 3
+PATH_TOO_LONG_MESSAGE = (
+    "This project folder is too deep for Windows: the longest result file would be {length} characters (limit "
+    "{limit}). Move the project to a shorter path, for example D:\\Projects\\{name}."
+)
+
+
+def long_paths_enabled() -> bool:
+    """Whether this process may use paths past Windows' MAX_PATH: the answer of
+    ntdll's RtlAreLongPathsEnabled, which holds when the system allows long
+    paths (LongPathsEnabled) AND the interpreter's manifest declares
+    longPathAware - the engine runs on this same python.exe. Not Windows: no
+    such limit (True). A probe that fails counts as not enabled."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        probe = ctypes.WinDLL("ntdll").RtlAreLongPathsEnabled
+        probe.restype = ctypes.c_ubyte          # a one-byte BOOLEAN
+        probe.argtypes = []
+        return bool(probe())
+    except (OSError, AttributeError, ImportError, ValueError):
+        return False
+
+
+def _requires_hold(requires: dict, binding: dict, config: dict, defaults: dict) -> bool:
+    """EI outputs.rules[3], [4]: a file's 'requires' read on the config the run
+    sends (a key it leaves out at its EI default); a <method> / <mode> key on
+    the path's own expansion. A key nothing gives a value counts as holding."""
+    for key, wanted in requires.items():
+        if key.startswith("<"):
+            if key in binding and binding[key] != wanted:
+                return False
+            continue
+        have = effective(config, key, defaults)
+        if have is not UNKNOWN and not same_value(have, wanted):
+            return False
+    return True
+
+
+def longest_output_path(computes, config: dict, defaults: dict) -> "tuple[int, str] | None":
+    """(length, path) of the longest result file this run can write, relative to
+    the engine's run folder: EI's output files (form_table.json
+    preflight.path_limit.files) of the folders the run computes - the run
+    folder itself always, a stage folder when the run computes that stage,
+    analysis/ when it computes 04_edges with the edge-free stereonets on -
+    whose 'requires' the config meets, <method> expanded over the methods it
+    fits and <mode> over its grid modes. None when the table lists no file."""
+    files = PREFLIGHT.get("path_limit", {}).get("files") or []
+    methods = effective(config, P_METHODS, defaults)
+    methods = [item for item in methods if isinstance(item, str)] if isinstance(methods, (list, tuple)) else []
+    modes = effective(config, P_GRID_MODES, defaults)
+    modes = [item for item in modes if isinstance(item, str)] if isinstance(modes, (list, tuple)) else []
+    stereonets = "04_edges" in computes and effective(config, P_STEREONETS_ENABLED, defaults) is not False
+    best = None
+    for path, requires in files:
+        top = path.split("/", 1)[0] if "/" in path else "."
+        if (top not in (".", "analysis") and top not in computes) or (top == "analysis" and not stereonets):
+            continue
+        for method in (methods if "<method>" in path else [None]):
+            for mode in (modes if "<mode>" in path else [None]):
+                binding = {"<method>": method, "<mode>": mode}
+                if not _requires_hold(requires, binding, config, defaults):
+                    continue
+                expanded = path.replace("<method>", method or "").replace("<mode>", mode or "")
+                if best is None or len(expanded) > best[0]:
+                    best = (len(expanded), expanded)
+    return best
+
+
+def predicted_job_dir(out_dir: "str | Path", action: str, preset) -> Path:
+    """The job folder a run started now would get (Mohammad, 2026-11-26): the
+    pre-flight answers in <project>/.lithocloud/checks/<kind>-<random>
+    (architecture section 23), so the project is three folders up and the job
+    folder <project>/runs/<YYYY-MM-DD_HHMM>_geohazard_<action>[_<preset>] plus
+    room for a same-minute suffix. Any other folder is measured as it is."""
+    out = Path(os.path.abspath(str(out_dir)))
+    if out.parent.name == "checks" and out.parent.parent.name == ".lithocloud":
+        name = "{0}_{1}_{2}".format(time.strftime(JOB_STAMP_FORMAT), ENGINE_ID, action)
+        if preset:
+            name += "_" + str(preset)
+        return out.parents[2] / "runs" / (name + "_" + "9" * (JOB_SUFFIX_MARGIN - 1))
+    return out
+
+
+def path_refusal(job_dir: "str | Path", tag: str, computes, config: dict, defaults: dict) -> "dict | None":
+    """{kind: 'path_length', text} when the longest file this run writes - the
+    job folder (the engine's --runs-dir), its run folder <stamp>[_<tag>] and
+    the longest relative output path - reaches preflight.path_limit.error_at
+    characters and long paths are not enabled for this process; else None."""
+    spec = PREFLIGHT.get("path_limit") or {}
+    if not spec.get("files") or long_paths_enabled():
+        return None
+    longest = longest_output_path(computes, config, defaults)
+    if longest is None:
+        return None
+    job = Path(os.path.abspath(str(job_dir)))
+    run_folder = RUN_STAMP_LENGTH + (1 + len(tag) if tag else 0)
+    length = len(str(job)) + 1 + run_folder + 1 + longest[0]
+    if length < spec["error_at"]:
+        return None
+    project = job.parent.parent if job.parent.name == "runs" else job
+    return {"kind": "path_length", "text": PATH_TOO_LONG_MESSAGE.format(
+        length=length, limit=spec["limit"], name=project.name or "project")}
+
+
+# --------------------------------------------------------------------------- #
 # Pre-flight warnings (V3 item C): never refusals
 # --------------------------------------------------------------------------- #
 
 PREFLIGHT_WARNINGS_NAME = "preflight_warnings.txt"
 WARNINGS_HEADER = "==== PRE-FLIGHT WARNINGS (geohazard adapter) - they do not stop the run ===="
 WARNINGS_FOOTER = "=" * len(WARNINGS_HEADER)
-FAR_QUESTION = "Continue anyway? [y/N] "
-FAR_CANCELLED = (
-    "stopped before the engine started: the reference point lies more than {factor:g} times the cloud's "
-    "extent away from it, and the pre-flight question was not answered y"
-)
+#: the one-click fixes of the pre-flight dialog (session V9 item 3; decision 19)
+MEMORY_FIX_LABEL = "Stop after {stage}"
+GMM_FIX_LABEL = "Untick GMM"
 FAR_WARNING = (
     "Reference point {point} lies {gap} m from the cloud's bounding box ({source}), more than {factor:g} "
     "times the cloud's extent ({extent} m, the box diagonal). Check that it is in the cloud's own "
@@ -2319,12 +2621,19 @@ def _points_phrase(summary: dict) -> str:
     return "{0:,} points".format(summary["points"])
 
 
-def preflight_warnings(params: dict, config: dict, summary: "dict | None", *, computes=()) -> "list[dict]":
-    """C1-C3: [{text, kind}], never refusals (kinds: reference_far,
+def preflight_warnings(params: dict, config: dict, summary: "dict | None", *, computes=(),
+                       own_methods: bool = True, stop_fix: bool = True) -> "list[dict]":
+    """C1-C3: [{text, kind[, fix]}], never refusals (kinds: reference_far,
     reference_inside, direction_near_zero, memory, gmm, legacy_preset). The
     reference is checked as written into *config*; the cloud through
-    *summary* (cloud_summary). Session V9 hands this list to the shell's
-    pre-flight dialog unchanged."""
+    *summary* (cloud_summary). Session V9: the shell's pre-flight dialog shows
+    them, with a fix {label, set: {field: value}} where one click helps -
+    'Stop after 04_edges' when the run computes 04_edges or an earlier stage and stopping there leaves a valid
+    form (*stop_fix*: not a redo whose stage, chosen by hand, comes after 04_edges);
+    'Untick GMM' when the methods come from this form (*own_methods*: not
+    'Same as the continued run'), another method stays ticked, the downstream
+    source is not gmm by name and the adoption names no gmm (Mohammad,
+    2026-11-26: only a fix that leaves a valid form)."""
     spec = PREFLIGHT.get("warnings", {})
     out: list = []
     reference = config.get("orientation", {}).get(P_REFERENCE.rpartition(".")[2])
@@ -2347,11 +2656,22 @@ def preflight_warnings(params: dict, config: dict, summary: "dict | None", *, co
                 out.append({"kind": "reference_inside", "text": INSIDE_WARNING.format(point=shown, source=summary["source"])})
     if summary is not None and summary["points"] > spec["memory_points"] and any(
             STAGES.index(stage) > STAGES.index(spec["memory_after"]) for stage in computes):
-        out.append({"kind": "memory", "text": spec["memory_text"].format(points=_points_phrase(summary))})
+        item = {"kind": "memory", "text": spec["memory_text"].format(points=_points_phrase(summary))}
+        if stop_fix and computes and STAGES.index(computes[0]) <= STAGES.index(spec["memory_after"]):
+            item["fix"] = {"label": MEMORY_FIX_LABEL.format(stage=spec["memory_after"]),
+                           "set": {option_field("to"): spec["memory_after"]}}
+        out.append(item)
     methods = config.get("joint_sets", {}).get(P_METHODS.rpartition(".")[2]) or []
     if summary is not None and summary["points"] > spec["gmm_points"] and "03_facets" in computes and GMM in methods:
         phrase = _points_phrase(summary)
-        out.append({"kind": "gmm", "text": GMM_WARNING.format(gmm=_gmm_label(), points=phrase[0].lower() + phrase[1:])})
+        item = {"kind": "gmm", "text": GMM_WARNING.format(gmm=_gmm_label(), points=phrase[0].lower() + phrase[1:])}
+        adopt = config.get("joint_sets", {}).get(P_ADOPT.rpartition(".")[2])
+        if own_methods and [method for method in methods if method != GMM] \
+                and params.get(field_of(P_DOWNSTREAM_SOURCE)) != GMM \
+                and not (adopt_form(adopt) in ("method_k", "method_criterion") and adopt.get("method") == GMM):
+            tick = next(field for field, choice in _entry(P_METHODS)["ticks"] if choice == GMM)
+            item["fix"] = {"label": GMM_FIX_LABEL, "set": {tick: False}}
+        out.append(item)
     if is_legacy(params):
         name = preset_of(params)
         out.append({"kind": "legacy_preset", "text": PRESET_WARNING.format(
@@ -2369,24 +2689,6 @@ def _gmm_label() -> str:
 def warnings_block(warnings: "list[dict]") -> "list[str]":
     """The clearly marked block printed at the top of the console and saved."""
     return [WARNINGS_HEADER] + ["* " + item["text"] for item in warnings] + [WARNINGS_FOOTER]
-
-
-def _stdin_is_terminal() -> bool:
-    try:
-        return bool(sys.stdin is not None and sys.stdin.isatty())
-    except (AttributeError, OSError, ValueError):
-        return False
-
-
-def ask_continue() -> bool:
-    """The one pre-flight question (C1, the far reference point): y goes on,
-    anything else - Enter, N, the end of input, Ctrl+C - stops."""
-    try:
-        answer = input(FAR_QUESTION)
-    except (EOFError, KeyboardInterrupt):
-        print(flush=True)
-        return False
-    return answer.strip().lower() in ("y", "yes")
 
 
 # --------------------------------------------------------------------------- #
@@ -2414,44 +2716,28 @@ def _flag(option: str) -> str:
     return _RUN_OPTIONS.get(option, {}).get("flag") or _launch("flags")[option]
 
 
-def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path") -> list[str]:
-    """The arguments after ``python -u -m geohazard_pipeline.main``, in the
-    order of spec section 1.5: the cloud, --config, --runs-dir, --to, --tag
-    [, --resume, --redo] [, --yes]. The tag is the operator's, else the
-    preset's name, used as given: each job has its own --runs-dir, so two
-    pipeline runs never share a parent folder (EI cli.semantics[13], [15])."""
-    run_dir = Path(run_dir)
-    p = dict(params)
-
+def cloud_path(action: str, inputs: dict) -> str:
+    """The cloud the engine reads: the 'cloud' input made absolute (a run;
+    the engine runs in the pipeline root), or the input_file the earlier run's
+    manifest records (a redo)."""
     if action == "run":
         input_path = str(inputs.get("cloud", "") or "").strip()
         if not input_path:
             raise AdapterError(
                 "run: pick the point cloud - the 'cloud' input (an artifact, or Browse to a file)"
             )
-        input_path = os.path.abspath(input_path)   # the engine runs in the pipeline root
-        resume: str | None = None
-        redo: str | None = None
+        return os.path.abspath(input_path)
+    if action == "redo_stage":
+        return _input_file_from(_native_run_dir_of(inputs.get("previous_run", "")))
+    raise AdapterError("unknown action {0!r}".format(action))
 
-    elif action == "redo_stage":
-        native = _native_run_dir_of(inputs.get("previous_run", ""))
-        input_path = _input_file_from(native)
-        resume = str(native)
-        redo = p.get(option_field("redo"))
-        if redo is not None and redo not in STAGES:
-            raise AdapterError(
-                "redo_stage: {0!r} is not a stage; 'Auto' is resolved by plan_redo before the command line "
-                "is built".format(redo))
 
-    else:
-        raise AdapterError("unknown action {0!r}".format(action))
-
-    flags = _launch("flags")
-    argv = [input_path, flags["config"], str(run_dir / CONFIG_NAME), flags["runs_dir"], str(run_dir)]
-    argv.extend([_flag("to"), p[option_field("to")]])
-    # G3b: an empty tag takes the preset's name; an old params.json without a
-    # preset keeps the empty tag (no --tag), as before
-    tag = str(p.get(option_field("tag"), "")).strip() or str(p.get(PRESET_KEY) or "").strip()
+def run_tag(params: dict) -> str:
+    """The --tag (G3b): the operator's tag, else the preset's name, used as
+    given ('' = no --tag: an old params.json without a preset). Refused when the
+    engine's command line would read it as an option or the run folder's name
+    <stamp>_<tag> cannot hold it."""
+    tag = str(params.get(option_field("tag"), "")).strip() or str(params.get(PRESET_KEY) or "").strip()
     if tag.startswith("-"):
         raise AdapterError(
             "{0}: {1!r} starts with '-', which the engine's command line would read as an option. Start "
@@ -2464,6 +2750,32 @@ def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path
             "and a folder name cannot hold any of {3} or a control character.".format(
                 option_field("tag"), tag, bad, " ".join(TAG_FORBIDDEN))
         )
+    return tag
+
+
+def build_cli_argv(action: str, params: dict, inputs: dict, run_dir: "str | Path") -> list[str]:
+    """The arguments after ``python -u -m geohazard_pipeline.main``, in the
+    order of spec section 1.5: the cloud, --config, --runs-dir, --to, --tag
+    [, --resume, --redo] [, --yes]. The tag is the operator's, else the
+    preset's name, used as given: each job has its own --runs-dir, so two
+    pipeline runs never share a parent folder (EI cli.semantics[13], [15])."""
+    run_dir = Path(run_dir)
+    p = dict(params)
+    input_path = cloud_path(action, inputs)
+    resume: str | None = None
+    redo: str | None = None
+    if action == "redo_stage":
+        resume = str(_native_run_dir_of(inputs.get("previous_run", "")))
+        redo = p.get(option_field("redo"))
+        if redo is not None and redo not in STAGES:
+            raise AdapterError(
+                "redo_stage: {0!r} is not a stage; 'Auto' is resolved by plan_redo before the command line "
+                "is built".format(redo))
+
+    flags = _launch("flags")
+    argv = [input_path, flags["config"], str(run_dir / CONFIG_NAME), flags["runs_dir"], str(run_dir)]
+    argv.extend([_flag("to"), p[option_field("to")]])
+    tag = run_tag(p)
     if tag:
         argv.extend([_flag("tag"), tag])
     if resume:
@@ -2974,23 +3286,215 @@ def run_stereonets(run_dir: Path, previous: str) -> int:
     return 0
 
 
+#: the log line of a downstream source left at Auto
+DOWNSTREAM_AUTO_NOTE = "downstream source: {0} (auto: first ticked method)"
+
+
+def write_config(path: "str | Path", config: dict) -> None:
+    """config_overrides.json as the engine reads it: ASCII JSON (the engine
+    opens it in the locale encoding, EI environment.notes[5]), indented 2, in
+    text mode (CRLF on Windows), no newline at the end. The run and its
+    pre-flight write it with this one function: Preview config shows, and
+    Export saves, the bytes a run writes (session V9)."""
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, indent=2, ensure_ascii=True)
+
+
+def _unique(texts) -> list:
+    out: list = []
+    for text in texts:
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def _with_hint(errors: list, form_errors: list, hint: str) -> None:
+    """The form's own refusals after *errors*, each once, the 'Same' hint on the
+    last of them (as before V9: once, after the form's refusals)."""
+    texts = [text for text in _unique(form_errors) if text not in errors]
+    if texts and hint:
+        texts[-1] += hint
+    errors.extend(texts)
+
+
+def _plan_notes(lines: "list[str]") -> "list[str]":
+    """The plan's log lines as pre-flight notes: one note per line, the
+    'changed since' line together with its change lines."""
+    notes: list = []
+    for line in lines:
+        if line.startswith("  ") and notes:
+            notes[-1] += "\n" + line
+        else:
+            notes.append(line)
+    return notes
+
+
+def assess_job(action: str, params: dict, inputs: dict, run_dir: Path, interface: dict, *,
+               job_dir: "str | Path | None" = None, console: "bool | None" = None) -> dict:
+    """Everything decided before the engine starts (V3), for the run and for
+    its pre-flight alike (session V9: one copy of every rule): whose settings
+    (A1), the redo plan (R1-R5), the config (R2: always the whole config,
+    rebuilt from form values), every pre-launch refusal that applies - the
+    plan's, the form's (its fields, the engine rules B1, 'Run unattended' B3;
+    the 'Same' hint once, on the last), the cloud and the tag, LAS/LAZ (B4),
+    the path limit -, and, when nothing is refused, the command, the warnings
+    (C) with their fixes and the notes. *job_dir* is the folder the path check
+    measures (default *run_dir*); *console* whether the config carries the
+    console window's progress key (default: this process's stderr is a
+    terminal). Never raises AdapterError: a refusal ends up in 'errors'.
+    Returns {errors, warnings, notes, form, params, config, config_ready,
+    command, plan, resumed, stage03_reused, settings_from, plan_lines,
+    launch_notes}."""
+    job = {"errors": [], "warnings": [], "notes": [], "form": dict(params), "params": dict(params),
+           "config": None, "config_ready": False, "command": None, "plan": None, "resumed": None,
+           "stage03_reused": True, "settings_from": "", "plan_lines": [], "launch_notes": []}
+    try:
+        _assess(job, action, params, inputs, Path(run_dir), interface, job_dir, console)
+    except AdapterError as exc:                     # a step nothing after it can do without
+        job["errors"].append(str(exc))
+    job["errors"] = _unique(job["errors"])
+    return job
+
+
+def _assess(job, action, params, inputs, run_dir, interface, job_dir, console) -> None:
+    errors = job["errors"]
+    defaults = interface_defaults(interface)
+    form, same, older = dict(params), False, []
+    if action == "redo_stage":
+        resumed = _native_run_dir_of(inputs.get("previous_run", ""))
+        job["resumed"] = resumed
+        same = str(params.get(option_field("settings"), SETTINGS_SAME)) == SETTINGS_SAME
+        if same:
+            form = same_params(earlier_form_values(resumed, older), params)
+            job["settings_from"] = "same as the run being continued ({0})".format(
+                next(resumed.parent / name for name in (FORM_VALUES_NAME, PARAMS_NAME)
+                     if (resumed.parent / name).is_file()))
+        else:
+            job["settings_from"] = "this form"
+    elif action != "run":
+        raise AdapterError("unknown action {0!r}".format(action))
+    job["form"] = form
+    hint = SAME_HINT if same else ""
+    form_errors: list = []
+    plan = None
+    if action == "redo_stage":
+        settings_failed: set = set()
+        compare = settings_config(form, errors=form_errors, failed=settings_failed)
+        try:
+            plan = plan_redo(resumed, compare, form, interface,
+                             skip=reference_skip(form) + tuple(sorted(settings_failed)))
+        except AdapterError as exc:                 # a plan refusal, or a redo choice that is no stage
+            errors.append(str(exc))
+            form_errors += [item["text"] for item in config_refusals(compare, defaults, unknown=settings_failed)]
+            _with_hint(errors, form_errors, hint)
+            for check in (lambda: cloud_path(action, inputs), lambda: run_tag(form)):
+                try:
+                    check()
+                except AdapterError as more:
+                    errors.append(str(more))
+            return
+        job["plan"] = plan
+        used = {**form, option_field("redo"): plan["start"]}   # the first computed stage: what the rules read
+        stage03_reused = "03_facets" in plan["reused"]
+        computes = list(plan["computes"])
+        form_errors = []                            # the build below says it all again, for the run's stages
+    else:
+        used, stage03_reused = form, True
+        to_stage = form.get(option_field("to"), STAGES[-1])
+        if to_stage not in STAGES:
+            raise AdapterError("{0}: {1!r} is not a stage".format(option_field("to"), to_stage))
+        computes = list(STAGES[:STAGES.index(to_stage) + 1])
+    job["params"], job["stage03_reused"] = used, stage03_reused
+    failed: set = set()
+    decided: dict = {}
+    config = build_config_overrides(used, stage03_reused=stage03_reused, errors=form_errors, failed=failed,
+                                    notes=decided)
+    built = not form_errors
+    form_errors += [item["text"] for item in config_refusals(config, defaults, computes=computes, unknown=failed)]
+    unattended = unattended_refusal(used, config, defaults, computes=computes, unknown=failed)
+    if unattended:
+        form_errors.append(unattended["text"])
+    _with_hint(errors, form_errors, hint)
+    cloud = tag = None
+    try:
+        cloud = cloud_path(action, inputs)
+    except AdapterError as exc:
+        errors.append(str(exc))
+    try:
+        tag = run_tag(used)
+    except AdapterError as exc:
+        errors.append(str(exc))
+    if cloud is not None and STAGES[0] in computes:   # only 01_ingest reads the cloud (EI environment.notes[4])
+        errors.extend(item["text"] for item in input_refusals(cloud, interface, fresh=action == "run"))
+    if tag is not None:
+        refusal = path_refusal(job_dir if job_dir is not None else run_dir, tag, computes, config, defaults)
+        if refusal:
+            errors.append(refusal["text"])
+    config = console_progress(config, _stderr_is_terminal() if console is None else console)
+    job["config"] = config
+    if plan is not None:
+        job["plan_lines"] = plan_lines(plan, job["settings_from"], older[0] if older else None)
+    if built:
+        check_config_against_interface(config, interface)   # the drift guard: raises (an error) when it fails
+        job["config_ready"] = True
+    if errors:
+        return
+    job["command"] = engine_command(build_cli_argv(
+        action, {**used, option_field("redo"): plan["redo"]} if plan else used, inputs, run_dir))
+    summary = cloud_summary(cloud, effective(config, P_COMMENT_PREFIXES, defaults),
+                            effective(config, P_SNIFF_LINES, defaults))
+    after = PREFLIGHT.get("warnings", {}).get("memory_after", STAGES[-1])
+    stop_fix = plan is None or plan["choice"] == REDO_AUTO or (
+        plan["choice"] in STAGES and after in STAGES and STAGES.index(plan["choice"]) <= STAGES.index(after))
+    job["warnings"] = preflight_warnings(used, config, summary, computes=computes,
+                                         own_methods=action == "run" or not same, stop_fix=stop_fix)
+    launch = []
+    downstream = decided.get("downstream")
+    if downstream and downstream[1]:
+        launch.append(DOWNSTREAM_AUTO_NOTE.format(downstream[0]))
+    if decided.get("reference") == REFERENCE_UNVERIFIED:
+        launch.append(UNVERIFIED_REFERENCE_NOTE)    # S1: left out on purpose
+    elif decided.get("reference") == REFERENCE_NOT_READ:
+        launch.append(REFERENCE_NOT_READ_NOTE)      # decision 23
+    job["launch_notes"] = launch
+    job["notes"] = _plan_notes(job["plan_lines"]) + launch
+
+
+def prepare_job(action: str, params: dict, inputs: dict, run_dir: Path, interface: dict) -> dict:
+    """assess_job for the run itself: its refusals in one AdapterError (one per
+    line, as adapter_error.txt keeps them)."""
+    job = assess_job(action, params, inputs, run_dir, interface)
+    if job["errors"]:
+        raise AdapterError("\n".join(job["errors"]))
+    return job
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=ACTIONS)
+    parser.add_argument("action", choices=ACTIONS + tuple(CHECK_COMMANDS.values()))
+    parser.add_argument("--action", dest="checked", choices=ACTIONS[:2], default=None,
+                        help="preflight / import: the action they answer for")
     parser.add_argument("--params", required=True)
-    parser.add_argument("--out", required=True, help="the studio run folder")
+    parser.add_argument("--out", required=True, help="the studio run folder (preflight / import: its answer folder)")
     parser.add_argument("--cloud", default="")
     parser.add_argument("--previous", default="", help="the run_card artifact of the previous run")
+    parser.add_argument("--json", default="", help="import: the config file to read")
     args = parser.parse_args(argv)
 
     _utf8_output()
     run_dir = Path(os.path.abspath(args.out))     # the engine runs in the pipeline root
     if args.action == "stereonets":
         return run_stereonets(run_dir, args.previous)
+    if args.action in CHECK_COMMANDS.values() and args.checked is None:
+        parser.error("{0} needs --action run or --action redo_stage".format(args.action))
 
     with open(args.params, "r", encoding="utf-8") as handle:
         params = json.load(handle)
     inputs = {"cloud": args.cloud, "previous_run": args.previous}
+    if args.action == CHECK_COMMANDS["preflight"]:
+        return run_preflight(args.checked, params, inputs, run_dir)
+    if args.action == CHECK_COMMANDS["import_config"]:
+        return run_import(args.checked, params, args.json, run_dir)
 
     try:
         # V1: the runtime gate - the engine's interface description is read
@@ -3001,35 +3505,20 @@ def main(argv: "list[str] | None" = None) -> int:
         return _adapter_error(run_dir, exc)
     used, config, command, plan = job["params"], job["config"], job["command"], job["plan"]
 
-    with open(run_dir / CONFIG_NAME, "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2, ensure_ascii=True)   # the engine reads it in the locale encoding
+    write_config(run_dir / CONFIG_NAME, config)
     with open(run_dir / FORM_VALUES_NAME, "w", encoding="utf-8") as handle:
         json.dump(job["form"], handle, indent=2, ensure_ascii=False)   # V3: what 'Same' reads later
 
-    if plan is not None:
-        for line in plan_lines(plan, job["settings_from"]):
-            print(line, flush=True)
+    for line in job["plan_lines"]:
+        print(line, flush=True)
     if job["warnings"]:
         block = warnings_block(job["warnings"])
         with open(run_dir / PREFLIGHT_WARNINGS_NAME, "w", encoding="utf-8") as handle:
             handle.write("\n".join(block) + "\n")
         for line in block:
             print(line, flush=True)
-        far = any(item["kind"] == "reference_far" for item in job["warnings"])
-        if far and used.get(option_field("yes"), False) is not True and _stdin_is_terminal() and not ask_continue():
-            return write_outcome(run_dir, "cancelled", FAR_CANCELLED.format(
-                factor=PREFLIGHT.get("warnings", {}).get("far_factor", 10)))
-
-    if is_live(field_of(P_DOWNSTREAM_SOURCE), used):         # hidden under a legacy preset
-        source, was_auto = resolve_downstream_source(used)
-        if was_auto:
-            print("downstream source: {0} (auto: first ticked method)".format(source), flush=True)
-    if _reference_mode(used) not in REFERENCE_TOKENS:
-        outcome = reference_decision(used, stage03_reused=job["stage03_reused"])[0]
-        if outcome == REFERENCE_UNVERIFIED:
-            print(UNVERIFIED_REFERENCE_NOTE, flush=True)    # S1: left out on purpose
-        elif outcome == REFERENCE_NOT_READ:
-            print(REFERENCE_NOT_READ_NOTE, flush=True)      # decision 23
+    for line in job["launch_notes"]:
+        print(line, flush=True)
     print("engine: " + subprocess.list2cmdline(command), flush=True)
     try:
         code, lines, interrupted = run_engine(command)
@@ -3048,59 +3537,300 @@ def main(argv: "list[str] | None" = None) -> int:
     return 0
 
 
-def prepare_job(action: str, params: dict, inputs: dict, run_dir: Path, interface: dict) -> dict:
-    """Everything decided before the engine starts (V3): whose settings (A1),
-    the redo plan (R1-R5), the config (R2: always the whole config, rebuilt
-    from form values), the pre-launch refusals (B1-B4, all listed in one
-    AdapterError) and the warnings (C). Returns {form, params, config,
-    command, plan, warnings, resumed, stage03_reused, settings_from}."""
-    defaults = interface_defaults(interface)
-    form, plan, resumed, settings_from = dict(params), None, None, ""
-    same = False
-    if action == "redo_stage":
-        resumed = _native_run_dir_of(inputs.get("previous_run", ""))
-        same = str(params.get(option_field("settings"), SETTINGS_SAME)) == SETTINGS_SAME
-        if same:
-            earlier = earlier_form_values(resumed)
-            form = same_params(earlier, params)
-            settings_from = "same as the run being continued ({0})".format(
-                next(resumed.parent / name for name in (FORM_VALUES_NAME, PARAMS_NAME)
-                     if (resumed.parent / name).is_file()))
-        else:
-            settings_from = "this form"
+# --------------------------------------------------------------------------- #
+# The pre-flight (session V9 item 3; architecture section 23, A11)
+# --------------------------------------------------------------------------- #
+
+
+def preflight_result(job: dict) -> dict:
+    """preflight.json as architecture section 23 has it: ok (no error), the
+    errors, the warnings ({text[, fix {label, set}]}), the notes, and
+    config_file when the config was built in full."""
+    warnings = []
+    for item in job["warnings"]:
+        warning = {"text": item["text"]}
+        if item.get("fix"):
+            warning["fix"] = {"label": item["fix"]["label"], "set": dict(item["fix"]["set"])}
+        warnings.append(warning)
+    result = {"ok": not job["errors"], "errors": list(job["errors"]), "warnings": warnings,
+              "notes": [note for note in job["notes"] if str(note).strip()]}
+    if job.get("config_ready"):
+        result["config_file"] = CONFIG_NAME
+    return result
+
+
+def run_preflight(action: str, params: dict, inputs: dict, out_dir: Path) -> int:
+    """``adapter.py preflight``: the assessment of the run the form would start,
+    answered in *out_dir* - preflight.json and, when the config was built in
+    full, config_overrides.json with exactly the bytes the run writes (in its
+    console window: progress.console 'always'; Mohammad, 2026-11-26). Every
+    refusal is an error of the answer (exit 0); only a crash exits non-zero
+    (the shell: 'the check could not run'). The path check measures the job
+    folder the run would get (predicted_job_dir)."""
+    job = {"errors": [], "warnings": [], "notes": [], "config": None, "config_ready": False}
     try:
-        if action == "redo_stage":
-            plan = plan_redo(resumed, settings_config(form), form, interface, skip=reference_skip(form))
-            used = {**form, option_field("redo"): plan["start"]}   # the first computed stage: what the rules read
-            stage03_reused = "03_facets" in plan["reused"]
-            computes = plan["computes"]
-        else:
-            used, stage03_reused = form, True
-            computes = STAGES[:STAGES.index(form.get(option_field("to"), STAGES[-1])) + 1]
-        config = build_config_overrides(used, stage03_reused=stage03_reused)
-    except PlanRefusal:
-        raise
+        interface = load_interface()
     except AdapterError as exc:
-        raise AdapterError(str(exc) + (SAME_HINT if same else "")) from None
-    refusals = config_refusals(config, defaults, computes=computes)
-    unattended = unattended_refusal(used, config, defaults, computes=computes)
-    if unattended:
-        refusals.append(unattended)
-    texts = [item["text"] for item in refusals]
-    if texts and same:
-        texts[-1] += SAME_HINT                     # the form refusals came from the earlier run's values
-    cli_argv = build_cli_argv(action, {**used, option_field("redo"): plan["redo"]} if plan else used, inputs, run_dir)
-    if STAGES[0] in computes:                      # only 01_ingest reads the cloud (EI environment.notes[4])
-        texts += [item["text"] for item in input_refusals(cli_argv[0], interface, fresh=action == "run")]
-    if texts:
-        raise AdapterError("\n".join(texts))
-    config = console_progress(config, _stderr_is_terminal())
-    check_config_against_interface(config, interface)
-    summary = cloud_summary(cli_argv[0], effective(config, P_COMMENT_PREFIXES, defaults),
-                            effective(config, P_SNIFF_LINES, defaults))
-    return {"form": form, "params": used, "config": config, "command": engine_command(cli_argv), "plan": plan,
-            "warnings": preflight_warnings(used, config, summary, computes=computes), "resumed": resumed,
-            "stage03_reused": stage03_reused, "settings_from": settings_from}
+        job["errors"].append(str(exc))
+    else:
+        job = assess_job(action, params, inputs, out_dir, interface, console=True,
+                         job_dir=predicted_job_dir(out_dir, action, params.get(PRESET_KEY)))
+    result = preflight_result(job)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if result.get("config_file"):
+        write_config(out_dir / CONFIG_NAME, job["config"])
+    with open(out_dir / PREFLIGHT_NAME, "w", encoding="utf-8") as handle:
+        json.dump(result, handle, indent=2, ensure_ascii=False)
+    print("pre-flight: {0} error(s), {1} warning(s), {2} note(s){3}".format(
+        len(result["errors"]), len(result["warnings"]), len(result["notes"]),
+        ", config " + CONFIG_NAME if result.get("config_file") else ""), flush=True)
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# The import (session V9 item 4; architecture section 23, A11)
+# --------------------------------------------------------------------------- #
+
+#: the pipeline's strict loader, run read-only in its own process on the operator's file (no sys.path change
+#: in this adapter): PipelineConfig.from_json raises one SystemExit listing every problem (EI config.notes[0])
+LOADER_MARK = "geohazard-import-check: "
+LOADER_SNIPPET = (
+    "import json, sys\n"
+    "sys.dont_write_bytecode = True\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from geohazard_pipeline.config import PipelineConfig\n"
+    "try:\n"
+    "    PipelineConfig.from_json(sys.argv[2])\n"
+    "except SystemExit as exc:\n"
+    "    verdict = {'refused': exc.code if isinstance(exc.code, str) else str(exc.code)}\n"
+    "except Exception as exc:\n"
+    "    verdict = {'unreadable': type(exc).__name__ + ': ' + str(exc)}\n"
+    "else:\n"
+    "    verdict = {'ok': True}\n"
+    "print(" + repr(LOADER_MARK) + " + json.dumps(verdict), flush=True)\n"
+)
+LOADER_TIMEOUT_S = 45
+IMPORT_UNREADABLE = "The pipeline's loader cannot read {name}: {problem}"
+IMPORT_LEGACY_FILE = (
+    "{name} turns on the legacy switch(es) {switches}, but the form's preset is '{label}': choose the Legacy "
+    "preset, then import."
+)
+IMPORT_DEFAULT_FILE = (
+    "{name} turns on none of the legacy switches ({switches}), but the form's preset is '{label}': choose "
+    "the {others} preset, then import."
+)
+IMPORT_UNHOLDABLE = "The form cannot hold every value of {name} exactly, so nothing was imported:"
+IMPORT_TOO_LARGE = "  - {0} = {1}: a number too large for any field"
+IMPORT_NULL = "  - {0} = null: the form cannot leave this field empty"
+IMPORT_NOT_READ_NOTE = "Not read - no field of this form, or a key this plug never writes: {paths}."
+IMPORT_ASSUME_YES_NOTE = (
+    "This file was written by an unattended run (or is a config_used.json); 'Run unattended' was not "
+    "changed \u2014 tick it yourself if you want it."
+)
+IMPORT_NOT_SENT_NOTE = (
+    "Imported, but not sent as given by this form as it is now set: {paths} (a field hidden under these "
+    "settings, or a key the preset's mode never writes)."
+)
+IMPORT_DEFAULTS_NOTE = "{count} setting(s) the file does not give were left at the form's defaults."
+IMPORT_SAME_NOTE = (
+    "Settings is 'Same as the continued run': the run takes its settings from the run being continued, not "
+    "from these values; choose 'This form' to use them."
+)
+
+
+def run_strict_loader(path: "str | Path") -> dict:
+    """{'ok': True} | {'refused': the loader's text} | {'unreadable': what
+    failed} for the config file *path*, from the pipeline's own
+    PipelineConfig.from_json in its own process (cwd the pipeline root, no
+    bytecode written). Raises AdapterError when the loader cannot be run."""
+    command = [sys.executable, "-B", "-c", LOADER_SNIPPET, str(GEOHAZARD_REPO), os.path.abspath(str(path))]
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
+    try:
+        done = subprocess.run(command, cwd=str(GEOHAZARD_REPO), env=env, capture_output=True,
+                              timeout=LOADER_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AdapterError("could not run the pipeline's loader (at {0}) - {1}".format(GEOHAZARD_REPO, exc)) from None
+    for line in reversed(done.stdout.decode("utf-8", "replace").splitlines()):
+        if line.startswith(LOADER_MARK):
+            return json.loads(line[len(LOADER_MARK):])
+    tail = done.stderr.decode("utf-8", "replace").strip().splitlines() or ["no answer"]
+    raise AdapterError("could not run the pipeline's loader (at {0}) - {1}".format(GEOHAZARD_REPO, tail[-1]))
+
+
+def _flat(config: dict) -> dict:
+    """{'section.key' | top-level key: value} of a config file."""
+    flat = {}
+    for section, body in config.items():
+        if isinstance(body, dict):
+            for key, value in body.items():
+                flat["{0}.{1}".format(section, key)] = value
+        else:
+            flat[section] = body
+    return flat
+
+
+def _too_large(value) -> bool:
+    """A whole number no float can hold, anywhere in *value* (the loader takes it; no field can)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        try:
+            float(value)
+        except OverflowError:
+            return True
+        return False
+    if isinstance(value, dict):
+        return any(_too_large(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_too_large(item) for item in value)
+    return False
+
+
+def _defaults_of(name: str) -> dict:
+    return {key: field.get("default") for key, field in _form_fields(name).items()}
+
+
+def _auto_back(values: dict, base: dict) -> None:
+    """The inverse of the downstream writer (session V9): a downstream source
+    equal to the first ticked method is what 'Auto' sends - read it as Auto."""
+    entry = _BY_PATH.get(P_DOWNSTREAM_SOURCE)
+    if entry is None or entry["field"] not in values:
+        return
+    merged = {**base, **values}
+    ticked = [choice for field, choice in tick_fields(entry["of"]).items() if merged.get(field) is True]
+    if ticked and values[entry["field"]] == ticked[0]:
+        values[entry["field"]] = entry["auto"]
+
+
+def import_config(action: str, params: dict, path: "str | Path", interface: dict) -> dict:
+    """import.json for the pipeline config file *path* (session V9 item 4):
+    {"error": text} or {"values": form values, "notes": [...]}. The pipeline's
+    strict loader decides first (its refusal unchanged); then the file's
+    legacy switches must match the form's preset mode; then every key is read
+    back with the generated table (to_form - the writers' inverse; the slope
+    face reads Global only when both of its values match exactly, spec 1.3;
+    [-1] = no excluded set; a downstream source equal to the first ticked
+    method = Auto), the run options of the current form kept as they are. A
+    value the form cannot hold exactly refuses the whole import (Mohammad,
+    2026-11-26). Notes name what is not read, what this form would not send
+    as given, assume_yes, and count the settings left at the form's defaults."""
+    name = Path(str(path)).name
+    verdict = run_strict_loader(path)
+    if "refused" in verdict:
+        return {"error": verdict["refused"]}
+    if "ok" not in verdict:
+        return {"error": IMPORT_UNREADABLE.format(name=name, problem=verdict.get("unreadable", "?"))}
+    try:
+        with open(path, "r") as handle:             # the loader's own reading: the locale encoding
+            raw = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return {"error": IMPORT_UNREADABLE.format(name=name, problem=exc)}
+    flat = _flat(raw)
+    huge = [key for key, value in flat.items() if _too_large(value)]
+    if huge:
+        return {"error": "\n".join([IMPORT_UNHOLDABLE.format(name=name)] + [
+            IMPORT_TOO_LARGE.format(key, _short(flat[key])) for key in huge])}
+    labels = PREFLIGHT.get("preset_labels", {})
+    preset = preset_of(params)
+    switches = TABLE.get("import", {}).get("legacy_switches", {})
+    on = [key for key, value in switches.items() if key in flat and same_value(flat[key], value)]
+    if on and not is_legacy(params):
+        return {"error": IMPORT_LEGACY_FILE.format(name=name, switches=", ".join(on),
+                                                   label=labels.get(preset, preset))}
+    if not on and is_legacy(params):
+        others = " or ".join(labels.get(other, other) for other, mode in PRESET_MODES.items() if mode != "legacy")
+        return {"error": IMPORT_DEFAULT_FILE.format(name=name, switches=", ".join(switches),
+                                                    label=labels.get(preset, preset), others=others)}
+
+    form_name = "params_redo.json" if action == "redo_stage" else "params_run.json"
+    base = _defaults_of(form_name)
+    values, consumed, unholdable = {}, set(), []
+    for control in CONTROLS:                        # spec 1.3: Global only when both values match exactly
+        if not is_live(control["field"], {**base, PRESET_KEY: preset}):
+            continue                                # hidden (Legacy): its keys are the fields', named if not sent
+        chosen = control["default"]
+        for choice, writes in control["writes"].items():
+            if writes and all(key in flat and same_value(flat[key], value) for key, value in writes.items()):
+                chosen = choice
+                consumed.update(writes)
+        values[control["field"]] = chosen
+    mapped = []
+    for entry in ENTRIES:
+        key = entry["path"]
+        if key in consumed or key not in flat:
+            continue
+        try:
+            values.update(to_form(entry, flat[key]))
+            mapped.append(key)
+        except ValueError as exc:
+            unholdable.append("  - {0} = {1}: {2}".format(key, _short(flat[key]), exc))
+    shown = {**base, **values, PRESET_KEY: preset}
+    for entry in ENTRIES:                           # a null the field shows cannot be typed: it would send its default
+        if entry["widget"] == "scalar" and entry["path"] in mapped and flat[entry["path"]] is None \
+                and is_live(entry["field"], shown):
+            unholdable.append(IMPORT_NULL.format(entry["path"]))
+    if unholdable:
+        return {"error": "\n".join([IMPORT_UNHOLDABLE.format(name=name)] + unholdable)}
+    _auto_back(values, base)
+    for option in this_form_fields():               # the run options stay the form's own
+        if option in params:
+            values[option] = params[option]
+
+    notes = []
+    unattended = TABLE.get("import", {}).get("unattended_key")
+    unread = sorted(key for key in flat if key not in consumed and key not in _BY_PATH and key != unattended)
+    if unread:
+        notes.append(IMPORT_NOT_READ_NOTE.format(paths=", ".join(unread)))
+    if unattended in flat:
+        notes.append(IMPORT_ASSUME_YES_NOTE)
+    sent = build_config_overrides({**base, **values, PRESET_KEY: preset}, stage03_reused=False, errors=[])
+    defaults = interface_defaults(interface)
+    presence = set(TABLE.get("presence_sensitive", {}))
+    not_sent = []
+    for key in mapped:
+        section, _dot, leaf = key.rpartition(".")
+        node = sent.get(section, {}) if section else sent
+        if isinstance(node, dict) and leaf in node:
+            if not same_value(node[leaf], flat[key]):
+                not_sent.append(key)
+        elif not (same_value(flat[key], defaults.get(key, UNKNOWN)) and (flat[key] is None or key not in presence)):
+            not_sent.append(key)
+    if not_sent:
+        notes.append(IMPORT_NOT_SENT_NOTE.format(paths=", ".join(not_sent)))
+    merged = {**base, **values, PRESET_KEY: preset}
+    left = 0
+    for entry in ENTRIES:
+        if entry["path"] in flat or entry["path"] in consumed:
+            continue
+        shown = [field for field in ([entry["fields"]["mode"]] if entry["widget"] == "reference" else
+                                     [field for field, _choice in entry["ticks"]] if entry["widget"] == "ticks" else
+                                     [entry["field"]])]
+        if any(is_live(field, merged) for field in shown) and entry.get("written_under", "") in ("", PRESET_MODES.get(preset, "default")):
+            left += 1
+    if left:
+        notes.append(IMPORT_DEFAULTS_NOTE.format(count=left))
+    if action == "redo_stage" and str(params.get(option_field("settings"), SETTINGS_SAME)) == SETTINGS_SAME:
+        notes.append(IMPORT_SAME_NOTE)
+    return {"values": values, "notes": notes}
+
+
+def run_import(action: str, params: dict, path: str, out_dir: Path) -> int:
+    """``adapter.py import``: import.json in *out_dir* (exit 0); a loader that
+    cannot run, or a missing interface description, is the shell's 'the import
+    could not run' (adapter_error.txt, exit 2)."""
+    try:
+        if not str(path).strip():
+            raise AdapterError("import: no config file was given (--json)")
+        interface = load_interface()
+        result = import_config(action, params, path, interface)
+    except AdapterError as exc:
+        return _adapter_error(out_dir, exc)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with open(out_dir / IMPORT_NAME, "w", encoding="utf-8") as handle:
+        json.dump(result, handle, indent=2, ensure_ascii=False)
+    print("import: {0}".format("refused" if "error" in result else "{0} value(s), {1} note(s)".format(
+        len(result["values"]), len(result["notes"]))), flush=True)
+    return 0
 
 
 if __name__ == "__main__":
