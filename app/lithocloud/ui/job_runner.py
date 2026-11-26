@@ -29,6 +29,20 @@ One job at a time (16 GB RAM); further requests queue. Every run:
    keys), ``manifest.json`` gains ``preset`` and ``preset_modified``, and the
    run folder name ends in ``_<preset>``. An action without presets gets none
    of it.
+10. Driven mode (amendment A6, 2026-11-26): an interactive action that
+   declares ``prompts:`` runs over pipes instead of a console window (unless
+   Settings asks for the console): ``QProcess`` with separate channels and
+   stdin kept open, the child environment gaining ``PYTHONIOENCODING=utf-8``
+   and ``PYTHONUNBUFFERED=1``. stdout goes through the stream reader
+   (``core/prompt_reader.py``): its completed lines to the log, its questions
+   answered at once (mode ``auto``, or a ``check`` whose ``auto_if`` run
+   option is true) or handed to the operator (``question_asked``; never
+   guessed). stderr goes to the log, each line marked ``[stderr] ``, and is
+   kept: on a non-zero exit the job's ``failure_text`` is
+   ``adapter_error.txt`` when the engine wrote one, otherwise the kept stderr,
+   unchanged. Every answer is appended to ``<run_dir>/prompt_log.jsonl``.
+   Cancel is the same tree kill (stdin is never closed to stop an engine).
+   Exit code and status rules are those of every run.
 
 A crashing engine can never crash the shell: every failure path ends in a
 recorded run folder without ``_DONE.json`` and an error line in the log.
@@ -36,26 +50,34 @@ recorded run folder without ``_DONE.json`` and an error line in the log.
 
 from __future__ import annotations
 
+import dataclasses
+import datetime as _dt
 import json
+import locale
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from lithocloud.core import (
     Action,
     Artifact,
     Engine,
     ManifestError,
+    PromptSpec,
     artifacts as core_artifacts,
     finish_run,
+    load_params,
+    load_prompts,
     render_argv,
     render_command,
     write_run_manifest,
 )
+from lithocloud.core.prompt_reader import LineSplitter, PromptReader, Question
 from lithocloud.core.runs import create_run_dir
 from lithocloud.core._util import atomic_write_json
 
@@ -72,6 +94,64 @@ ADAPTER_ERROR_NAME = "adapter_error.txt"
 ADAPTER_CANCELLED_NAME = "adapter_cancelled.txt"
 
 _POLL_MS = 300  # how often an interactive (console) process is checked
+
+# -- driven mode (amendment A6) ------------------------------------------------ #
+
+#: one JSON record per answer, appended in the run folder
+PROMPT_LOG_NAME = "prompt_log.jsonl"
+#: what the child of a driven run gains in its environment: UTF-8 both ways
+#: (a piped Python otherwise writes the locale's code page) and no buffering
+#: (a question must reach the pipe before the engine waits on it)
+DRIVEN_ENV: dict[str, str] = {"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+#: the mark of a stderr line in the log
+STDERR_MARK = "[stderr] "
+#: how much stderr a driven job keeps for its failure text (the newest part)
+STDERR_KEEP_BYTES = 1_000_000
+_PROMPT_POLL_MS = 50  # how often a driven job asks its reader for a question
+#: how many times in a row the same question (same entry, same line) is
+#: answered by itself; asked once more, it goes to the operator
+AUTO_REPEAT_LIMIT = 3
+
+
+def answered_line(line: str, answer: str, by: str) -> str:
+    """The log line of an answered question: the question's line completed
+    with the answer (a pipe does not echo it), then who answered -
+    ``[auto]`` or ``[operator]``, ``, Enter`` added for an empty answer."""
+    mark = by if answer else by + ", Enter"
+    return "{0}{1}   [{2}]".format(line, answer, mark)
+
+
+def repeated_note(answer: str, times: int) -> str:
+    """The Question view's note on a routine question the engine asked
+    again after *times* automatic answers."""
+    shown = '"{0}"'.format(answer) if answer else "Enter"
+    return (
+        "LithoCloud answered this question by itself {0} times in a row ({1}) and the "
+        "engine asked again - answer it yourself.".format(times, shown)
+    )
+
+
+def decode_output(data: bytes) -> str:
+    """Bytes a driven engine wrote: UTF-8, else the locale's code page (as
+    ``engine_command.decode_output``, which imports this module)."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode(locale.getpreferredencoding(False) or "latin-1", errors="replace")
+
+
+def one_line_answer(text: str) -> str | None:
+    """An operator's answer as it is sent: one trailing line break
+    (``\\r\\n``, ``\\n`` or ``\\r``, as a pasted cell brings) dropped; None
+    when a line break is still left - the engine would read the rest as the
+    answer to its next question."""
+    for end in ("\r\n", "\n", "\r"):
+        if text.endswith(end):
+            text = text[: -len(end)]
+            break
+    if "\n" in text or "\r" in text:
+        return None
+    return text
 
 
 def write_params_file(folder: Path, params: Mapping[str, Any], preset: str | None) -> Path:
@@ -148,9 +228,20 @@ class Job(QObject):
 
     log_line = Signal(str)
     finished = Signal(int)  # exit code (nonzero for crash or cancel)
+    #: A6: a question the operator must answer (a core.prompt_reader.Question)
+    question_asked = Signal(object)
+    #: A6: the operator's question no longer waits (answered, withdrawn,
+    #: cancelled or the job ended)
+    question_closed = Signal()
 
     def __init__(
-        self, request: JobRequest, run_dir: Path, argv: list[str], cwd: Path
+        self,
+        request: JobRequest,
+        run_dir: Path,
+        argv: list[str],
+        cwd: Path,
+        *,
+        prompts: PromptSpec | None = None,
     ) -> None:
         super().__init__()
         self.request = request
@@ -164,18 +255,63 @@ class Job(QObject):
         self._proc: QProcess | None = None
         self._popen: subprocess.Popen | None = None
         self._timer: QTimer | None = None
+        # -- A6: driven mode ------------------------------------------------ #
+        #: the action's prompts file: set = this job runs DRIVEN over pipes
+        self.prompts = prompts
+        #: set at the end of a driven job that failed (not a cancel): the
+        #: engine's message, unchanged - adapter_error.txt or the kept stderr
+        self.failure_text: str | None = None
+        self._reader = PromptReader(prompts) if prompts is not None else None
+        self._stderr_lines = LineSplitter()
+        self._stderr_kept = bytearray()
+        self._stderr_trimmed = False
+        self._operator_question: Question | None = None
+        #: the last question answered by itself (entry id, line) and how many
+        #: times in a row
+        self._auto_key: tuple[str | None, str] | None = None
+        self._auto_repeats = 0
+
+    @property
+    def driven(self) -> bool:
+        """A6: the job runs over pipes and its questions are answered here."""
+        return self.prompts is not None
+
+    @property
+    def done(self) -> bool:
+        """The process has ended (``finished`` was emitted)."""
+        return self._done
+
+    @property
+    def waiting_question(self) -> Question | None:
+        """A6: the question waiting for the operator, or None."""
+        return self._operator_question
+
+    def stderr_text(self) -> str:
+        """A6: the stderr a driven job kept (the newest STDERR_KEEP_BYTES,
+        cut at a line break), decoded once - UTF-8, else the locale's code
+        page (a tool that does not honour PYTHONIOENCODING); line ends
+        normalised to ``\\n``."""
+        data = bytes(self._stderr_kept)
+        if self._stderr_trimmed:
+            cut = data.find(b"\n")
+            data = data[cut + 1:] if cut >= 0 else data
+        return decode_output(data).replace("\r\n", "\n") if data else ""
 
     def _emit_finished(self, code: int) -> None:
         """Exactly once - QProcess can report both errorOccurred and finished."""
         if self._done:
             return
         self._done = True
+        if self.driven:
+            self._end_driven()
         self.finished.emit(int(code))
 
     # -- lifecycle --------------------------------------------------------- #
 
     def start(self) -> None:
-        if self.request.action.interactive:
+        if self.driven:
+            self._start_driven()
+        elif self.request.action.interactive:
             self._start_console()
         else:
             self._start_qprocess()
@@ -243,6 +379,167 @@ class Job(QObject):
             )
             self._emit_finished(-1)
 
+    # -- A6: driven mode ---------------------------------------------------- #
+
+    def _start_driven(self) -> None:
+        """Pipes instead of a console window: stdout through the reader,
+        stderr to the log, stdin kept open for the answers."""
+        proc = QProcess(self)
+        proc.setProgram(self.argv[0])
+        proc.setArguments(self.argv[1:])
+        proc.setWorkingDirectory(str(self.cwd))
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        env = QProcessEnvironment.systemEnvironment()
+        for name, value in DRIVEN_ENV.items():
+            env.insert(name, value)
+        proc.setProcessEnvironment(env)
+        # method slots, as for the background path
+        proc.readyReadStandardOutput.connect(self._drain_stdout)
+        proc.readyReadStandardError.connect(self._drain_stderr)
+        proc.finished.connect(self._on_proc_finished)
+        proc.errorOccurred.connect(self._on_qprocess_error)
+        self._proc = proc
+        timer = QTimer(self)
+        timer.setInterval(_PROMPT_POLL_MS)
+        timer.timeout.connect(self._poll_prompts)
+        self._timer = timer
+        self.log_line.emit(
+            "(driven - the engine's questions are answered here, not in a console window)"
+        )
+        proc.start()
+        timer.start()
+
+    def _drain_stdout(self) -> None:
+        if self._proc is None or self._reader is None:
+            return
+        data = bytes(self._proc.readAllStandardOutput())
+        if not data:
+            return
+        for line in self._reader.feed(data, time.monotonic()):
+            self.log_line.emit(line)
+        if self._operator_question is not None and self._reader.pending is None:
+            # the engine went on without an answer: the question no longer waits
+            self._close_question()
+
+    def _drain_stderr(self) -> None:
+        if self._proc is None:
+            return
+        data = bytes(self._proc.readAllStandardError())
+        if not data:
+            return
+        self._stderr_kept += data
+        if len(self._stderr_kept) > STDERR_KEEP_BYTES:
+            del self._stderr_kept[: len(self._stderr_kept) - STDERR_KEEP_BYTES]
+            self._stderr_trimmed = True
+        for line in self._stderr_lines.feed(data):
+            self.log_line.emit(STDERR_MARK + line)
+
+    def _sync_stdout(self) -> None:
+        """Read what the pipe already holds before deciding anything about a
+        question: output that is waiting withdraws it (the engine went on)."""
+        if self._proc is None or self._done:
+            return
+        if self._proc.state() == QProcess.ProcessState.Running:
+            self._proc.waitForReadyRead(0)     # completed reads reach the buffer
+        self._drain_stdout()
+
+    def _poll_prompts(self) -> None:
+        if self._done or self.cancelled or self._reader is None or self.prompts is None:
+            return
+        self._sync_stdout()
+        if self._done or self.cancelled:
+            return
+        question = self._reader.poll(time.monotonic())
+        if question is None:
+            return
+        answer = self.prompts.auto_answer(question.entry, self.request.params)
+        if answer is not None:
+            key = (question.id, question.line)
+            if key != self._auto_key or self._auto_repeats < AUTO_REPEAT_LIMIT:
+                if self._send(question, answer, "auto"):
+                    self._auto_repeats = self._auto_repeats + 1 if key == self._auto_key else 1
+                    self._auto_key = key
+                return
+            # the engine asked again what was answered by itself: never send
+            # it a fourth time - the operator answers (nothing is guessed)
+            question = dataclasses.replace(question, note=repeated_note(answer, self._auto_repeats))
+        self._auto_key, self._auto_repeats = None, 0
+        self._operator_question = question
+        self.question_asked.emit(question)
+
+    def answer(self, question: Question, text: str) -> bool:
+        """The operator answers *question* with *text* - one line (empty =
+        the engine's own Enter); one line break at its end, as a pasted cell
+        brings, is dropped. False - and nothing is sent - when that question
+        no longer waits or the text still holds a line break (it would answer
+        the next question too)."""
+        text = one_line_answer(text)
+        if (
+            text is None
+            or self._done
+            or self.cancelled
+            or not question.same(self._operator_question)
+        ):
+            return False
+        return self._send(question, text, "operator")
+
+    def _send(self, question: Question, text: str, by: str) -> bool:
+        assert self._reader is not None
+        self._sync_stdout()                    # output waiting? then it no longer asks
+        if self._done or self._proc is None or not question.same(self._reader.pending):
+            return False
+        # write() reports success even to a child that has just exited
+        if self._proc.state() != QProcess.ProcessState.Running:
+            return False
+        if self._proc.write((text + "\n").encode("utf-8")) < 0:
+            self.log_line.emit(
+                "WARNING: the answer could not be sent - the engine's input is closed"
+            )
+            return False
+        line = self._reader.answered(question, text)
+        if line is None:                  # cannot happen: pending was checked
+            return False
+        self.log_line.emit(answered_line(question.line, text, by))
+        self._log_prompt(question, text, by)
+        if question.same(self._operator_question):
+            self._close_question()
+        return True
+
+    def _log_prompt(self, question: Question, text: str, by: str) -> None:
+        record = {
+            "time": _dt.datetime.now().isoformat(timespec="milliseconds"),
+            "id": question.id,
+            "anchor": question.anchor,
+            "mode": question.mode,
+            "by": by,
+            "answer": text,
+        }
+        try:
+            with open(self.run_dir / PROMPT_LOG_NAME, "a", encoding="utf-8", newline="\n") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            self.log_line.emit("WARNING: could not write {0} - {1}".format(PROMPT_LOG_NAME, exc))
+
+    def _close_question(self) -> None:
+        if self._operator_question is not None:
+            self._operator_question = None
+            self.question_closed.emit()
+
+    def _end_driven(self) -> None:
+        """The process ended (or never started): read what is left, log the
+        unterminated last lines, close a waiting question."""
+        if self._timer is not None:
+            self._timer.stop()
+        if self._proc is not None:
+            self._drain_stdout()
+            self._drain_stderr()
+        if self._reader is not None:
+            for line in self._reader.finish():
+                self.log_line.emit(line)
+        for line in self._stderr_lines.finish():
+            self.log_line.emit(STDERR_MARK + line)
+        self._close_question()
+
     # -- cancel ------------------------------------------------------------ #
 
     def pid(self) -> int | None:
@@ -255,6 +552,7 @@ class Job(QObject):
     def cancel(self) -> None:
         """Terminate the whole process tree (spec: Cancel = tree kill)."""
         self.cancelled = True
+        self._close_question()          # A6: a waiting question closes at once
         pid = self.pid()
         if pid is None:
             return
@@ -280,11 +578,18 @@ class JobRunner(QObject):
     #: (Job, exit_code, ok) - after finish_run and artifact registration.
     job_finished = Signal(object, int, bool)
     queue_changed = Signal(int)  # jobs waiting
+    #: A6: (Job, Question) - a driven job's question waits for the operator
+    question_asked = Signal(object, object)
+    #: A6: (Job) - that question no longer waits
+    question_closed = Signal(object)
 
     def __init__(self, workspace: Path, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.workspace = Path(workspace)
         self.python = sys.executable  # the rockslope env (decision D2)
+        #: A6: asked at each start - True runs an action with prompts in a
+        #: console window, as before driven mode
+        self.console_for_prompts: Callable[[], bool] = lambda: False
         self._queue: list[JobRequest] = []
         self._current: Job | None = None
 
@@ -310,6 +615,33 @@ class JobRunner(QObject):
         if self._current is not None:
             self._current.cancel()
 
+    def answer(self, question: Question, text: str) -> bool:
+        """A6: the operator's answer to the current job's waiting *question*;
+        False when it no longer waits (see :meth:`Job.answer`)."""
+        if self._current is None:
+            return False
+        return self._current.answer(question, text)
+
+    def shutdown(self) -> None:
+        """A6: the window closes. A driven job cannot go on without the
+        window that answers it, and must not be ended by its input closing:
+        its process tree is killed and the run recorded CANCELLED at once -
+        nothing waits for the process on the GUI thread. Other jobs are left
+        as before."""
+        job = self._current
+        if job is None or not job.driven or job.done:
+            return
+        try:
+            job.finished.disconnect()
+        except (RuntimeError, TypeError):  # pragma: no cover - nothing connected
+            pass
+        job.cancel()
+        try:
+            finish_run(job.run_dir, -2, outputs=[], cancelled=True)
+        except Exception:  # noqa: BLE001 - closing must never fail
+            pass
+        self._current = None
+
     # -- internals ---------------------------------------------------------- #
 
     def _start_next(self) -> None:
@@ -326,12 +658,26 @@ class JobRunner(QObject):
         self._current = job
         job.log_line.connect(self.job_log)
         job.finished.connect(lambda code: self._on_finished(job, code))
+        job.question_asked.connect(lambda question: self.question_asked.emit(job, question))
+        job.question_closed.connect(lambda: self.question_closed.emit(job))
         self.job_started.emit(job)
         self.job_log.emit("=== {0} ===".format(job.run_dir.name))
         job.start()
 
     def _prepare(self, request: JobRequest) -> Job:
         engine, action = request.engine, request.action
+
+        # A6: an action with prompts runs driven unless Settings asks for the
+        # console; its prompts file is read before anything is created, so a
+        # broken one leaves no run folder
+        prompts: PromptSpec | None = None
+        if action.interactive and action.prompts and not self.console_for_prompts():
+            params_path = engine.params_path(action)
+            prompts = load_prompts(
+                engine.prompts_path(action),
+                params=load_params(params_path) if params_path is not None else None,
+                no_params=params_path is None,
+            )
 
         run_dir = create_run_dir(self.workspace, engine.id, action.id, preset=request.preset)
 
@@ -365,6 +711,9 @@ class JobRunner(QObject):
         if request.preset is not None:
             extra["preset"] = request.preset
             extra["preset_modified"] = bool(request.preset_modified)
+        if prompts is not None:                     # A6: driven runs only
+            extra["driven"] = True
+            extra["prompts"] = action.prompts
         write_run_manifest(
             run_dir,
             engine=engine.id,
@@ -376,7 +725,7 @@ class JobRunner(QObject):
             cwd=cwd,
             extra=extra,
         )
-        return Job(request, run_dir, argv, cwd)
+        return Job(request, run_dir, argv, cwd, prompts=prompts)
 
     def _on_finished(self, job: Job, exit_code: int) -> None:
         if job.cancelled and exit_code == 0:
@@ -417,6 +766,8 @@ class JobRunner(QObject):
 
         if not ok:
             self._show_adapter_error(job)
+        if job.driven and exit_code != 0 and not job.cancelled and not job.engine_cancelled:
+            job.failure_text = self._failure_text(job)
 
         if job.cancelled:
             self.job_log.emit("=== cancelled (exit code {0}) ===".format(exit_code))
@@ -454,6 +805,19 @@ class JobRunner(QObject):
                 self.job_log.emit("--- {0} ---".format(name))
                 for line in text.splitlines():
                     self.job_log.emit(line)
+
+    @staticmethod
+    def _failure_text(job: Job) -> str:
+        """A6: a failed driven job's message, unchanged: ``adapter_error.txt``
+        when the engine wrote one (not blank), otherwise the stderr it kept
+        ('' when the engine wrote neither)."""
+        try:
+            text = (job.run_dir / ADAPTER_ERROR_NAME).read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            text = ""
+        if text.strip():
+            return text.replace("\r\n", "\n")
+        return job.stderr_text()
 
     def _register_outputs(self, job: Job) -> tuple[list[Artifact], list[str]]:
         """Apply the outputs.json contract. Never raises: problems come back
