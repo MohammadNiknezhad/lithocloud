@@ -91,6 +91,20 @@ Shell min/max are inclusive: an open bound of the interface description is
 shifted by 0.01 (degrees) or 0.001 (everything else) - the G1 convention; a
 default nearer to the open bound than that shrinks the step tenfold until it
 fits (joint_sets.kmeans_tol: 1e-06).
+
+Session V9 (2026-11-26): the three record keys (stereonet.exclude_sets and the two
+family lists) are record_list fields - the column keys, and which one may stay
+empty, read from EI's valid examples; each column's type (checked against those
+examples), label and bounds from the overlay's record_columns, written once and
+cited to the pipeline's loader (EI gives no bounds; a test runs the loader on
+both sides of every bound) - and the reference and the global face override are
+number_tuple fields (the count from EI's valid examples, the box labels from the
+overlay). The progress slots step / sub / detail may be a list of templates (A8,
+V7), each naming EI progress keys. A run option may leave choices out
+('not_offered', with its reason). form_table.json also carries the pre-flight and
+import commands of both run actions (overlay 'commands'; engine.yaml declares
+them, a test compares), the legacy switches an import reads (EI rule X24 and its
+probes), and the Windows path limit of the pre-flight with EI's output files.
 """
 import argparse
 import importlib.util
@@ -137,11 +151,20 @@ PROGRESS_SLOTS = ("state", "stage", "step", "sub", "fraction", "done", "total", 
 #: what the overlay's progress_block may carry
 PROGRESS_ATTRS = {"source", "actions", "file", "file_reason", "fields", "terminal", "terminal_reason"}
 #: the shell's field types that can be empty, the only ones a 'required' mark may go on
-#: (A13; lithocloud.core.REQUIRABLE_TYPES - a test compares)
-REQUIRABLE_TYPES = ("str", "edge_list", "xyz_list", "indexed_xyz_list")
+#: (A13, A10; lithocloud.core.REQUIRABLE_TYPES - a test compares: the same list)
+REQUIRABLE_TYPES = ("str", "edge_list", "xyz_list", "indexed_xyz_list", "record_list", "number_tuple")
 REQUIRED_CONFIRM = "confirm"
+#: the progress slots that may be a list of templates (A8 composed slots, session V7;
+#: lithocloud.core.progress.COMPOSABLE_SLOTS - a test compares)
+COMPOSABLE_SLOTS = ("step", "sub", "detail")
+#: a number_tuple's number of boxes (A10; lithocloud.core.params.TUPLE_COUNTS - a test compares)
+TUPLE_COUNTS = (2, 3)
+#: what a record_list column of the overlay's record_columns may carry (A10 RecordColumn; 'optional' is
+#: read from EI, never typed) and its types
+COLUMN_ATTRS = {"key", "label", "type", "min", "max", "min_exclusive", "max_exclusive"}
+COLUMN_TYPES = ("int", "float")
 #: the attributes a sub-field of an overlay entry (keys.<path>.fields.<name>) may carry
-FIELD_ATTRS = {"field", "label", "help", "required", "required_note"}
+FIELD_ATTRS = {"field", "label", "help", "required", "required_note", "labels", "browse"}
 #: never an artifact, whatever the overlay says (spec 1.10)
 NEVER_REGISTERED_SUFFIXES = (".pdf", ".npz", ".npy")
 NEVER_REGISTERED_PATHS = ("progress.json",)
@@ -164,6 +187,7 @@ WIDGET_CHECKS = {
     "numbers": ("tuple",),
     "pair": ("tuple", "opt_pair"),
     "records": ("tuple",),
+    "number_tuple": ("opt_pair",),
     "reference": ("orientation_reference",),
     "rotation_angle": ("rotation_spec",),
     "int_or_choice": ("int_or_mode",),
@@ -173,12 +197,13 @@ WIDGET_CHECKS = {
 #: the attributes an overlay entry may carry (a typo is refused, not ignored)
 KEY_ATTRS = {
     "label", "place", "order", "field", "widget", "visible_when", "choice_labels", "help", "bounds",
-    "earliest_stage", "reason", "presence", "ticks", "auto", "fields", "modes", "pivot", "axial",
-    "empty", "if_hidden", "ask", "written_under",
+    "earliest_stage", "reason", "presence", "ticks", "auto", "fields", "modes", "pivot",
+    "empty", "if_hidden", "ask", "written_under", "labels", "browse",
 }
 OVERLAY_SECTIONS = {
     "schema", "interface_schema", "about", "defaults", "groups", "stage_of_block", "stage_rules",
     "presets", "run_options", "controls", "keys", "launch", "outputs", "preflight", "progress_block",
+    "record_columns", "commands", "import_config",
 }
 #: the attributes an overlay entry cannot do without (a missing one is a named refusal)
 REQUIRED = {
@@ -203,7 +228,14 @@ REQUIRED = {
     "outputs.keys.*": ("type", "files", "label"),
     "outputs.adapter_keys.*": ("type", "action", "label", "reason"),
     "progress_block": ("actions", "file", "file_reason", "fields", "terminal", "terminal_reason"),
-    "preflight": ("refusals", "unreachable", "warnings"),
+    "preflight": ("refusals", "unreachable", "warnings", "path_limit"),
+    "preflight.path_limit": ("limit", "error_at", "reason"),
+    "record_columns": ("source", "columns"),
+    "record_columns.columns[*]": ("key", "label", "type"),
+    "commands": ("source", "actions"),
+    "commands.actions.*": ("preflight", "import_config"),
+    "import_config": ("source", "legacy_switches", "unattended_key"),
+    "import_config.legacy_switches": ("rule", "subject"),
     "preflight.warnings": ("far_factor", "text_rows", "near_zero_direction", "memory_points", "memory_after",
                            "memory_text", "memory_figures", "memory_doc", "gmm_points", "far_doc",
                            "far_sentence_with"),
@@ -216,9 +248,9 @@ HINT_OPTIONAL = "Empty = not written (the engine's own value applies)."
 HINT_NUMBERS = "Numbers separated by commas or spaces. Empty = not written (the engine default applies)."
 HINT_PAIR = "Two numbers separated by a comma or a space. Empty = not written (the engine default applies)."
 HINT_JSON = "JSON text: {0}. Empty = not written (the engine default applies)."
-HINT_RECORDS = "Rows 'id dip dipdir tolerance' separated by ';'."
-HINT_AXIAL = "A row 'dip dipdir tolerance' without id is an axial target."
-HINT_EMPTY_WRITES = "Empty = {0} is written."
+HINT_AXIAL = "A row without a set id is an axial target: every set within its tolerance of that orientation."
+HINT_EMPTY_WRITES = "No row = {0} is written."
+HINT_TUPLE = "Every box empty = not written (the engine default applies)."
 HINT_TICKS = "At least one box of this list must be ticked; the list is written in the pipeline's own order."
 HINT_ROTATION = "Degrees; written as {{\"angle_deg\": value, \"pivot\": \"{0}\"}}. Empty = none (not written)."
 HINT_INT_OR_CHOICE = "Type {0} or a whole number."
@@ -524,6 +556,18 @@ class Builder:
             need(variable, "launch.plug_environment.{0}".format(name), "launch.plug_environment.*")
         need(overlay["preflight"], "preflight", "preflight")
         need(overlay["preflight"]["warnings"], "preflight.warnings", "preflight.warnings")
+        need(overlay["preflight"]["path_limit"], "preflight.path_limit", "preflight.path_limit")
+        need(overlay["record_columns"], "record_columns", "record_columns")
+        if not isinstance(overlay["record_columns"]["columns"], list) or not overlay["record_columns"]["columns"]:
+            raise GeneratorError("form_overlay.json: record_columns.columns must be a non-empty list")
+        for index, column in enumerate(overlay["record_columns"]["columns"]):
+            need(column, "record_columns.columns[{0}]".format(index), "record_columns.columns[*]")
+        need(overlay["commands"], "commands", "commands")
+        for name, commands in each(overlay["commands"]["actions"], "commands.actions"):
+            need(commands, "commands.actions.{0}".format(name), "commands.actions.*")
+        need(overlay["import_config"], "import_config", "import_config")
+        need(overlay["import_config"]["legacy_switches"], "import_config.legacy_switches",
+             "import_config.legacy_switches")
         each(overlay["preflight"]["unreachable"], "preflight.unreachable")
         need(overlay["outputs"], "outputs", "outputs")
         for key, output in each(overlay["outputs"]["keys"], "outputs.keys"):
@@ -575,6 +619,8 @@ class Builder:
             for path in spec.get("set", {}):
                 self._know(path, "presets.{0}.set".format(name))
         self._know(overlay["launch"]["progress_console"]["path"], "launch.progress_console")
+        self._know(overlay["import_config"]["legacy_switches"]["subject"], "import_config.legacy_switches.subject")
+        self._know(overlay["import_config"]["unattended_key"], "import_config.unattended_key")
         for block in overlay["stage_of_block"]:
             if block not in self.blocks:
                 raise GeneratorError(
@@ -701,6 +747,8 @@ class Builder:
             if widget not in WIDGET_CHECKS or check not in WIDGET_CHECKS[widget]:
                 raise GeneratorError(
                     "{0}: widget {1!r} cannot carry a key whose check is {2!r}".format(where, widget, check))
+            if ({"labels", "browse"} & set(given)) and widget != "number_tuple":
+                raise GeneratorError("{0}: 'labels' and 'browse' belong to a number_tuple widget".format(where))
             block = key["block"] or "top_level"
             if block not in self.overlay["stage_of_block"]:
                 raise GeneratorError(
@@ -891,14 +939,72 @@ class Builder:
             (key["path"], field_key, value, key["default"],
              "the form's own choice: the adapter resolves it and never sends it"))
 
+    def _record_columns(self, key, where):
+        """The record_list columns of a 'records' key (A10, session V9): the keys, and which may stay empty,
+        from EI - the longest {...} list of its elements text, in that order, which the object entries of
+        its valid examples without a 'with' must hold (an entry without a key = that column is optional, e.g.
+        the axial target of stereonet.exclude_sets, which has no id) -, each
+        column's type (checked against those examples), label and bounds from the overlay's record_columns
+        (the pipeline loader's bounds: EI gives none). The columns come in the shell's RecordColumn order."""
+        spec = self.overlay["record_columns"]
+        valid = [example["value"] for example in (key.get("examples") or {}).get("valid", []) if "with" not in example]
+        entries = [item for value in valid if isinstance(value, list) for item in value if isinstance(item, dict)]
+        given = [column["key"] for column in spec["columns"]]
+        lists = [[part.strip() for part in group.split(",")] for group in
+                 re.findall(r"\{([^{}]*)\}", str(key.get("elements") or ""))]
+        named = max(lists, key=len) if lists else []
+        seen = {name for item in entries for name in item}
+        if not entries or named != given or seen != set(given):
+            raise GeneratorError(
+                "{0}: the engine interface's elements text names the entry keys {1} (its valid entries hold {2}), "
+                "record_columns names {3} - they must be the same, in the same order".format(
+                    where, named, sorted(seen), given))
+        columns = []
+        for column in spec["columns"]:
+            at = "record_columns.columns.{0}".format(column["key"])
+            if set(column) - COLUMN_ATTRS:
+                raise GeneratorError("form_overlay.json: {0} has unknown attribute(s) {1} (a column has {2})".format(
+                    at, sorted(set(column) - COLUMN_ATTRS), sorted(COLUMN_ATTRS)))
+            if column["type"] not in COLUMN_TYPES:
+                raise GeneratorError("{0}: type {1!r} is not a column type ({2})".format(
+                    at, column["type"], " or ".join(COLUMN_TYPES)))
+            examples = [item[column["key"]] for item in entries if column["key"] in item]
+            numbers = all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in examples)
+            whole = all(isinstance(value, int) and not isinstance(value, bool) for value in examples)
+            if not examples or not numbers or (column["type"] == "int" and not whole):
+                raise GeneratorError("{0}: type {1!r} does not fit the engine interface's examples {2} for {3}".format(
+                    at, column["type"], examples, key["path"]))
+            out = {"key": column["key"], "label": self._label(column["label"], at), "type": column["type"]}
+            for name in ("min", "max"):
+                bound = column.get(name)
+                if bound is None:
+                    continue
+                if isinstance(bound, bool) or not isinstance(bound, (int, float)) or not math.isfinite(bound):
+                    raise GeneratorError("{0}: {1!r} must be a finite number, got {2!r}".format(at, name, bound))
+                out[name] = bound
+            for name in ("min_exclusive", "max_exclusive"):
+                flag = column.get(name, False)
+                if not isinstance(flag, bool) or (flag and name[:3] not in out):
+                    raise GeneratorError("{0}: {1!r} must be true or false, and true only with its bound".format(at, name))
+                if flag:
+                    out[name] = True
+            if "min" in out and "max" in out and (out["min"] > out["max"] or (
+                    out["min"] == out["max"] and (out.get("min_exclusive") or out.get("max_exclusive")))):
+                raise GeneratorError("{0}: min and max leave no number".format(at))
+            if any(column["key"] not in item for item in entries):
+                out["optional"] = True
+            columns.append(out)
+        return columns
+
     def _w_records(self, key, given, entry, common, label, field_key, helper):
         where = common["where"]
         valid = [example["value"] for example in (key.get("examples") or {}).get("valid", [])]
         acceptable = valid + [key["default"]]
-        hints = [HINT_RECORDS]
+        columns = self._record_columns(key, where)
+        hints = []
         entry["field"] = field_key
-        if given.get("axial"):
-            entry["axial"] = True
+        entry["columns"] = columns
+        if any(column["key"] == "id" and column.get("optional") for column in columns):
             hints.append(HINT_AXIAL)
         if "empty" in given:
             if given["empty"] not in acceptable:
@@ -911,7 +1017,8 @@ class Builder:
             if given["if_hidden"] != "empty" or "empty" not in given:
                 raise GeneratorError("{0}: if_hidden can only be 'empty', with 'empty' given".format(where))
             entry["if_hidden"] = "empty"
-        self._add_field(field_key, label, "str", "", helper(*hints), **common)
+        record = self._add_field(field_key, label, "record_list", [], helper(*hints), **common)
+        record["columns"] = columns
         ask = given.get("ask")
         if ask is not None:
             if ask.get("writes") not in acceptable:
@@ -926,6 +1033,45 @@ class Builder:
                 **{**common, "where": where + ".ask", "place": ask.get("place", common["place"]),
                    "order": ask.get("order"), "rule": ask.get("visible_when", common["rule"])})
 
+    def _tuple_count(self, key, where, vectors):
+        """A number_tuple's count: the one length of the vectors of EI's valid examples (A10: 2 or 3)."""
+        lengths = {len(vector) for vector in vectors if isinstance(vector, list)}
+        if len(lengths) != 1 or next(iter(lengths)) not in TUPLE_COUNTS:
+            raise GeneratorError(
+                "{0}: the engine interface's valid examples give the lengths {1}; a number_tuple needs one length "
+                "of {2}".format(where, sorted(lengths), " or ".join(map(str, TUPLE_COUNTS))))
+        return next(iter(lengths))
+
+    @staticmethod
+    def _tuple_shape(given, count, where):
+        """A number_tuple's box labels (one non-empty text per box) and its Browse flag, from the overlay."""
+        labels = given.get("labels")
+        if not isinstance(labels, list) or len(labels) != count or any(
+                not isinstance(text, str) or not text.strip() for text in labels):
+            raise GeneratorError(
+                "{0}: a number_tuple needs 'labels', {1} non-empty texts (one per box), got {2!r}".format(
+                    where, count, labels))
+        browse = given.get("browse", False)
+        if not isinstance(browse, bool):
+            raise GeneratorError("{0}: 'browse' must be true or false".format(where))
+        return list(labels), browse
+
+    def _w_number_tuple(self, key, given, entry, common, label, field_key, helper):
+        """A pair (or triple) of numbers that may be left out (session V9): boxes; null = every box empty =
+        the key is not written (the engine default null)."""
+        where = common["where"]
+        if key["default"] is not None or not key.get("nullable"):
+            raise GeneratorError("{0}: a number_tuple writes nothing when its boxes are empty, so the engine "
+                                 "interface's default must be null".format(where))
+        valid = [example["value"] for example in (key.get("examples") or {}).get("valid", [])]
+        count = self._tuple_count(key, where, valid)
+        labels, browse = self._tuple_shape(given, count, where)
+        record = self._add_field(field_key, label, "number_tuple", None, helper(HINT_TUPLE), **common)
+        record.update(count=count, labels=labels, browse=browse)
+        entry["field"] = field_key
+        entry["count"] = count
+        entry["blank"] = None
+
     def _w_reference(self, key, given, entry, common, label, field_key, helper):
         where = common["where"]
         kinds = {}
@@ -939,6 +1085,8 @@ class Builder:
         fields = given.get("fields") or {}
         if not modes or set(fields) != {"mode", "xyz"}:
             raise GeneratorError("{0}: the reference widget needs 'modes' and fields {{mode, xyz}}".format(where))
+        if {"labels", "browse"} & set(fields["mode"]):
+            raise GeneratorError("{0}.fields.mode: 'labels' and 'browse' belong to the boxes (fields.xyz)".format(where))
         table_modes = {}
         for name, spec in modes.items():
             if name not in kinds:
@@ -965,6 +1113,10 @@ class Builder:
                 table_modes[name]["also_writes"] = dict(spec["also_writes"])
         names = list(modes)
         vectors = [name for name in names if kinds[name] == "vector"]
+        count = self._tuple_count(key, where + ".fields.xyz", [
+            vector for example in (key.get("examples") or {}).get("valid", []) if isinstance(example["value"], dict)
+            for vector in example["value"].values()])
+        labels, browse = self._tuple_shape(fields["xyz"], count, where + ".fields.xyz")
         mode_field, xyz_field = fields["mode"]["field"], fields["xyz"]["field"]
         mode_record = self._add_field(
             mode_field, fields["mode"]["label"], "choice", names[0],
@@ -972,11 +1124,13 @@ class Builder:
             choices=names, choice_labels=[modes[name].get("label", name) for name in names],
             **{**common, "where": where + ".fields.mode"})
         xyz_record = self._add_field(
-            xyz_field, fields["xyz"]["label"], "str", "", self._help(fields["xyz"].get("help")), sub=1,
+            xyz_field, fields["xyz"]["label"], "number_tuple", None, self._help(fields["xyz"].get("help")), sub=1,
             **{**common, "where": where + ".fields.xyz", "rule": {"field": mode_field, "in": vectors}})
+        xyz_record.update(count=count, labels=labels, browse=browse)
         self._required_mark(mode_record, fields["mode"], where + ".fields.mode")
         self._required_mark(xyz_record, fields["xyz"], where + ".fields.xyz")
         entry["fields"] = {"mode": mode_field, "xyz": xyz_field}
+        entry["count"] = count
         entry["modes"] = table_modes
 
     # -- run options and controls --------------------------------------------------- #
@@ -1019,6 +1173,17 @@ class Builder:
                 raise GeneratorError(
                     "{0}: 'auto' needs a text 'value' (not one of the engine's choices) and a 'label', on an "
                     "option of an action's own form whose argument has choices".format(where))
+            if option.get("not_offered") is not None or option.get("not_offered_reason") is not None:
+                left_out = option.get("not_offered")
+                if not choices or not option.get("action") or not isinstance(left_out, list) or not left_out \
+                        or any(choice not in choices for choice in left_out) \
+                        or not self.has_text(option.get("not_offered_reason")):
+                    raise GeneratorError(
+                        "{0}: 'not_offered' lists choices of the engine interface that an action's own form leaves "
+                        "out, with its 'not_offered_reason'".format(where))
+                choices = [choice for choice in choices if choice not in left_out]
+                if not choices:
+                    raise GeneratorError("{0}: 'not_offered' leaves no choice".format(where))
             if choices:
                 ftype, default = "choice", option.get("default", argument.get("default"))
                 if auto is not None:
@@ -1524,11 +1689,23 @@ class Builder:
         unknown = [slot for slot in fields if slot not in PROGRESS_SLOTS]
         if unknown:
             raise GeneratorError("{0}.fields: {1} is not a display slot of the shell {2}".format(where, unknown, PROGRESS_SLOTS))
-        foreign = [value for value in fields.values() if value not in names]
+        read = {}                                   # slot -> the progress keys it shows
+        for slot, value in fields.items():
+            if isinstance(value, list):
+                if slot not in COMPOSABLE_SLOTS or not value:
+                    raise GeneratorError(
+                        "{0}.fields.{1}: only {2} may give a list of templates, and not an empty one".format(
+                            where, slot, ", ".join(COMPOSABLE_SLOTS)))
+                read[slot] = [name for template in value
+                              for name in self._template_keys(template, "{0}.fields.{1}".format(where, slot))]
+            else:
+                read[slot] = [value]
+        foreign = [value for keys in read.values() for value in keys if not isinstance(value, str) or value not in names]
         if foreign:
             raise GeneratorError("{0}.fields: {1} is not a key of the engine's progress file (EI progress.keys)".format(
                 where, foreign))
-        if len(set(fields.values())) != len(fields):
+        shown = [name for keys in read.values() for name in dict.fromkeys(keys)]
+        if len(set(shown)) != len(shown):
             raise GeneratorError("{0}.fields: a key of the progress file is mapped twice".format(where))
         terminal = spec["terminal"]
         if not isinstance(terminal, list) or not terminal or any(not isinstance(s, str) for s in terminal) \
@@ -1537,9 +1714,93 @@ class Builder:
             raise GeneratorError("{0}.terminal must list states of EI progress.states {1}, each once, with its "
                                  "terminal_reason".format(where, ei["states"]))
         block = {"file": pattern, "schema": ei["schema"],
-                 "fields": {slot: fields[slot] for slot in PROGRESS_SLOTS if slot in fields},
+                 "fields": {slot: list(fields[slot]) if isinstance(fields[slot], list) else fields[slot]
+                            for slot in PROGRESS_SLOTS if slot in fields},
                  "terminal": list(terminal), "stages": list(self.stages)}
         self.progress = {"actions": list(actions), "block": block}
+
+    @staticmethod
+    def _template_keys(template, where):
+        """The progress keys a composed template names in braces - the shell's rule (lithocloud.core.progress
+        template_keys): a non-empty text, balanced braces, no empty key, at least one key."""
+        if not isinstance(template, str) or not template.strip():
+            raise GeneratorError("{0}: a template must be a non-empty text, got {1!r}".format(where, template))
+        keys = [match.strip() for match in re.findall(r"\{([^{}]*)\}", template)]
+        rest = re.sub(r"\{[^{}]*\}", "", template)
+        if "{" in rest or "}" in rest:
+            raise GeneratorError("{0}: template {1!r} has unbalanced braces".format(where, template))
+        if any(not key for key in keys):
+            raise GeneratorError("{0}: template {1!r} has an empty key in braces".format(where, template))
+        if not keys:
+            raise GeneratorError("{0}: template {1!r} names no key of the progress file".format(where, template))
+        return keys
+
+    def build_commands(self):
+        """form_table.json 'commands' (session V9 item 6, A11): the pre-flight and import command templates of
+        both run actions, as engine.yaml declares them (a test compares). Each runs this plug's adapter with
+        its own command word (adapter.CHECK_COMMANDS), names the action, writes its answer into {run_dir} and
+        reads the form ({params_file}); only the import reads the operator's file ({json_file})."""
+        spec = self.overlay["commands"]
+        where = "commands.actions"
+        actions = spec["actions"]
+        if set(actions) != set(RUN_ACTIONS):
+            raise GeneratorError("{0} must give both run actions {1}, no other".format(where, list(RUN_ACTIONS)))
+        words = dict(getattr(self.adapter, "CHECK_COMMANDS", {}))
+        commands = {}
+        for action in RUN_ACTIONS:
+            given = actions[action]
+            if set(given) != {"preflight", "import_config"}:
+                raise GeneratorError("{0}.{1} must give preflight and import_config, nothing else".format(where, action))
+            commands[action] = {}
+            for name in ("preflight", "import_config"):
+                template = given[name]
+                at = "{0}.{1}.{2}".format(where, action, name)
+                tokens = template.split() if isinstance(template, str) else []
+                if tokens[:3] != ["{python}", "adapter.py", words.get(name)]:
+                    raise GeneratorError("{0} must start with '{{python}} adapter.py {1}'".format(at, words.get(name)))
+                for needed in ("{action}", "{params_file}", "{run_dir}"):
+                    if needed not in tokens:
+                        raise GeneratorError("{0} must pass {1} as an argument of its own".format(at, needed))
+                if ("{json_file}" in template) != (name == "import_config"):
+                    raise GeneratorError("{0}: {{json_file}} goes in import_config only, and it must be there".format(at))
+                commands[action][name] = template
+        self.commands = commands
+
+    def build_import(self):
+        """form_table.json 'import' (session V9 item 4): the legacy switches an imported config is read for -
+        the keys of EI's rule that refuses its subject under any legacy switch (X24: joint_sets.fit_on 'clean'),
+        besides the subject, each with the value that turns it on, taken from that rule's own probes."""
+        spec = self.overlay["import_config"]["legacy_switches"]
+        config = self.ei["config"]
+        rule = next((item for item in config["cross_field_rules"] + config["stage_rules"]
+                     if item.get("id") == spec["rule"]), None)
+        where = "import_config.legacy_switches"
+        if rule is None:
+            raise GeneratorError("{0}: {1!r} is not a rule of the engine interface".format(where, spec["rule"]))
+        keys = list(rule.get("keys") or [])
+        if spec["subject"] not in keys:
+            raise GeneratorError("{0}: rule {1} does not name the subject {2!r}".format(where, spec["rule"], spec["subject"]))
+        keys = [path for path in keys if path != spec["subject"]]
+        switches = {}
+        for probe in [rule.get("probe")] + list(rule.get("more_probes") or []):
+            for path, value in self._config_paths(probe or {}, where):
+                if path in keys:
+                    if path in switches and not _same_value(switches[path], value):
+                        raise GeneratorError("{0}: rule {1}'s probes turn {2} on with two values".format(
+                            where, spec["rule"], path))
+                    switches[path] = value
+        missing = [path for path in keys if path not in switches or path not in self.entries]
+        if not keys or missing:
+            raise GeneratorError("{0}: no probe of rule {1} turns on {2}, or the form has no field for it".format(
+                where, spec["rule"], missing))
+        self.legacy_switches = {path: switches[path] for path in keys}
+        unattended = self.overlay["import_config"]["unattended_key"]
+        top = {key["path"]: key for key in self.ei["config"]["top_level"]}
+        if unattended not in top or top[unattended].get("check") != "bool":
+            raise GeneratorError(
+                "import_config.unattended_key {0!r} must be a top-level bool key of the engine interface (the one "
+                "--yes sets)".format(unattended))
+        self.unattended_key = unattended
 
     # -- visibility -------------------------------------------------------------------- #
 
@@ -1697,7 +1958,7 @@ class Builder:
                              default_name, source)))
                 record["default"] = value
         for record in self.fields:
-            if record["default"] is None:
+            if record["default"] is None and record["type"] != "number_tuple":     # null = its boxes empty
                 raise GeneratorError(
                     "{0}: the field needs a number, and neither the default preset's example config "
                     "nor the engine interface (choice_with) gives one".format(record["where"]))
@@ -1778,13 +2039,24 @@ class Builder:
 
     def _check_field_value(self, record, value, where):
         ftype = record["type"]
-        good = {
-            "bool": isinstance(value, bool),
-            "str": isinstance(value, str),
-            "choice": record["choices"] is not None and value in record["choices"],
-            "int": isinstance(value, int) and not isinstance(value, bool),
-            "float": isinstance(value, (int, float)) and not isinstance(value, bool),
-        }[ftype]
+        if ftype in ("record_list", "number_tuple"):
+            # the adapter's own checks of rows and boxes (one copy of the shell's A10 rules)
+            try:
+                if ftype == "record_list":
+                    self.adapter.check_rows(record["columns"], value, what=record["key"])
+                else:
+                    self.adapter.check_tuple(record["count"], value, what=record["key"])
+                good = True
+            except ValueError:
+                good = False
+        else:
+            good = {
+                "bool": isinstance(value, bool),
+                "str": isinstance(value, str),
+                "choice": record["choices"] is not None and value in record["choices"],
+                "int": isinstance(value, int) and not isinstance(value, bool),
+                "float": isinstance(value, (int, float)) and not isinstance(value, bool),
+            }[ftype]
         if good and ftype in ("int", "float"):
             good = (record["min"] is None or value >= record["min"]) and \
                    (record["max"] is None or value <= record["max"])
@@ -1828,6 +2100,13 @@ class Builder:
         required mark (A13), which only the run form carries."""
         row = {"key": record["key"], "label": record["label"], "type": record["type"],
                "default": record["default"]}
+        if record["type"] == "record_list":
+            row["columns"] = [dict(column) for column in record["columns"]]
+        if record["type"] == "number_tuple":
+            row["count"] = record["count"]
+            row["labels"] = list(record["labels"])
+            if record.get("browse"):
+                row["browse"] = True
         if record["type"] == "choice":
             row["choices"] = list(record["choices"])
             if record.get("choice_labels"):
@@ -1928,6 +2207,8 @@ class Builder:
             "adapter_outputs": self.adapter_outputs,
             "progress": self.progress,
             "preflight": self.build_preflight(),
+            "commands": self.commands,
+            "import": {"legacy_switches": self.legacy_switches, "unattended_key": self.unattended_key},
         }
 
     def floor_stages(self):
@@ -2033,9 +2314,46 @@ class Builder:
         warnings["far_sentence"] = sentence
         warnings["far_source"] = "{0}:{1}".format(warnings["far_doc"], where)
         presets = {name: spec_["warning"] for name, spec_ in self.preset_specs.items() if spec_.get("warning")}
+        limit = spec["path_limit"]
+        if any(isinstance(limit[name], bool) or not isinstance(limit[name], int) or limit[name] <= 0
+               for name in ("limit", "error_at")) or limit["error_at"] > limit["limit"] \
+                or not self.has_text(limit["reason"]):
+            raise GeneratorError("preflight.path_limit: limit and error_at are whole numbers, error_at at most the "
+                                 "limit, with the reason")
         return {"refusals": refusals, "unreachable": unreachable, "warnings": warnings,
+                "path_limit": {"limit": limit["limit"], "error_at": limit["error_at"], "files": self._output_files()},
                 "preset_warnings": presets, "preset_labels": {
                     name: spec_["label"] for name, spec_ in self.preset_specs.items()}}
+
+    def _output_files(self):
+        """[[path, requires]] of every output file of EI (outputs.folders[*].files[*]) for the path-length check
+        of the pre-flight (session V9 item 5c): <name> expanded over the entry's names, <n> (a sector index, data)
+        as "0"; <method> and <mode> are left for the adapter, which expands them over the run's own methods and
+        grid modes and evaluates 'requires' on the config it sends (EI outputs.rules[3], [4]) - but for the keys
+        of path_limit.ignore_requires, which change a file's name, not whether it is written."""
+        ignored = self.overlay["preflight"]["path_limit"].get("ignore_requires") or {}
+        if not isinstance(ignored, dict):
+            raise GeneratorError("preflight.path_limit.ignore_requires must be an object {EI path: reason}")
+        for path, reason in ignored.items():
+            self._know(path, "preflight.path_limit.ignore_requires")
+            if not self.has_text(reason):
+                raise GeneratorError("preflight.path_limit.ignore_requires.{0}: give the reason".format(path))
+        files = []
+        for folder in self.ei["outputs"]["folders"]:
+            for item in folder["files"]:
+                requires = {name: value for name, value in ((item.get("when") or {}).get("requires") or {}).items()
+                            if name not in ignored}
+                for name in item.get("names") or [None]:
+                    path = item["path"] if name is None else item["path"].replace("<name>", name)
+                    path = path.replace("<n>", "0")
+                    left = set(re.findall(r"<[^<>]+>", path)) - {"<method>", "<mode>"}
+                    if left:
+                        raise GeneratorError(
+                            "the engine interface's output {0} holds the placeholder(s) {1}, which the path check "
+                            "does not expand".format(item["path"], sorted(left)))
+                    if [path, requires] not in files:
+                        files.append([path, requires])
+        return files
 
     def check_presets_with_the_writers(self):
         """The last word on the presets: each one built by the adapter's own
@@ -2066,8 +2384,8 @@ class Builder:
             if reference is not None:
                 mode, xyz = reference["fields"]["mode"], reference["fields"]["xyz"]
                 if reference["modes"].get(params.get(mode), {}).get("kind") == "vector" and \
-                        not str(params.get(xyz, "")).strip():
-                    params[xyz] = "0 0 1"                  # the operator's own field: any valid point
+                        self.adapter.tuple_empty(params.get(xyz)):
+                    params[xyz] = [0.0, 0.0, 1.0]          # the operator's own field: any valid point
                     operators.add(reference["path"])       # ... so what it writes is not the preset's
             try:
                 config = writer.build_config_overrides(params, stage03_reused=False)
@@ -2104,6 +2422,8 @@ class Builder:
         self.layout()
         self.build_outputs()
         self.build_progress()
+        self.build_commands()
+        self.build_import()
         self.build_table()
         self.check_presets_with_the_writers()
         return self

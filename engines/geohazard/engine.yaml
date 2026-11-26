@@ -11,7 +11,8 @@
 # hand in this folder. The output blocks below (key, type, label, caption, first, optional) and the two
 # progress blocks are what the generator composes from the overlay and EI into form_table.json
 # ('outputs', 'adapter_outputs', 'progress'): tests/test_geohazard_results.py compares them, so
-# edit the overlay, run the generator, then copy the change here. The captions are composed
+# edit the overlay, run the generator, then copy the change here. The same holds for the
+# preflight and import_config commands of the two run actions (form_table.json 'commands'). The captions are composed
 # from the overlay's wording W1-W8 (spec 1.11), each rule typed once there; 'optional' is
 # derived from EI by the generator.
 #
@@ -28,7 +29,7 @@
 # history; artifacts register from the nested stage folders.
 id: geohazard
 name: Geohazard (structure & hazard layers)
-version: 1.7.0   # V6 (2026-11-24): the shell's progress bar (a progress block on run and redo_stage: the engine's */progress.json, schema progress-1, slots mapped from EI progress.keys, polling stops at finished or failed); every output named (label), placed (first = Key results, in the briefing's order of GA1 9.2) and explained (caption: W1-W8 beside each result, composed in the overlay); optional outputs (no 'declared output missing' warning for a stage the run did not reach, a setting that switches a result off or the plug's own skips); the reference point asked about before Run (required "confirm" with its note, run form only); 'Batch mode (--yes)' is now 'Run unattended (--yes)' and 'Adopt (batch runs)' 'Adopt (unattended runs)'; a redo stage after 'Run up to stage' and a redo from 01_ingest are refused before launch; the reading paragraph of the action descriptions is two lines pointing to the captions. V3 (2026-11-23): 'Continue / redo a run' - its settings are the run being continued's ('Same as the continued run', from that job's recorded form) or this form's; every setting is compared with the run that computed each reused stage, and 'Redo from stage' Auto continues, redoes from the earliest stage the changes need, or refuses (nothing to do, a new run needed, a stereonets-only change); a later explicit stage is refused; the lineage of reused stages is checked (run card done hashes). Before launch the engine rules the form can break, batch mode without the adoption and the set roles, and an unreadable LAS/LAZ cloud are refused; warnings (reference point, memory, GMM, Legacy) are printed and kept in preflight_warnings.txt; the engine writes no bytecode into the pipeline folder. V2 (2026-11-23): the engine runs as its own process (python -u -m geohazard_pipeline.main, cwd the pipeline root); refusals, crashes, usage errors and the three operator stops are told apart (adapter_error.txt / adapter_cancelled.txt); progress.py removed (the engine's own [progress] lines); new action 'stereonets'; new results (edge-free evidence, set probability, direct toppling, edge clouds, Dips export, the optional 06 labeled cloud); the reading paragraph (W1-W8) in the descriptions. V1 (2026-11-22): the form, the presets and the adapter's key table are generated from the engine interface description + form_overlay.json; runtime gate on engine-interface-1. S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g). Pipeline ../geohazard-pipeline at 53e43ff
+version: 1.8.0   # V9 (2026-11-26): the record fields (Excluded sets, Declared joint families, Face-surface families) are rows of Set id, Dip, Dip direction and Tolerance (the shell's record_list; the bounds the pipeline loader's, from form_overlay.json record_columns) and the reference point and the global face override boxes (number_tuple; the reference with Browse); the progress bar shows the method, K and 'k of n'; the pre-flight (preflight: every pre-launch refusal that applies, the warnings with one-click fixes, the redo plan, the exact config a run writes - Preview config and Export) and the import (import_config: a pipeline config file read back into the form after the pipeline's own strict loader) on both run actions, and the console question 'Continue anyway? [y/N]' removed; 'Kinematic records' captioned W5; 'Redo from stage' no longer offers 01_ingest; a project folder too deep for Windows' path limit is refused before launch unless long paths are enabled; 'Same as the continued run' reads an earlier run's text values once. V6 (2026-11-24): the shell's progress bar (a progress block on run and redo_stage: the engine's */progress.json, schema progress-1, slots mapped from EI progress.keys, polling stops at finished or failed); every output named (label), placed (first = Key results, in the briefing's order of GA1 9.2) and explained (caption: W1-W8 beside each result, composed in the overlay); optional outputs (no 'declared output missing' warning for a stage the run did not reach, a setting that switches a result off or the plug's own skips); the reference point asked about before Run (required "confirm" with its note, run form only); 'Batch mode (--yes)' is now 'Run unattended (--yes)' and 'Adopt (batch runs)' 'Adopt (unattended runs)'; a redo stage after 'Run up to stage' and a redo from 01_ingest are refused before launch; the reading paragraph of the action descriptions is two lines pointing to the captions. V3 (2026-11-23): 'Continue / redo a run' - its settings are the run being continued's ('Same as the continued run', from that job's recorded form) or this form's; every setting is compared with the run that computed each reused stage, and 'Redo from stage' Auto continues, redoes from the earliest stage the changes need, or refuses (nothing to do, a new run needed, a stereonets-only change); a later explicit stage is refused; the lineage of reused stages is checked (run card done hashes). Before launch the engine rules the form can break, batch mode without the adoption and the set roles, and an unreadable LAS/LAZ cloud are refused; warnings (reference point, memory, GMM, Legacy) are printed and kept in preflight_warnings.txt; the engine writes no bytecode into the pipeline folder. V2 (2026-11-23): the engine runs as its own process (python -u -m geohazard_pipeline.main, cwd the pipeline root); refusals, crashes, usage errors and the three operator stops are told apart (adapter_error.txt / adapter_cancelled.txt); progress.py removed (the engine's own [progress] lines); new action 'stereonets'; new results (edge-free evidence, set probability, direct toppling, edge clouds, Dips export, the optional 06 labeled cloud); the reading paragraph (W1-W8) in the descriptions. V1 (2026-11-22): the form, the presets and the adapter's key table are generated from the engine interface description + form_overlay.json; runtime gate on engine-interface-1. S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g). Pipeline ../geohazard-pipeline at 53e43ff
 # source: the interface description and configs/*.json of ../geohazard-pipeline at 53e43ff
 # (default_example.json = 'audited', legacy_reproduction.json = 'legacy_aug2026',
 # 'working_set' = audited + the three methods + all sets are joints); presets_run.json
@@ -66,11 +67,17 @@ actions:
       stage 05 runs, Audited and Working set), and the engine still STOPS where
       a human decision is required. Before the engine starts, the form is
       checked against the engine's own cross-field rules (a refusal names the
-      rule) and a LAS/LAZ cloud laspy cannot read here is refused; warnings - a
-      reference point far from or inside the cloud's bounding box, a big cloud,
-      GMM on a big cloud, the Legacy preset - are printed at the top of the
-      console and kept in preflight_warnings.txt (only the far reference point
-      asks 'Continue anyway? [y/N]'). A refusal is kept unchanged in
+      rule), and a LAS/LAZ cloud laspy cannot read here and a project folder
+      too deep for Windows' path limit are refused; warnings - a reference
+      point far from or inside the cloud's bounding box, a big cloud, GMM on a
+      big cloud, the Legacy preset - are printed at the top of the console and
+      kept in preflight_warnings.txt. The studio runs the same checks before it
+      starts the job (the pre-flight): every refusal that applies, and the
+      warnings with a one-click fix where one helps ('Stop after 04_edges',
+      'Untick GMM'). 'Preview config' shows - and 'Export...' saves - the exact
+      config the run would send (pick the cloud first); 'Import...' reads a
+      pipeline config file back into the form once the pipeline's own loader
+      has accepted it. A refusal is kept unchanged in
       adapter_error.txt; quitting at the column mapping or the joint-set
       adoption, or 'stop' at the stage-02 frame menu, cancels the run. When the
       edge-free stereonet diagnostic failed (FAILED.json), its partial files
@@ -209,6 +216,8 @@ actions:
         key: kinematics
         type: report
         label: Kinematic records
+        caption: >-
+          Kinematic susceptibility, not stability.
         optional: true
       - &edge_clouds
         key: edge_clouds
@@ -280,7 +289,7 @@ actions:
         state: state
         stage: stage
         step: task
-        sub: method
+        sub: ["{method}", "K={K}", "({k_index} of {k_total})"]
         fraction: fraction
         done: done
         total: total
@@ -291,6 +300,10 @@ actions:
       stages: [01_ingest, 02_orientation, 03_facets, 04_edges, 05_stereonet, 06_hazard]
     params: params_run.json
     presets: presets_run.json
+    # the pre-flight and the import (A11, session V9): what the generator composed into form_table.json
+    # 'commands' (tests/test_geohazard_check.py compares)
+    preflight: "{python} adapter.py preflight --action {action} --params {params_file} --out {run_dir} --cloud={input:cloud}"
+    import_config: "{python} adapter.py import --action {action} --params {params_file} --json {json_file} --out {run_dir}"
 
   - id: redo_stage
     label: Continue / redo a run
@@ -308,15 +321,17 @@ actions:
       the earliest stage it feeds is redone, and the log lists each change
       with its stage and each reused stage with the run it comes from. A stage
       chosen by hand may be earlier than that, never later, and never later
-      than the stage to stop at (nothing would be redone); 01_ingest is refused - a
-      new run is needed. A stage of the
+      than the stage to stop at (nothing would be redone); 01_ingest is not
+      offered - a new run is needed. A stage of the
       earlier run built on another version of an earlier stage is redone too.
       A change that feeds 01_ingest needs a new run; a change to the edge-free
       stereonet settings alone is refused ('Rebuild edge-free stereonets'
       rebuilds them with that run's own settings; a redo from 04_edges applies
       new ones). Nothing of the earlier run is overwritten; the cloud path is
       re-read from its manifest. The same checks and warnings as a fresh run
-      apply before the engine starts. The 05
+      apply before the engine starts, in the studio's pre-flight too (Preview
+      config needs the run card picked; Import fills this form, which 'Same as
+      the continued run' does not use). The 05
       edge clouds and the 06 labeled cloud are not registered when the
       resumed run has a completed 06_hazard: a redone stage writes them with
       that run's older 06 columns. When the edge-free stereonet diagnostic
@@ -355,6 +370,8 @@ actions:
     progress: *progress
     params: params_redo.json
     presets: presets_run.json
+    preflight: "{python} adapter.py preflight --action {action} --params {params_file} --out {run_dir} --previous={input:previous_run}"
+    import_config: "{python} adapter.py import --action {action} --params {params_file} --json {json_file} --out {run_dir}"
 
   - id: stereonets
     label: Rebuild edge-free stereonets

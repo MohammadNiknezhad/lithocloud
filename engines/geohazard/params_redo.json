@@ -23,7 +23,6 @@
       "default": "auto",
       "choices": [
         "auto",
-        "01_ingest",
         "02_orientation",
         "03_facets",
         "04_edges",
@@ -32,14 +31,13 @@
       ],
       "choice_labels": [
         "Auto (what my changes need)",
-        "01_ingest",
         "02_orientation",
         "03_facets",
         "04_edges",
         "05_stereonet",
         "06_hazard"
       ],
-      "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list), and never later than 'Run up to stage' (refused: nothing would be redone). A change that feeds 01_ingest needs a new run, and 01_ingest itself is refused: start a new run with 'Run pipeline'. --redo: recompute this stage and everything after it, reusing earlier stages from --resume (e.g. --redo 05_stereonet to retry a new friction angle)"
+      "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list), and never later than 'Run up to stage' (refused: nothing would be redone). A change that feeds 01_ingest needs a new run, and 01_ingest itself is not offered: start a new run with 'Run pipeline'. --redo: recompute this stage and everything after it, reusing earlier stages from --resume (e.g. --redo 05_stereonet to retry a new friction angle)"
     },
     {
       "key": "to_stage",
@@ -76,8 +74,15 @@
     {
       "key": "reference_xyz",
       "label": "Reference point (E N Z)",
-      "type": "str",
-      "default": "",
+      "type": "number_tuple",
+      "default": null,
+      "count": 3,
+      "labels": [
+        "E / dx",
+        "N / dy",
+        "Z / dz"
+      ],
+      "browse": true,
       "visible_when": {
         "field": "reference_mode",
         "in": [
@@ -85,7 +90,7 @@
           "direction"
         ]
       },
-      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Separate them with spaces or commas. A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
+      "help": "Three numbers: E N Z of a point in the open air in front of the face (or dx dy dz for a direction), in the cloud's own coordinates. Browse reads them from a text file (the first three numbers of its first line that starts with a number). A continued run that reuses stage 03 (a redo from 04_edges on, or continuing past a completed 03) never reads it, nor does a run that stops before 03_facets. Otherwise it is always required under the Legacy preset. Under the other presets it is required when the engine orients the normals (computed normals, or the cloud's normals with orientation 'pipeline'); with the cloud's own normals kept ('preserve') it may stay empty up to 04_edges, and past 04_edges only with 'Allow unverified outward' ticked. [0, 0, 0] is wrong for a UTM cloud."
     },
     {
       "key": "facets_use_input_normals",
@@ -365,8 +370,40 @@
     {
       "key": "stereonet_exclude_sets",
       "label": "Excluded sets",
-      "type": "str",
-      "default": "",
+      "type": "record_list",
+      "default": [],
+      "columns": [
+        {
+          "key": "id",
+          "label": "Set id",
+          "type": "int",
+          "min": 0,
+          "optional": true
+        },
+        {
+          "key": "dip",
+          "label": "Dip (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 90
+        },
+        {
+          "key": "dip_direction",
+          "label": "Dip direction (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 360,
+          "max_exclusive": true
+        },
+        {
+          "key": "tolerance_deg",
+          "label": "Tolerance (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 90,
+          "min_exclusive": true
+        }
+      ],
       "visible_when": {
         "field": "preset",
         "in": [
@@ -374,7 +411,7 @@
           "working_set"
         ]
       },
-      "help": "e.g. '0 62 135 10; 2 80 300 10'. stereonet.exclude_sets: Sets kept out of the 05 tests: [-1] = none; entries {id?, dip, dip_direction, tolerance_deg}; bare ids only in legacy. Rows 'id dip dipdir tolerance' separated by ';'. A row 'dip dipdir tolerance' without id is an axial target. Empty = [-1] is written."
+      "help": "e.g. a row 0, 62, 135, 10 excludes set 0, which must lie within 10 deg of dip 62 / dip direction 135. stereonet.exclude_sets: Sets kept out of the 05 tests: [-1] = none; entries {id?, dip, dip_direction, tolerance_deg}; bare ids only in legacy. A row without a set id is an axial target: every set within its tolerance of that orientation. No row = [-1] is written."
     },
     {
       "key": "kinematics_friction_deg",
@@ -424,9 +461,14 @@
     {
       "key": "stereonet_face_override_dip_dipdir",
       "label": "Global face override",
-      "type": "str",
-      "default": "",
-      "help": "Given, the stage-05 global-face question is not asked. With 'Slope face used in the tests' = Global this is the slope every test uses. stereonet.face_override_dip_dipdir: Global face [dip, dip direction]; given, the 05 face prompt is skipped. Two numbers separated by a comma or a space. Empty = not written (the engine default applies)."
+      "type": "number_tuple",
+      "default": null,
+      "count": 2,
+      "labels": [
+        "Dip",
+        "Dip direction"
+      ],
+      "help": "Given, the stage-05 global-face question is not asked. With 'Slope face used in the tests' = Global this is the slope every test uses. stereonet.face_override_dip_dipdir: Global face [dip, dip direction]; given, the 05 face prompt is skipped. Every box empty = not written (the engine default applies)."
     },
     {
       "key": "kinematics_overhang_tolerance_deg",
@@ -1725,8 +1767,39 @@
     {
       "key": "kinematics_declared_joint_families",
       "label": "Declared joint families",
-      "type": "str",
-      "default": "",
+      "type": "record_list",
+      "default": [],
+      "columns": [
+        {
+          "key": "id",
+          "label": "Set id",
+          "type": "int",
+          "min": 0
+        },
+        {
+          "key": "dip",
+          "label": "Dip (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 90
+        },
+        {
+          "key": "dip_direction",
+          "label": "Dip direction (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 360,
+          "max_exclusive": true
+        },
+        {
+          "key": "tolerance_deg",
+          "label": "Tolerance (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 90,
+          "min_exclusive": true
+        }
+      ],
       "visible_when": {
         "field": "preset",
         "in": [
@@ -1734,21 +1807,52 @@
           "working_set"
         ]
       },
-      "help": "kinematics.declared_joint_families: Sets declared joint families (role j): entries {id, dip, dip_direction, tolerance_deg}. Rows 'id dip dipdir tolerance' separated by ';'. Empty = [] is written.",
+      "help": "kinematics.declared_joint_families: Sets declared joint families (role j): entries {id, dip, dip_direction, tolerance_deg}. No row = [] is written.",
       "group": "Advanced: kinematics"
     },
     {
       "key": "kinematics_face_surface_families",
       "label": "Face-surface families",
-      "type": "str",
-      "default": "",
+      "type": "record_list",
+      "default": [],
+      "columns": [
+        {
+          "key": "id",
+          "label": "Set id",
+          "type": "int",
+          "min": 0
+        },
+        {
+          "key": "dip",
+          "label": "Dip (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 90
+        },
+        {
+          "key": "dip_direction",
+          "label": "Dip direction (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 360,
+          "max_exclusive": true
+        },
+        {
+          "key": "tolerance_deg",
+          "label": "Tolerance (deg)",
+          "type": "float",
+          "min": 0,
+          "max": 90,
+          "min_exclusive": true
+        }
+      ],
       "visible_when": {
         "field": "kinematics_all_sets_are_joints",
         "in": [
           false
         ]
       },
-      "help": "kinematics.face_surface_families: Sets declared face-surface families (role f): entries {id, dip, dip_direction, tolerance_deg}. Rows 'id dip dipdir tolerance' separated by ';'. Empty = [] is written.",
+      "help": "kinematics.face_surface_families: Sets declared face-surface families (role f): entries {id, dip, dip_direction, tolerance_deg}. No row = [] is written.",
       "group": "Advanced: kinematics"
     },
     {
