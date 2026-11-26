@@ -3,7 +3,8 @@
 On Windows this lands in the registry under
 ``HKCU\\Software\\MohammadNiknezhad\\LithoCloud``.
 Stored here: the recent-projects list, the last browsed folder per project
-(amendment A1), and the CloudCompare.exe path.
+(amendment A1), the CloudCompare.exe path, and whether interactive engines
+run in a console window (amendment A6's safety switch).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ _LEGACY_APP = "rockslope-studio"
 _RECENT_KEY = "projects/recent"
 _CLOUDCOMPARE_KEY = "tools/cloudcompare_path"
 _BROWSE_DIR_KEY = "projects/browse_dir"
+_INTERACTIVE_IN_CONSOLE_KEY = "jobs/interactive_in_console"
 
 MAX_RECENT = 8
 
@@ -173,3 +175,22 @@ def set_cloudcompare_path(path: str | Path | None) -> None:
         _store().setValue(_CLOUDCOMPARE_KEY, str(path))
     else:
         _store().remove(_CLOUDCOMPARE_KEY)
+
+
+# --------------------------------------------------------------------------- #
+# Driven mode's safety switch (amendment A6, 2026-11-26)
+# --------------------------------------------------------------------------- #
+
+
+def run_interactive_in_console() -> bool:
+    """True: an action that declares ``prompts`` runs in its own console
+    window, exactly as before driven mode. False (the default): it runs
+    driven - its questions answered in the studio."""
+    raw = _store().value(_INTERACTIVE_IN_CONSOLE_KEY)
+    if raw is None:
+        return False
+    return str(raw).lower() in ("true", "1")
+
+
+def set_run_interactive_in_console(on: bool) -> None:
+    _store().setValue(_INTERACTIVE_IN_CONSOLE_KEY, bool(on))

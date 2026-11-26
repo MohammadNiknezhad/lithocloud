@@ -138,6 +138,8 @@ class MainWindow(QMainWindow):
         )
         self.engines = engines
         self.tree.set_engines(engines)  # A9: labels, captions, key results
+        # A6: the action list says '[questions]' or '[console]' as Settings has it
+        self.engine_panel.set_console_for_prompts(settings.run_interactive_in_console)
         self.engine_panel.set_engines(engines)
         if problems:
             QMessageBox.warning(
@@ -153,7 +155,7 @@ class MainWindow(QMainWindow):
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
         settings_action = file_menu.addAction("&Settings...")
-        settings_action.triggered.connect(lambda: SettingsDialog(self).exec())
+        settings_action.triggered.connect(self.open_settings)
         file_menu.addSeparator()
         exit_action = file_menu.addAction("E&xit")
         exit_action.triggered.connect(self.close)
@@ -161,6 +163,12 @@ class MainWindow(QMainWindow):
         help_menu = self.menuBar().addMenu("&Help")
         about_action = help_menu.addAction("&About LithoCloud")
         about_action.triggered.connect(lambda: AboutDialog(self).exec())
+
+    def open_settings(self) -> None:
+        """File > Settings...; after OK the action list follows the safety
+        switch (amendment A6)."""
+        if SettingsDialog(self).exec():
+            self.engine_panel.refresh_action_labels()
 
     def refresh_artifacts(self) -> None:
         artifacts = scan_project(self.project.workspace_path)

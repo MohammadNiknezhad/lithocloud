@@ -543,6 +543,8 @@ class EnginePanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._engines: list[Engine] = []
+        #: A6: the safety switch, as the main window passes it (off here)
+        self._console_for_prompts = lambda: False
         self._artifacts: list[Artifact] = []
         self._form: ParamForm | None = None
         self._pickers: dict[str, _InputPicker] = {}
@@ -1232,14 +1234,30 @@ class EnginePanel(QWidget):
         self._action_combo.setCurrentIndex(0 if engine and engine.actions else -1)
         self._rebuild_detail()
 
-    @staticmethod
-    def _action_label(action) -> str:
+    def set_console_for_prompts(self, check) -> None:
+        """A6: *check()* is True while Settings runs interactive engines in a
+        console window (the main window passes the setting)."""
+        self._console_for_prompts = check
+        self.refresh_action_labels()
+
+    def refresh_action_labels(self) -> None:
+        """A6: relabel the actions (the safety switch may have changed)."""
+        engine = self.current_engine()
+        if engine is None:
+            return
+        for index, action in enumerate(engine.actions):
+            if index < self._action_combo.count():
+                self._action_combo.setItemText(index, self._action_label(action))
+
+    def _action_label(self, action) -> str:
         """The action's label in the list: an interactive action is marked
         '[console]' (its own console window), or '[questions]' when it runs
-        driven - its questions answered in the studio (amendment A6)."""
+        driven - its questions answered in the studio (amendment A6; not
+        while Settings runs interactive engines in a console window)."""
         if not action.interactive:
             return action.label
-        return action.label + ("  [questions]" if action.prompts else "  [console]")
+        driven = bool(action.prompts) and not self._console_for_prompts()
+        return action.label + ("  [questions]" if driven else "  [console]")
 
     def _on_action_changed(self, _index: int) -> None:
         self._rebuild_detail()

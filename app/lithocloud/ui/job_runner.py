@@ -81,6 +81,7 @@ from lithocloud.core.prompt_reader import LineSplitter, PromptReader, Question
 from lithocloud.core.runs import create_run_dir
 from lithocloud.core._util import atomic_write_json
 
+from . import settings
 from .input_files import ExternalFile
 
 OUTPUTS_NAME = "outputs.json"
@@ -587,9 +588,10 @@ class JobRunner(QObject):
         super().__init__(parent)
         self.workspace = Path(workspace)
         self.python = sys.executable  # the rockslope env (decision D2)
-        #: A6: asked at each start - True runs an action with prompts in a
-        #: console window, as before driven mode
-        self.console_for_prompts: Callable[[], bool] = lambda: False
+        #: A6: asked at each start of an action with prompts (only then) -
+        #: True runs it in a console window, as before driven mode (the
+        #: Settings safety switch)
+        self.console_for_prompts: Callable[[], bool] = settings.run_interactive_in_console
         self._queue: list[JobRequest] = []
         self._current: Job | None = None
 

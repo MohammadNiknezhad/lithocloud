@@ -1,8 +1,11 @@
-"""Settings dialog: currently just the CloudCompare.exe path (spec section 4)."""
+"""Settings dialog: the CloudCompare.exe path (spec section 4) and driven
+mode's safety switch, "Run interactive engines in a console window"
+(amendment A6, 2026-11-26)."""
 
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -35,8 +38,18 @@ class SettingsDialog(QDialog):
         row.addWidget(self._cc_path, stretch=1)
         row.addWidget(browse)
 
+        # A6: the safety switch - off by default
+        self._console = QCheckBox("Run interactive engines in a console window", self)
+        self._console.setChecked(settings.run_interactive_in_console())
+        self._console.setToolTip(
+            "Off: an engine whose questions LithoCloud knows runs inside the studio - routine "
+            "questions are answered for you, the others appear in the Question tab.\n"
+            "On: every interactive engine runs in its own console window, as before."
+        )
+
         form = QFormLayout()
         form.addRow("CloudCompare.exe", row)
+        form.addRow(self._console)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
@@ -58,4 +71,5 @@ class SettingsDialog(QDialog):
 
     def _save(self) -> None:
         settings.set_cloudcompare_path(self._cc_path.text().strip() or None)
+        settings.set_run_interactive_in_console(self._console.isChecked())
         self.accept()
