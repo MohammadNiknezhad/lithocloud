@@ -988,8 +988,10 @@ naming the file and the entry) before any run folder exists:
   answers it, so an entry whose anchor holds an earlier entry's anchor
   could never match and is refused.
 * `answers`, `evidence`, `evidence_command`, `row_fill`, `header_regex`,
-  `layout` are reserved for the next session: accepted at the top level and
-  on an entry, kept uninterpreted. Any other unknown key is refused.
+  `layout` were reserved for the next session: accepted at the top level and
+  on an entry, kept uninterpreted. Any other unknown key is refused. (Since
+  A7, §25, they - and `header`, `free_text` - have their meaning on an entry
+  and are refused at the top level.)
 
 **The launch** (`ui/job_runner.py`, the third path). `QProcess` with separate
 channels and stdin kept open; command and cwd as for every run; the child's
@@ -1043,7 +1045,8 @@ CANCELLED.
   it - `[auto]` / `[operator]`, `, Enter` added for an empty answer - and
   the engine's next output starts a new line. `<run_dir>/prompt_log.jsonl`
   gets one record per answer: `{time, id, anchor, mode, by, answer}` (`id`
-  and `anchor` null, `mode` "unknown" for an unknown question).
+  and `anchor` null, `mode` "unknown" for an unknown question; A7 adds
+  `label` and `fields` for an answer sent from a panel answer).
 
 **The Question tab** (`ui/question_view.py`). While an operator question
 waits, the middle zone gains a third tab, *Question*, shown and focused (the
@@ -1060,8 +1063,10 @@ The window is never blocked. The tab goes when no question waits - answered,
 withdrawn, the job ended or Cancel - and the tab shown before comes back if
 the operator was still on it; the answer field's focus goes to the tab bar,
 never down the focus chain into the Engine tab's form. The answer area is replaceable
-(`set_answer_area`) and `evidence_tabs` takes more tabs: the next session's
-panel needs neither the reader nor the runner changed. The action list marks
+(`set_answer_area`) and `evidence_tabs` takes more tabs. (A7's panel, §25,
+needed the runner changed in two places only, as its brief allowed: the
+record's label and fields, the action's input keys for the prompts file.)
+The action list marks
 a driven action `[questions]` instead of `[console]`.
 
 **Failure and stop.** On a non-zero exit (not a cancel) the job's failure
@@ -1098,3 +1103,169 @@ Code: `core/manifest.py` (the key, its rules, `Engine.prompts_path`),
 box), `ui/progress_display.py` (`set_waiting`), `ui/engine_panel.py` (the
 label), `ui/settings.py`, `ui/settings_dialog.py`. The `_demo` engine's
 `ask` action shows every case.
+## 25. Amendment A7 (2026-11-26) — the prompt panel
+
+**Problem.** After A6 every question the studio does not answer by itself is
+one free line: the operator types the engine's answer grammar by heart, a
+typo can crash an engine whose question is unguarded, and the evidence for a
+decision (figures, tables) is somewhere in the run folder - or in an earlier
+run's, for a stage reused by a redo.
+
+**Decision (spec `docs/specs/engine-geohazard-v2.md` §2.2; gap analysis
+§10.2 rows "Generic prompt panel", "K table ... prepared by the adapter",
+"Input check dialog"; session V11).** The keys A6 reserved get their meaning:
+a prompts entry can give its question typed answers, a header, a layout,
+evidence and a row fill. The shell learns no engine word: every text, every
+answer and every file comes from the engine's prompts file and its own
+evidence command. A prompts file without the new keys behaves exactly as
+after A6.
+
+**The keys** (on a `check` or `decision` entry; refused on an `auto` entry and
+at the top level - "belongs on an entry"), each refusal naming the file, the
+entry and the key (`core/prompt_panel.py`):
+
+```json
+{"id": "review", "anchor": "Model review", "mode": "decision",
+ "answers": [
+   {"label": "Refit with N", "template": "k {n}", "terminal": false,
+    "fields": [{"key": "n", "label": "N", "type": "int", "min": 2, "max": 9}]},
+   {"label": "Undo", "template": "u", "terminal": false, "enabled_when": "u = undo"},
+   {"label": "Adopt", "template": "{method} {k}", "terminal": true,
+    "fields": [{"key": "method", "label": "Method", "type": "choice", "choices": ["ward", "kmeans"]},
+               {"key": "k", "label": "K", "type": "int", "min": 2, "max": 9}]},
+   {"label": "Accept the model shown", "template": "accept", "terminal": true}],
+ "header": "The model shown has K = {k}", "header_regex": "Model review \\(K = (?P<k>\\d+)\\)",
+ "layout": "decision",
+ "evidence": {"figures": ["model/*.png"], "tables": ["model/*.csv"], "records": ["model/*.json"]},
+ "evidence_command": "{python} adapter.py evidence --prompt {prompt_id} --out {evidence_dir}",
+ "row_fill": [{"file": "k_table.csv", "answer": "Adopt", "map": {"method": "method", "K": "k"}}],
+ "free_text": true}
+```
+
+* `answers`: label (unique), template (one line; `{key}` placeholders, each
+  a field and each field used; `{{` `}}` for braces; "" = the engine's
+  Enter), fields, `terminal` (required: false = the same question comes
+  back), `enabled_when` (offered only when the question line contains it),
+  `proposal` (at most one: the engine's own proposal).
+* Fields: `int` and `float` (inclusive `min` / `max`; a float may make a bound
+  exclusive with `min_exclusive` / `max_exclusive`), `choice` (`choices`),
+  `text` (one non-blank line), `int_list` (distinct integers split by
+  `separator`, default ","; `min_items`). No field has a default. An int is
+  `[+-]digits`, a float a decimal or scientific literal and finite; int,
+  float and text are sent as typed, an int_list as its items joined by the
+  separator; the record keeps typed values.
+* `header` + `header_regex` (named groups) - re.search on the question line;
+  no match, no header (never an error).
+* `layout` `check` | `decision`, by default the mode.
+* `evidence` globs relative to the run folder with the A8 rules.
+* `evidence_command` - the A11 placeholders (`{python}`, `{action}`,
+  `{run_dir}`, `{params_file}`, `{input:<key>}`) plus `{prompt_id}` and
+  `{evidence_dir}` (`<run_dir>/_evidence/<prompt_id>`); it uses
+  `{evidence_dir}` or `{run_dir}`; the entry's id must be a safe folder
+  name.
+* `row_fill` - a table file name, an answer label, column -> field key.
+* `free_text` (default true): false removes "Other answer..." - for a
+  question whose bad text would crash the engine; refused without answers.
+
+**The panel** (`ui/prompt_panel.py`; the Question tab keeps A6's answer area
+for every other question - an entry without answers, an unknown question -
+and shows the panel in its own slot):
+
+* the header (from the question line), then one row per answer the line
+  offers: its button and its fields inline, empty at first, validated as the
+  operator types (an invalid field is tinted with the reason as tooltip; the
+  button stays disabled until every field of it is valid);
+* pressing a button CHOOSES the answer: "Will send: <text>" ("(Enter)" for
+  an empty text) beside [Send]; nothing reaches the engine before Send, or
+  Enter with an answer chosen;
+* the `check` layout is the one exception: its proposal (bold) is sent by
+  Enter when nothing is chosen - unless the focus is in another answer's
+  field or the free line;
+* the `decision` layout has no default and **pre-selects nothing**, by
+  construction: no field has a default (lists open with no item, a passing
+  mouse wheel changes nothing), no Qt default or auto-default button exists
+  anywhere (one key handler decides Enter), nothing is chosen on show or
+  refresh, the focus goes to the panel itself, and a table row is never
+  selected for the operator (only the operator's own selection fills
+  fields);
+* "Other answer..." (collapsed): the free line, chosen like an answer, one
+  line, sent exactly as typed, recorded as in A6;
+* author texts are shown as written (plain text; "&" never a shortcut).
+
+**Evidence** (`core/evidence.py`, `ui/evidence_area.py`), as tabs after
+*Context*: first the tabs the command writes, then one tab per file the
+globs match (figures, then tables, then records, each glob's files sorted;
+a file shown once; nothing under `_evidence/`; at most 30). A tab reads its files only
+when first shown, with the A9 viewers: one file - one viewer; exactly two
+figures - side by side when the tab is wide enough (each at least 320 px and
+the viewers' own minimum), otherwise a list and one figure, both kept;
+other tabs - a list and one viewer. Tables sort and select one row; a table
+or text file over 50 MB is never read, nor is a point cloud. The command's
+notes, a failure, a timeout or a row_fill problem show as lines under the
+tabs.
+
+**The evidence command** (`ui/evidence_command.py`) runs when a question of
+its entry is shown and again each time it comes back after an answer, with
+the A11 rules and constants (60 s, the tree killed, stdin closed, never
+blocking) but in its own class: its folder is the run's, so it never creates
+a scratch folder, writes params or removes anything. Before each start the
+shell makes `<run_dir>/_evidence/<prompt_id>/` and deletes only the
+`evidence.json` and `adapter_error.txt` an earlier round left there (a file
+that cannot be deleted: one line, no start). The contract:
+
+```json
+{"tabs": [{"label": "Model figures", "files": ["C:/.../model/criteria.png", "stereonet.png"]},
+          {"label": "K table", "files": ["k_table.csv"]}],
+ "notes": ["Round 1: the model shown is ward, K = 3."]}
+```
+
+both keys optional; a path absolute or relative to that folder (this is how
+an earlier, reused run's files are shown); 1 to 20 files per tab, at most 30
+tabs; read strictly (UTF-8, 4 MB, strict JSON); a failure's first line is
+taken from an `adapter_error.txt` in `{evidence_dir}`. The command writes
+nothing into `{run_dir}` itself: `adapter_error.txt`, `adapter_cancelled.txt`
+and `outputs.json` there belong to the run. One command at a time: a newer
+request waits for the older one's end; an answer sent cancels a running
+command; the job ending or the window closing stops it. A question withdrawn
+(the engine went on) that comes back as the same question keeps its panel,
+its evidence tabs and their command's result - nothing is run again.
+
+**Row fill.** The operator's row selection in a table whose file name a
+`row_fill` names (a click or the arrow keys - a focus-in selects nothing)
+puts the row's whole values, by column name, into the fields of that answer:
+it never chooses the answer and never sends. A missing column or a value a
+list does not have is one line.
+
+**The loop.** The window decides what follows an answer once the send has
+returned. A panel answer that is not terminal keeps the Question tab: the
+focus moves to the tab bar, the panel is disabled with "Waiting for the
+engine...", the progress display goes back to normal - until the question
+comes back as a fresh panel (choice and fields cleared, header and offered
+answers from the new line, context replaced, evidence re-listed, the command
+run again; the tab the operator was on is kept) or another question
+arrives. A terminal answer closes as in A6, and so does a question withdrawn
+while sending (nothing was sent). The job ending or Cancel while waiting
+removes the tab. `terminal: false` is safe only when the engine always asks
+the same entry again, asks another known question or stops.
+
+**Records.** `prompt_log.jsonl` gains, for an answer sent from a panel
+answer, its `"label"` and typed `"fields"`; free text and automatic answers
+are recorded as in A6. (`JobRunner.answer` gained a `record` argument and
+the prompts file is loaded with the action's input keys - the runner changes
+this amendment needed.)
+
+**Width.** A question of an entry that uses the panel's keys gets the
+Results tab's room the first time (two thirds of the width; its sizes kept
+apart from a V10-style question's, which keeps the sizes as before).
+
+**Not checked by the panel:** an answer whose validity depends on the data
+(a K that is not valid, a set id that does not exist, an option the context
+offers) - `enabled_when` sees the question line only and bounds are static;
+the engine's own re-ask guards those, and a `row_fill` from the engine's own
+table gives valid pairs.
+
+Code: `core/prompt_panel.py`, `core/prompts.py`, `core/evidence.py`,
+`core/manifest.py` (`render_prompt_command`), `core/progress.py` (the glob
+rules), `ui/prompt_panel.py`, `ui/evidence_area.py`,
+`ui/evidence_command.py`, `ui/question_view.py`, `ui/main_window.py`,
+`ui/job_runner.py`. The `_demo` engine's `ask` action shows every key.

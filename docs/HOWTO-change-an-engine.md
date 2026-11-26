@@ -403,3 +403,96 @@ The `_demo` engine's `ask` action is a working example: its
 `prompts_ask.json` answers one question itself, a second when "Accept input
 proposals" is ticked, shows a decision and a question no entry knows, and
 its mode `refuse` shows the failure text.
+
+## Giving a question buttons and evidence (amendment A7, 2026-11-26)
+
+A question the operator answers (mode `check` or `decision`) can offer its
+answers as buttons with typed fields, show which item it is about, and show
+the figures and tables the operator needs - all from keys on its entry in
+the prompts file. The operator never has to know your answer grammar, and a
+value your engine cannot read cannot be sent.
+
+**`answers`** - one button per answer; `{key}` in the template is a field:
+
+```json
+"answers": [
+  {"label": "Refit with N", "template": "k {n}", "terminal": false,
+   "fields": [{"key": "n", "label": "N", "type": "int", "min": 2, "max": 9}]},
+  {"label": "Adopt", "template": "{method} {k}", "terminal": true,
+   "fields": [{"key": "method", "label": "Method", "type": "choice", "choices": ["ward", "kmeans"]},
+              {"key": "k", "label": "K", "type": "int", "min": 2, "max": 9}]},
+  {"label": "Undo", "template": "u", "terminal": false, "enabled_when": "u = undo"},
+  {"label": "Keep the proposal", "template": "", "terminal": true, "proposal": true}]
+```
+
+Field types: `int`, `float` (`min` / `max`, inclusive; `"min_exclusive":
+true` / `"max_exclusive": true` for "strictly"), `choice` (`choices`),
+`text`, `int_list` (`"separator": ","`, `"min_items": 2`; each value once).
+Pressing a button shows "Will send: ..." and only Send sends - except in the
+`check` layout, where Enter sends the proposal at once. `terminal: false`
+means your engine will ask the same question again (the panel waits for it,
+then shows a fresh copy): use it only when the engine always asks again,
+asks another known question, or stops. `enabled_when` offers the answer
+only when the question line contains that text.
+
+**`header` / `header_regex`** - which item the question is about, from the
+question line:
+
+```json
+"header": "Set {set}: the engine proposes {value} m",
+"header_regex": "Set (?P<set>\\d+): use the proposed spacing (?P<value>[0-9.]+) m"
+```
+
+**`layout`** - `"check"` (compact; Enter sends the proposal) or `"decision"`
+(nothing pre-selected, ever); by default the entry's mode.
+
+**`free_text`** - `false` removes the "Other answer..." free line. Use it on a
+question your engine reads without a guard (`float(input())`): then only a
+valid typed value can be sent.
+
+**`evidence`** - files in the run folder, one tab each (`**` allowed, as for
+progress files):
+
+```json
+"evidence": {"figures": ["**/stereonet_*.png"], "tables": ["model/*.csv"], "records": ["model/*.json"]}
+```
+
+**`evidence_command`** - your own command builds evidence while the question
+waits (a table computed from your CSVs, files of an earlier run reused by a
+redo):
+
+```json
+"evidence_command": "{python} adapter.py evidence --prompt {prompt_id} --out {evidence_dir}"
+```
+
+It runs when the question is shown and each time it comes back, and writes
+`evidence.json` into `{evidence_dir}` (made for it):
+
+```json
+{"tabs": [{"label": "Model figures", "files": ["C:/runs/r1/model/criteria.png", "stereonet.png"]},
+          {"label": "K table", "files": ["k_table.csv"]}],
+ "notes": ["Round 1: the model shown is ward, K = 3."]}
+```
+
+A path is absolute or relative to `{evidence_dir}`; a tab of exactly two
+figures shows them side by side. Exit 0 once evidence.json is written; on a
+problem exit non-zero and say why in `adapter_error.txt` in
+`{evidence_dir}` - never in `{run_dir}` itself, whose `adapter_error.txt`,
+`adapter_cancelled.txt` and `outputs.json` decide the run's result. It may
+take 60 s.
+
+**`row_fill`** - selecting a row in one of those tables fills an answer's
+fields (it never sends):
+
+```json
+"row_fill": [{"file": "k_table.csv", "answer": "Adopt", "map": {"method": "method", "K": "k"}}]
+```
+
+What the panel cannot check: a value whose validity depends on your data (a
+K that is not valid, a set that does not exist). Your engine's own re-ask
+guards those - and a `row_fill` from your own table gives the operator valid
+pairs. Every answer sent from a button is recorded in
+`<run_dir>/prompt_log.jsonl` with its label and field values.
+
+The `_demo` engine's `ask` action uses every key: `engines/_demo/prompts_ask.json`
+and the `evidence` command in `demo_engine.py`.
