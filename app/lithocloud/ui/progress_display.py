@@ -131,6 +131,7 @@ class ProgressDisplay(QWidget):
         previous job's state). Never raises."""
         self._timer.stop()
         if self._reader is None:
+            self._waiting = None            # A6: a waiting text ends with the job
             self._clear()
             self.setVisible(False)
             return ""
@@ -165,8 +166,12 @@ class ProgressDisplay(QWidget):
 
     def set_waiting(self, text: str | None) -> None:
         """While *text* is set, it replaces the bar (a waiting question);
-        None brings the bar back."""
+        None brings the bar back. A job without a progress block (the display
+        not started) shows the waiting text alone, and nothing after None
+        (amendment A6)."""
         self._waiting = text or None
+        if self._spec is None:
+            self.setVisible(self._waiting is not None)
         self._safe_render(self.snapshot())
 
     def waiting_text(self) -> str | None:

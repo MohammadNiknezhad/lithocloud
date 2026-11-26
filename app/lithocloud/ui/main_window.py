@@ -4,6 +4,12 @@ PROJECT (results by run) | ENGINE PANEL (form + run) / RESULTS (tabs) | JOBS (lo
 
 Amendment A9 (2026-11-24): the middle zone holds two tabs, *Engine* and
 *Results*; double-clicking a result (or Enter) opens it in *Results*.
+
+Amendment A6 (2026-11-26): while a driven run waits on a question for the
+operator, a third tab, *Question*, is shown and focused (the window asks for
+attention) and the progress display reads "Waiting for your answer — <title>";
+the tab goes away when no question waits. A failed driven run's message is
+shown unchanged under the log.
 """
 
 from __future__ import annotations
@@ -11,7 +17,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMainWindow, QMessageBox, QSplitter, QTabWidget, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QMessageBox,
+    QSplitter,
+    QTabWidget,
+    QWidget,
+)
 
 from lithocloud.core import (
     Artifact,
@@ -28,11 +41,16 @@ from .artifact_tree import ArtifactTree
 from .engine_panel import EnginePanel
 from .job_panel import JobPanel
 from .job_runner import JobRequest, JobRunner
+from .question_view import QuestionView
 from .results_view import ResultsView
 from .settings_dialog import SettingsDialog
 
 #: The repo root (…/LithoCloud), where engines/ lives.
 REPO_ROOT = Path(__file__).resolve().parents[3]
+#: A6: the middle zone's tab of a waiting question
+QUESTION_TAB = "Question"
+#: A6: what the progress display reads while a question waits (+ its title)
+WAITING_PREFIX = "Waiting for your answer — "
 
 
 class MainWindow(QMainWindow):
@@ -60,6 +78,10 @@ class MainWindow(QMainWindow):
         self.center_tabs = QTabWidget(self)
         self.center_tabs.addTab(self.engine_panel, "Engine")
         self.center_tabs.addTab(self.results_view, "Results")
+        # A6: added as a third tab only while a question waits
+        self.question_view = QuestionView(self)
+        self.question_view.setVisible(False)
+        self._tab_before_question: QWidget | None = None
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.addWidget(self.tree)
@@ -89,6 +111,11 @@ class MainWindow(QMainWindow):
         self.runner.job_log.connect(self.job_panel.append_log)
         self.runner.job_started.connect(self._on_job_started)
         self.runner.job_finished.connect(self._on_job_finished)
+        # A6: a driven run's questions
+        self.runner.question_asked.connect(self._on_question_asked)
+        self.runner.question_closed.connect(self._on_question_closed)
+        self.question_view.answer_sent.connect(self._on_answer_sent)
+        self.question_view.cancel_requested.connect(self.runner.cancel_current)
 
         # amendment A5: the form remembers - one state file inside the
         # workspace, bound before the engines are shown so the first action
@@ -177,7 +204,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         """Closing the window closes the project: save the form on screen so
         unsaved edits are not lost (amendment A5), stop an engine command
-        still running (A11) and a result file still being read."""
+        still running (A11) and a result file still being read. A driven run
+        is stopped and recorded CANCELLED (A6): nothing could answer it."""
+        self.runner.shutdown()
         self.engine_panel.shutdown()
         self.engine_panel.save_form_state()
         self.results_view.clear()
@@ -200,7 +229,54 @@ class MainWindow(QMainWindow):
             progress=job.request.action.progress,
         )
 
-    def _on_job_finished(self, _job, _exit_code: int, _ok: bool) -> None:
+    def _on_job_finished(self, job, _exit_code: int, _ok: bool) -> None:
         self.job_panel.job_finished()
+        self.question_view.discard_draft()          # A6
+        # A6: a failed driven run's message, unchanged (None for every other job)
+        failure = getattr(job, "failure_text", None)
+        if failure:
+            self.job_panel.show_failure(failure)
         self.job_panel.refresh_history(self.project.workspace_path)
         self.refresh_artifacts()
+
+    # -- A6: questions of a driven run ---------------------------------------- #
+
+    def _on_question_asked(self, _job, question) -> None:
+        """Show the Question tab, focus it, ask for attention."""
+        self.question_view.show_question(question)
+        index = self.center_tabs.indexOf(self.question_view)
+        if index < 0:
+            self._tab_before_question = self.center_tabs.currentWidget()
+            index = self.center_tabs.addTab(self.question_view, QUESTION_TAB)
+        self.center_tabs.setCurrentIndex(index)
+        self.question_view.focus_answer()
+        self.job_panel.progress_display.set_waiting(WAITING_PREFIX + question.title)
+        QApplication.alert(self)
+
+    def _on_question_closed(self, _job) -> None:
+        """No question waits: the tab goes; the tab shown before it comes
+        back if the operator was still on the Question tab."""
+        index = self.center_tabs.indexOf(self.question_view)
+        if index >= 0:
+            back = self._tab_before_question
+            if (
+                self.center_tabs.currentIndex() == index
+                and back is not None
+                and self.center_tabs.indexOf(back) >= 0
+            ):
+                self.center_tabs.setCurrentWidget(back)
+            self.center_tabs.removeTab(index)
+        self._tab_before_question = None
+        self.question_view.clear()
+        self.job_panel.progress_display.set_waiting(None)
+
+    def _on_answer_sent(self, question, text: str) -> None:
+        if self.runner.answer(question, text):
+            self.question_view.answer_accepted()
+        elif question.same(self.question_view.question()):
+            # still waiting, so the text was refused: it holds a line break
+            self.question_view.show_message(
+                "Not sent - an answer is one line (the engine would read the rest as "
+                "the answer to its next question)."
+            )
+        # otherwise the question no longer waits and its tab has gone

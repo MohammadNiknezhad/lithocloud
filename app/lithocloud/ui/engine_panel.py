@@ -1227,13 +1227,19 @@ class EnginePanel(QWidget):
         self._action_combo.clear()
         if engine is not None:
             for action in engine.actions:
-                label = action.label
-                if action.interactive:
-                    label += "  [console]"
-                self._action_combo.addItem(label)
+                self._action_combo.addItem(self._action_label(action))
         self._action_combo.blockSignals(False)
         self._action_combo.setCurrentIndex(0 if engine and engine.actions else -1)
         self._rebuild_detail()
+
+    @staticmethod
+    def _action_label(action) -> str:
+        """The action's label in the list: an interactive action is marked
+        '[console]' (its own console window), or '[questions]' when it runs
+        driven - its questions answered in the studio (amendment A6)."""
+        if not action.interactive:
+            return action.label
+        return action.label + ("  [questions]" if action.prompts else "  [console]")
 
     def _on_action_changed(self, _index: int) -> None:
         self._rebuild_detail()

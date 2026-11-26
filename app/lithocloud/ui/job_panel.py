@@ -4,6 +4,10 @@ Amendment A8 (2026-11-24): for a job whose action declares a ``progress:``
 block, a progress display (``progress_display.py``) sits under the status
 line while the job runs; when the job ends it goes away and its last state
 stays readable in the history row's tooltip for the rest of the session.
+
+Amendment A6 (2026-11-26): when a driven job fails, the engine's message -
+``adapter_error.txt`` or the stderr it wrote - is shown unchanged, monospace,
+in a box under the log until the next job starts.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QTimer, Signal
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -62,12 +67,23 @@ class JobPanel(QWidget):
         #: run folder name -> its last progress state, this session only
         self._last_progress: dict[str, str] = {}
 
+        # A6: a failed driven job's message, unchanged - hidden otherwise
+        self._failure_label = QLabel("The engine's message (unchanged):", self)
+        self._failure = QPlainTextEdit(self)
+        self._failure.setReadOnly(True)
+        self._failure.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._failure.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self._failure_label.setVisible(False)
+        self._failure.setVisible(False)
+
         live = QWidget(self)
         live_layout = QVBoxLayout(live)
         live_layout.setContentsMargins(0, 0, 0, 0)
         live_layout.addLayout(status_row)
         live_layout.addWidget(self._progress)
-        live_layout.addWidget(self._log)
+        live_layout.addWidget(self._log, 2)
+        live_layout.addWidget(self._failure_label)
+        live_layout.addWidget(self._failure, 1)
 
         # --- history tab ---
         self._history = QTreeWidget(self)
@@ -102,6 +118,7 @@ class JobPanel(QWidget):
     ) -> None:
         self._elapsed.restart()
         self._ticker.start()
+        self.show_failure(None)
         self._cancel.setEnabled(True)
         self._set_status(name, queued)
         self._tabs.setCurrentIndex(0)
@@ -124,6 +141,20 @@ class JobPanel(QWidget):
 
     def append_log(self, line: str) -> None:
         self._log.appendPlainText(line)
+
+    def show_failure(self, text: str | None) -> None:
+        """A6: show a failed driven job's message as written (plain text,
+        monospace); None or '' hides the box."""
+        if text:
+            self._failure.setPlainText(text)
+        else:
+            self._failure.clear()
+        self._failure_label.setVisible(bool(text))
+        self._failure.setVisible(bool(text))
+
+    def failure_text(self) -> str | None:
+        """A6: the message the box shows, or None when it is hidden."""
+        return self._failure.toPlainText() if not self._failure.isHidden() else None
 
     def clear_log(self) -> None:
         self._log.clear()
