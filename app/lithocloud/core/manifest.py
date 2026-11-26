@@ -29,6 +29,11 @@ in ``docs/examples/``::
                                       # config file back into form values
                                       # (both amendment A11, 2026-11-25;
                                       # core/engine_check.py)
+        prompts: str                  # optional, interactive actions only:
+                                      # a prompts file relative to the
+                                      # engine folder - the action runs
+                                      # DRIVEN over pipes (amendment A6,
+                                      # 2026-11-26; core/prompts.py)
     run:
       command: str          # template; see FIXED_PLACEHOLDERS
       cwd: str              # relative to the engine folder
@@ -193,6 +198,10 @@ ENGINE_SCHEMA: dict[str, Any] = {
                     # placeholder rules are in _check_action_commands.
                     "preflight": {"type": "string", "minLength": 1},
                     "import_config": {"type": "string", "minLength": 1},
+                    # A6 (2026-11-26): the prompts file of a driven action,
+                    # relative to the engine folder; its contents are
+                    # core/prompts.py's (read when the action runs driven).
+                    "prompts": {"type": "string", "minLength": 1},
                 },
             },
         },
@@ -296,6 +305,9 @@ class Action:
     #: A11: the command template that reads a config file back into form
     #: values, or None - no Import... button
     import_config: str | None = None
+    #: A6: the prompts file (relative to the engine folder) of an interactive
+    #: action that runs DRIVEN over pipes, or None - a console window, as before
+    prompts: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "Action":
@@ -315,6 +327,7 @@ class Action:
             ),
             preflight=data.get("preflight"),
             import_config=data.get("import_config"),
+            prompts=data.get("prompts"),
         )
 
     def input(self, key: str) -> IOSpec:
@@ -392,6 +405,15 @@ class Engine:
         if not act.presets:
             return None
         return (self.path / act.presets).resolve()
+
+    def prompts_path(self, action: "Action | str") -> Path | None:
+        """Absolute path of the action's prompts file, or ``None`` if it has
+        none (amendment A6). Validating it is
+        :func:`lithocloud.core.prompts.load_prompts`'s job."""
+        act = self.action(action) if isinstance(action, str) else action
+        if not act.prompts:
+            return None
+        return (self.path / act.prompts).resolve()
 
     def working_dir(self) -> Path:
         """Absolute working directory for the subprocess (may be a sibling repo)."""
@@ -608,8 +630,33 @@ def _check_semantics(engine: Engine, path: Path) -> None:
                     _check_output_texts(action, slot, prefix)
 
         _check_action_commands(action, prefix)
+        _check_action_prompts(action, prefix)
 
     _check_command_template(engine, prefix)
+
+
+def _check_action_prompts(action: Action, prefix: str) -> None:
+    """Amendment A6: ``prompts`` belongs to an interactive action (it is
+    what makes the action run driven instead of in a console window) and
+    names a file inside the engine folder. The file itself is read and
+    validated when the action runs driven (core/prompts.py)."""
+    if action.prompts is None:
+        return
+    where = prefix + "action {0!r}: prompts: ".format(action.id)
+    if not action.interactive:
+        raise ManifestError(
+            where + "only an interactive action can be driven - set 'interactive: true' "
+            "or remove 'prompts'"
+        )
+    text = action.prompts.strip()
+    rel = Path(text)
+    # as for 'icon': Path.is_absolute() is False for '/x' on Windows
+    rooted = rel.is_absolute() or text[:1] in ("/", "\\")
+    if not text or rooted or ".." in rel.parts:
+        raise ManifestError(
+            where + "{0!r} must be a path relative to the engine folder, inside it (no "
+            "absolute path, no '..')".format(action.prompts)
+        )
 
 
 def template_placeholders(template: str) -> set[str]:

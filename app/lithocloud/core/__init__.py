@@ -18,6 +18,7 @@ results    an artifact's output slot, label and caption; runs with their
 progress   an action's progress block and the reader of the engine's file (A8)
 engine_check the engine's check before a run and its reader of a config file:
            scratch folders and the two answer files (A11)
+prompts    the prompts file of a driven action (A6)
 """
 
 from .artifacts import (
@@ -100,6 +101,16 @@ from .presets import (
     parse_presets,
 )
 from .project import Project, ProjectError, create_project, load_project, save_project
+from .prompts import (
+    PROMPT_MODES,
+    PROMPTS_SCHEMA_VERSION,
+    AutoIf,
+    PromptEntry,
+    PromptsError,
+    PromptSpec,
+    load_prompts,
+    parse_prompts,
+)
 from .progress import (
     PROGRESS_SLOTS,
     ProgressError,
@@ -216,6 +227,15 @@ __all__ = [
     "ProgressSpec",
     "find_progress_file",
     "read_snapshot",
+    # prompts (A6)
+    "PROMPT_MODES",
+    "PROMPTS_SCHEMA_VERSION",
+    "AutoIf",
+    "PromptEntry",
+    "PromptSpec",
+    "PromptsError",
+    "load_prompts",
+    "parse_prompts",
     # results (A9)
     "ResultEntry",
     "RunGroup",
