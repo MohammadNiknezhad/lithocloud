@@ -24,7 +24,7 @@ NOTE = "Type a short note and press Enter: "
 
 CASES = (
     "flow", "refuse", "adapter_error", "engine_cancel", "wait", "ask_then_exit", "crash",
-    "chunks", "goes_on", "quiet", "reask", "split_prompt",
+    "chunks", "goes_on", "quiet", "reask", "split_prompt", "mixed_stderr",
 )
 
 #: the refusal's text on stderr, as the engine writes it (indented lines kept)
@@ -148,6 +148,12 @@ def main():
         (out / "answers.json").write_text(json.dumps({"grid": answer}), encoding="utf-8")
         (out / "outputs.json").write_text(json.dumps({"answers": ["answers.json"]}), encoding="utf-8")
         return 0
+    if case == "mixed_stderr":
+        # the engine's UTF-8 line, then a line a native tool writes in cp1252
+        print("engine: cannot read C:/donn\u00e9es/scan \u2014 2.0 \u00b0", file=sys.stderr, flush=True)
+        sys.stderr.buffer.write("tool: Datei Gr\u00f6\u00dfe ung\u00fcltig\r\n".encode("cp1252"))
+        sys.stderr.buffer.flush()
+        return 1
     if case == "reask":
         # rejects every answer but "y" and asks again
         while ask(GRID) != "y":

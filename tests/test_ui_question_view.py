@@ -151,6 +151,27 @@ def test_what_was_typed_stays_for_the_same_question_coming_back(view: QuestionVi
     assert view.answer_area.edit.text() == ""
 
 
+def test_a_draft_never_reaches_a_different_question(view: QuestionView) -> None:
+    view.show_question(question(None, "Name? ", serial=1))
+    view.answer_area.edit.setText("Ada")
+    view.clear()
+    view.show_question(question(None, "Age? ", serial=2))           # another unknown question
+    assert view.answer_area.edit.text() == ""
+    view.show_question(question(FACE_ENTRY, "Which set is the face? [1/2] ", serial=3))
+    view.answer_area.edit.setText("2")
+    view.clear()
+    view.show_question(question(FACE_ENTRY, "Which set is the face? [1/2/3] ", serial=4))
+    assert view.answer_area.edit.text() == ""                      # same entry, another line
+
+
+def test_a_long_question_line_does_not_scroll_the_context_sideways(view: QuestionView) -> None:
+    lines = ["line {0}".format(i) for i in range(200)]
+    view.show_question(question(FACE_ENTRY, "x" * 600 + " Which set is the face? ", context=lines))
+    assert view.context_view.horizontalScrollBar().value() == 0
+    bar = view.context_view.verticalScrollBar()
+    assert bar.maximum() > 0 and bar.value() == bar.maximum()
+
+
 def test_without_a_question_nothing_is_sent(view: QuestionView) -> None:
     sent: list = []
     view.answer_sent.connect(lambda *args: sent.append(args))
@@ -212,12 +233,13 @@ def test_the_failure_box_shows_the_text_unchanged_and_monospace(qtbot) -> None:
     qtbot.addWidget(panel)
     panel.show()
     assert panel.failure_text() is None and panel._failure.isHidden()
-    panel.show_failure(REFUSAL + "\n")
+    panel.show_failure(REFUSAL + "\n", "2026-11-26_1200_fake_ask")
     assert panel.failure_text() == REFUSAL + "\n"
+    assert panel._failure_label.text() == "The engine's message (unchanged) - run 2026-11-26_1200_fake_ask:"
     assert not panel._failure.isHidden() and panel._failure.isReadOnly()
     assert is_monospace(panel._failure)
     panel.job_started("next", 0)
-    assert panel.failure_text() is None                          # the next job clears it
+    assert panel.failure_text() == REFUSAL + "\n"               # a queued job does not hide it
     panel.show_failure("")
     assert panel.failure_text() is None
 
@@ -310,6 +332,9 @@ def test_a_driven_run_through_the_main_window(qtbot, window: MainWindow, monkeyp
     first = window.question_view.question()
     QTest.keyClicks(window.question_view.answer_area.edit, "n")
     QTest.keyClick(window.question_view.answer_area.edit, Qt.Key.Key_Return)
+    # answered: at once no question waits - the bar text goes, so does the tab
+    assert display.waiting_text() is None
+    assert QUESTION_TAB not in tab_titles(window) or window.question_view.question() is not first
 
     # 2. the decision question
     qtbot.waitUntil(lambda: (window.question_view.question() or first).id == "face", timeout=TIMEOUT_MS)
@@ -347,13 +372,17 @@ def test_a_failed_driven_run_shows_its_message_under_the_log(qtbot, window: Main
     finished: list = []
     window.runner.job_finished.connect(lambda *args: finished.append(args))
     submit(window, case="refuse")
-    qtbot.waitUntil(lambda: bool(finished), timeout=TIMEOUT_MS)
-    assert window.job_panel.failure_text() == REFUSAL + "\n"
+    submit(window, action="background", case="quiet")            # queued behind it
+    qtbot.waitUntil(lambda: len(finished) == 2, timeout=TIMEOUT_MS)
+    failed = finished[0][0]
+    assert window.job_panel.failure_text() == REFUSAL + "\n"     # the queued run did not hide it
+    assert window.job_panel._failure_label.text().endswith("- run {0}:".format(failed.run_dir.name))
     assert "[stderr] fake: refused - the run cannot start:" in log_text(window)
     assert tab_titles(window) == ["Engine", "Results"]           # no question was ever shown
-    submit(window, case="quiet")
-    qtbot.waitUntil(lambda: len(finished) == 2, timeout=TIMEOUT_MS)
-    assert window.job_panel.failure_text() is None                # gone with the next job
+    engine = engine_of(window)
+    window._on_run_requested(JobRequest(engine, engine.action("ask"), params=defaults(case="quiet")))
+    assert window.job_panel.failure_text() is None                # the operator moved on
+    qtbot.waitUntil(lambda: len(finished) == 3, timeout=TIMEOUT_MS)
 
 
 def test_cancel_run_in_the_question_tab(qtbot, window: MainWindow) -> None:
@@ -415,6 +444,41 @@ def test_a_two_line_answer_is_refused_with_a_reason(qtbot, window: MainWindow) -
     window.question_view.answer_area.send_button.click()
     qtbot.waitUntil(lambda: bool(finished), timeout=TIMEOUT_MS)
     assert "fake: got 1" in log_text(window)
+
+
+def test_typing_ahead_after_an_answer_never_reaches_the_form(qtbot, window: MainWindow) -> None:
+    """The answer field's focus goes to the tab bar, not down the focus chain
+    into the Engine tab's form (review V10-UI-3)."""
+    finished: list = []
+    window.runner.job_finished.connect(lambda *args: finished.append(args))
+    window.center_tabs.setCurrentWidget(window.engine_panel)
+    before = window.engine_panel.form.values()
+    submit(window)
+    qtbot.waitUntil(lambda: window.question_view.question() is not None, timeout=TIMEOUT_MS)
+    QTest.keyClicks(window.question_view.answer_area.edit, "n")
+    QTest.keyClick(window.question_view.answer_area.edit, Qt.Key.Key_Return)
+    focused = window.focusWidget()
+    assert focused is window.center_tabs.tabBar()
+    QTest.keyClicks(focused, "cr ")                                 # typed before the next question
+    assert window.engine_panel.form.values() == before
+    window.runner.cancel_current()
+    qtbot.waitUntil(lambda: bool(finished), timeout=TIMEOUT_MS)
+
+
+def test_a_draft_typed_in_a_run_that_ended_is_gone_in_the_next(qtbot, window: MainWindow) -> None:
+    finished: list = []
+    window.runner.job_finished.connect(lambda *args: finished.append(args))
+    submit(window, case="wait")
+    qtbot.waitUntil(lambda: window.question_view.question() is not None, timeout=TIMEOUT_MS)
+    window.question_view.answer_area.edit.setText("9")             # typed, never sent
+    window.runner.cancel_current()
+    qtbot.waitUntil(lambda: bool(finished), timeout=TIMEOUT_MS)
+    submit(window, case="wait")
+    qtbot.waitUntil(lambda: window.question_view.question() is not None, timeout=TIMEOUT_MS)
+    assert window.question_view.question().id == "face"
+    assert window.question_view.answer_area.edit.text() == ""
+    window.runner.cancel_current()
+    qtbot.waitUntil(lambda: len(finished) == 2, timeout=TIMEOUT_MS)
 
 
 def _running(pid: int) -> bool:

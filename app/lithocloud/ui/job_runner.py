@@ -289,14 +289,19 @@ class Job(QObject):
 
     def stderr_text(self) -> str:
         """A6: the stderr a driven job kept (the newest STDERR_KEEP_BYTES,
-        cut at a line break), decoded once - UTF-8, else the locale's code
-        page (a tool that does not honour PYTHONIOENCODING); line ends
+        cut at a line break), decoded line by line - UTF-8, else the
+        locale's code page for that line only (a tool that does not honour
+        PYTHONIOENCODING must not garble the engine's own lines); line ends
         normalised to ``\\n``."""
         data = bytes(self._stderr_kept)
         if self._stderr_trimmed:
             cut = data.find(b"\n")
             data = data[cut + 1:] if cut >= 0 else data
-        return decode_output(data).replace("\r\n", "\n") if data else ""
+        if not data:
+            return ""
+        return "\n".join(
+            decode_output(line[:-1] if line.endswith(b"\r") else line) for line in data.split(b"\n")
+        )
 
     def _emit_finished(self, code: int) -> None:
         """Exactly once - QProcess can report both errorOccurred and finished."""
@@ -407,8 +412,10 @@ class Job(QObject):
         self.log_line.emit(
             "(driven - the engine's questions are answered here, not in a console window)"
         )
-        proc.start()
+        # the timer first: a program that cannot start ends the job inside
+        # start() (FailedToStart), and the end stops it
         timer.start()
+        proc.start()
 
     def _drain_stdout(self) -> None:
         if self._proc is None or self._reader is None:

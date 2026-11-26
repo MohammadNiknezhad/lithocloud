@@ -7,7 +7,8 @@ stays readable in the history row's tooltip for the rest of the session.
 
 Amendment A6 (2026-11-26): when a driven job fails, the engine's message -
 ``adapter_error.txt`` or the stderr it wrote - is shown unchanged, monospace,
-in a box under the log until the next job starts.
+in a box under the log, named by its run, until the operator starts another
+run (a run waiting in the queue does not hide it).
 """
 
 from __future__ import annotations
@@ -118,7 +119,6 @@ class JobPanel(QWidget):
     ) -> None:
         self._elapsed.restart()
         self._ticker.start()
-        self.show_failure(None)
         self._cancel.setEnabled(True)
         self._set_status(name, queued)
         self._tabs.setCurrentIndex(0)
@@ -142,11 +142,14 @@ class JobPanel(QWidget):
     def append_log(self, line: str) -> None:
         self._log.appendPlainText(line)
 
-    def show_failure(self, text: str | None) -> None:
+    def show_failure(self, text: str | None, run: str | None = None) -> None:
         """A6: show a failed driven job's message as written (plain text,
-        monospace); None or '' hides the box."""
+        monospace), naming its *run* folder; None or '' hides the box."""
         if text:
             self._failure.setPlainText(text)
+            self._failure_label.setText(
+                "The engine's message (unchanged){0}:".format(" - run " + run if run else "")
+            )
         else:
             self._failure.clear()
         self._failure_label.setVisible(bool(text))

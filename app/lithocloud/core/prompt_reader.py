@@ -11,7 +11,8 @@ Rules:
 * A line ends at ``"\\n"``, at ``"\\r\\n"`` (one break, also when the two
   arrive in different chunks) and at a bare ``"\\r"``. Completed lines go to
   the log. The TAIL is the text after the last line end. A line longer than
-  ``MAX_LINE`` characters goes to the log in pieces of that length.
+  ``MAX_LINE`` characters goes to the log in pieces of at most that length,
+  the tail keeping the newest half.
 * A question is an unterminated tail that has been quiet: when the tail is
   not empty and nothing arrived for ``settle_ms``, the first entry whose
   anchor is inside the tail is the question. When no anchor matches and
@@ -145,9 +146,14 @@ class LineSplitter:
 
     def _grow_tail(self, lines: list[str], text: str) -> None:
         self._tail += text
-        while len(self._tail) > self._max_line:
-            self._emit(lines, self._tail[: self._max_line], False)
-            self._tail = self._tail[self._max_line:]
+        if len(self._tail) > self._max_line:
+            # to the log in pieces of at most max_line; the tail keeps its
+            # newest half, so a question printed after a long run of text
+            # stays whole (a cut at a fixed place could split its anchor)
+            keep = self._max_line // 2
+            head, self._tail = self._tail[:-keep], self._tail[-keep:]
+            for start in range(0, len(head), self._max_line):
+                self._emit(lines, head[start:start + self._max_line], False)
 
     def _split(self, text: str) -> list[str]:
         lines: list[str] = []

@@ -35,6 +35,8 @@ def _demo_module():
 
 
 DEMO = _demo_module()
+#: every runner a test made, so a failed test leaves no engine waiting
+_RUNNERS: list = []
 
 
 @pytest.fixture(autouse=True)
@@ -43,6 +45,18 @@ def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     legacy = str(tmp_path / "legacy.ini")
     monkeypatch.setattr(settings, "_store", lambda: QSettings(ini, QSettings.Format.IniFormat))
     monkeypatch.setattr(settings, "_legacy_store", lambda: QSettings(legacy, QSettings.Format.IniFormat))
+
+
+@pytest.fixture(autouse=True)
+def no_engine_left_waiting():
+    yield
+    for runner in _RUNNERS:
+        job = runner.current
+        pid = job.pid() if job is not None and not job.done else None
+        if pid:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _RUNNERS.clear()
 
 
 def demo_copy(tmp_path: Path) -> Path:
@@ -100,6 +114,7 @@ class Run:
         self.qtbot = qtbot
         self.engine = load_manifest(root / "engines" / "_demo")
         self.runner = JobRunner(workspace)
+        _RUNNERS.append(self.runner)
         self.lines: list[str] = []
         self.asked: list = []
         self.results: list = []

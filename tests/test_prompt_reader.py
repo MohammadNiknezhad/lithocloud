@@ -94,17 +94,22 @@ def test_a_very_long_line_goes_to_the_log_in_pieces() -> None:
     long = "x" * 200_000
     lines = rd.feed((long + "\n").encode(), 0.0)
     assert MAX_LINE == 16_384 and all(len(line) <= MAX_LINE for line in lines)
-    assert "".join(lines) == long and len(lines) == -(-200_000 // MAX_LINE)
+    assert "".join(lines) == long
 
 
-def test_a_megabyte_without_a_line_break_keeps_the_question_findable() -> None:
+@pytest.mark.parametrize("size", [MAX_LINE - 5, 3 * MAX_LINE + 7, 1_000_003])
+def test_a_long_run_without_a_line_break_keeps_the_question_findable(size: int) -> None:
+    """Wherever the cut falls - even just before the question - the question
+    line stays whole in the tail."""
     rd = reader()
+    filler = b"y" * size
     pieces: list[str] = []
-    for _ in range(256):
-        pieces += rd.feed(b"y" * 4096, 0.0)
+    for start in range(0, size, 4093):
+        pieces += rd.feed(filler[start:start + 4093], 0.0)
     pieces += ask(rd, GRID, 0.0)
     assert len(rd.tail) <= MAX_LINE and rd.tail.endswith(GRID)
-    assert all(len(piece) == MAX_LINE for piece in pieces)
+    assert all(len(piece) <= MAX_LINE for piece in pieces)
+    assert "".join(pieces) + rd.tail == filler.decode() + GRID       # nothing lost
     question = rd.poll(0.8)
     assert question is not None and question.id == "grid"
 

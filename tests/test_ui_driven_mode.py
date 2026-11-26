@@ -6,6 +6,7 @@ failure text, cancel, and actions without prompts unchanged."""
 from __future__ import annotations
 
 import json
+import locale
 import subprocess
 from pathlib import Path
 
@@ -347,6 +348,27 @@ def test_a_crash_keeps_its_traceback_as_the_failure_text(harness: Harness) -> No
     assert job.failure_text.startswith("Traceback (most recent call last):")
     assert "RuntimeError: fake: injected crash" in job.failure_text
     assert any(line.startswith("[stderr] Traceback") for line in harness.lines)
+
+
+def test_the_failure_text_decodes_each_line_on_its_own(harness: Harness) -> None:
+    """A tool's cp1252 line must not garble the engine's UTF-8 line."""
+    job, code, _ok = harness.run(case="mixed_stderr")
+    assert code == 1
+    tool = "tool: Datei Gr\u00f6\u00dfe ung\u00fcltig".encode("cp1252").decode(
+        locale.getpreferredencoding(False) or "latin-1", errors="replace")
+    assert job.failure_text == "engine: cannot read C:/donn\u00e9es/scan \u2014 2.0 \u00b0\n" + tool + "\n"
+
+
+def test_a_program_that_cannot_start_ends_the_job_and_its_timer(harness: Harness) -> None:
+    text = (harness.folder / "engine.yaml").read_text(encoding="utf-8")
+    (harness.folder / "engine.yaml").write_text(
+        text.replace("{python} fake.py", "no-such-program-v10 fake.py"), encoding="utf-8")
+    harness.engine = load_manifest(harness.folder)
+    job, code, ok = harness.run(case="quiet")
+    assert (code, ok) == (-1, False) and job.driven and job.done
+    assert any("process failed to start" in line for line in harness.lines)
+    harness.qtbot.wait(150)
+    assert not job._timer.isActive()                    # nothing keeps polling
 
 
 def test_a_successful_run_has_no_failure_text(harness: Harness) -> None:

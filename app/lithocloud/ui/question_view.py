@@ -16,8 +16,9 @@ window shows this view as a third tab in the middle zone, *Question*:
 * [Cancel run].
 
 What the operator typed stays when the same question comes back after the
-engine went on without an answer (it is their own text, never a guess); it
-is cleared once an answer is sent, for another question, and when the job
+engine went on without an answer - the same entry (or both unknown), its
+line the same or continued; it is their own text, never a guess. It is
+cleared once an answer is sent, for any other question, and when the job
 ends.
 
 The view only shows and emits: ``answer_sent(question, text)`` and
@@ -99,9 +100,9 @@ class QuestionView(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._question: Question | None = None
-        #: the question the answer field's text was typed for: (entry id,) or
-        #: (None,) for an unknown one; None - nothing typed yet
-        self._draft_key: tuple[str | None] | None = None
+        #: the question the answer field's text was typed for (entry id, its
+        #: line); None - nothing typed for any question yet
+        self._draft_key: tuple[str | None, str] | None = None
 
         self.title_label = QLabel(self)
         title_font = QFont(self.title_label.font())
@@ -181,10 +182,18 @@ class QuestionView(QWidget):
         self.context_view.setPlainText(question.context_text)
         self._highlight_last_line()
         self.evidence_tabs.setCurrentIndex(0)
-        key = (question.id,)
-        if key != self._draft_key:
+        if not self._same_question(question):
             self._reset_answer()
-        self._draft_key = key
+        self._draft_key = (question.id, question.line)
+
+    def _same_question(self, question: Question) -> bool:
+        """The question whose answer was being typed, come back: the same
+        entry (or both unknown) and its line the same or continued (the
+        engine wrote the rest of it)."""
+        if self._draft_key is None:
+            return False
+        entry_id, line = self._draft_key
+        return question.id == entry_id and question.line.startswith(line)
 
     def answer_accepted(self) -> None:
         """The answer was sent: the next question starts empty."""
@@ -244,9 +253,12 @@ class QuestionView(QWidget):
         selection.format = fmt
         selection.cursor = cursor
         self.context_view.setExtraSelections([selection])
-        # scrolled to the end: the question is what the operator reads first
-        self.context_view.moveCursor(QTextCursor.MoveOperation.End)
+        # scrolled to the end, at the left: the question is what the operator
+        # reads first, from its start (a long line must not scroll the view
+        # sideways to its end)
+        self.context_view.setTextCursor(QTextCursor(document.lastBlock()))
         self.context_view.ensureCursorVisible()
+        self.context_view.horizontalScrollBar().setValue(0)
 
     def _on_submitted(self, text: str) -> None:
         if self._question is not None:

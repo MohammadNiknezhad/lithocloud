@@ -226,6 +226,7 @@ class MainWindow(QMainWindow):
         settings.set_last_browse_dir(self.project.workspace_path, folder)
 
     def _on_run_requested(self, request: JobRequest) -> None:
+        self.job_panel.show_failure(None)       # A6: the operator moves on
         self.runner.submit(request)
 
     def _on_job_started(self, job) -> None:
@@ -243,7 +244,7 @@ class MainWindow(QMainWindow):
         # A6: a failed driven run's message, unchanged (None for every other job)
         failure = getattr(job, "failure_text", None)
         if failure:
-            self.job_panel.show_failure(failure)
+            self.job_panel.show_failure(failure, job.run_dir.name)
         self.job_panel.refresh_history(self.project.workspace_path)
         self.refresh_artifacts()
 
@@ -266,6 +267,14 @@ class MainWindow(QMainWindow):
         back if the operator was still on the Question tab."""
         index = self.center_tabs.indexOf(self.question_view)
         if index >= 0:
+            # the answer field must not hand its focus down the window's focus
+            # chain - into the Engine tab's form, where typing ahead would
+            # change a run parameter: the tab bar takes it (review V10-UI-3)
+            focused = self.focusWidget()        # the window's own (also while inactive)
+            if focused is not None and (
+                focused is self.question_view or self.question_view.isAncestorOf(focused)
+            ):
+                self.center_tabs.tabBar().setFocus(Qt.FocusReason.OtherFocusReason)
             back = self._tab_before_question
             if (
                 self.center_tabs.currentIndex() == index
