@@ -140,18 +140,18 @@ def test_a_clean_form_is_ok_with_its_notes_and_the_bytes_a_run_writes(tmp_path: 
     raw = json.loads((out / adapter.PREFLIGHT_NAME).read_text(encoding="utf-8"))
     assert set(raw) == {"ok", "errors", "warnings", "notes", "config_file"}             # section 23, nothing else
     assert not (out / adapter.ERROR_NAME).exists()
-    # the config: the bytes a run started in its console window writes (Mohammad, 2026-11-26)
-    code, run_dir = run(tmp_path, monkeypatch, form(), terminal=True)
+    # the config: the bytes a DRIVEN run writes - the shell's pipes, no console (V12 item 4)
+    code, run_dir = run(tmp_path, monkeypatch, form(), terminal=False)
     assert code == 0
     sent = (run_dir / adapter.CONFIG_NAME).read_bytes()
     assert (out / adapter.CONFIG_NAME).read_bytes() == sent
     assert sent.decode("ascii")                                                       # ASCII JSON
-    assert json.loads(sent)["progress"] == {"console": "always"}
-    # a run started without a console (the shell's background runner) leaves out only that key
-    code, quiet = run(tmp_path, monkeypatch, form(), terminal=False, name="quiet")
-    config = json.loads(sent)
-    del config["progress"]
-    assert json.loads((quiet / adapter.CONFIG_NAME).read_bytes()) == config
+    assert "progress" not in json.loads(sent)
+    # with Settings' safety switch on the run is in a console window: only progress.console is added (last)
+    code, console = run(tmp_path, monkeypatch, form(), terminal=True, name="console")
+    config = json.loads((console / adapter.CONFIG_NAME).read_bytes())
+    assert list(config)[-1] == "progress" and config.pop("progress") == {"console": "always"}
+    assert config == json.loads(sent)
 
 
 def test_every_refusal_that_applies_is_listed_in_its_own_words(tmp_path: Path, monkeypatch) -> None:

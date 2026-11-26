@@ -288,7 +288,8 @@ def test_preview_export_import_gives_the_same_form_back(tmp_path: Path, monkeypa
     assert code == 0 and result.error is None and not result.refused, (result.error, result.problems)
     expected = spec_for("run").validate({key: value for key, value in params.items() if key != "preset"})
     assert applied(result) == expected
-    assert any("progress.console" in note for note in result.notes)            # the console key of a run: named
+    # V12 item 4: the preview's config is a driven run's - no progress.console, so nothing about it to name
+    assert not any("progress.console" in note for note in result.notes)
 
 
 @sibling

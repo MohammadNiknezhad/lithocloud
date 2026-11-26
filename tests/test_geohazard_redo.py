@@ -380,7 +380,7 @@ def test_same_reads_the_earlier_jobs_params_and_keeps_this_forms_options(tmp_pat
     for name in ("to_stage", "redo", "tag", "batch_yes", "register_labeled_cloud", "settings"):
         assert same[name] == form[name], name                              # this form's (decided 2026-11-23)
     assert set(adapter.this_form_fields()) == {"to_stage", "redo", "tag", "batch_yes", "settings",
-                                               "register_labeled_cloud"}
+                                               "register_labeled_cloud", "accept_input_proposals"}   # V12
 
 
 def test_same_prefers_form_values_json_written_since_v3(tmp_path: Path) -> None:

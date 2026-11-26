@@ -184,10 +184,12 @@ def test_the_generator_reproduces_the_committed_files_byte_for_byte(tmp_path: Pa
     assert (tmp_path / "report.md").read_text(encoding="utf-8").startswith("# geohazard form")
 
 
-def test_the_five_generated_files_are_the_ones_the_shell_and_the_adapter_read(engine) -> None:
+def test_the_six_generated_files_are_the_ones_the_shell_and_the_adapter_read(engine) -> None:
     read = {engine.params_path("run").name, engine.params_path("redo_stage").name,
-            engine.params_path("stereonets").name, PRESETS_FILE.name, adapter.TABLE_NAME}
-    assert len(generator.GENERATED) == 5 and set(generator.GENERATED) == read
+            engine.params_path("stereonets").name, PRESETS_FILE.name, adapter.TABLE_NAME,
+            engine.prompts_path("run").name}                             # V12: the questions of both run actions
+    assert engine.prompts_path("redo_stage") == engine.prompts_path("run")
+    assert len(generator.GENERATED) == 6 and set(generator.GENERATED) == read
     assert OVERLAY_FILE.name not in generator.GENERATED          # the overlay is an input, never an output
     assert generator.OVERLAY_FILE == OVERLAY_FILE
     assert generator.PIPELINE_DIR == PIPELINE_DIR                # the sibling checkout, beside this repo
@@ -200,7 +202,7 @@ def test_engine_yaml_states_the_generator_rule(engine) -> None:
     assert "edit the overlay (form_overlay.json), never the generated JSON" in head
     assert all(name in head for name in generator.GENERATED)
     assert "engine_interface.json" in head and generator.INTERFACE_SCHEMA in head
-    assert engine.version == "1.8.0"
+    assert engine.version == "1.9.0"
     source = [line for line in text.splitlines() if line.startswith("# source:")]
     assert len(source) == 1 and "../geohazard-pipeline at 53e43ff" in source[0]
     assert "dd806ff" not in text                                              # the pin of plug 1.3.2 is gone
@@ -214,7 +216,7 @@ def test_the_docstring_says_how_the_generator_is_invoked() -> None:
     assert "docs/engine_interface.json" in doc and generator.INTERFACE_SCHEMA in doc
     assert all(option in doc for option in ("--pipeline", "--overlay", "--out", "--report"))
     assert all(name in doc for name in generator.GENERATED)
-    assert "edit form_overlay.json, never the five generated files" in doc
+    assert "edit form_overlay.json, never the six generated files" in doc
     for refusal in ('whose schema is not "engine-interface-1"',                # the five refusals of the brief
                     "an overlay path the interface description does not know",
                     "an interface key with no placement",
@@ -343,7 +345,7 @@ def test_the_run_options_follow_the_command_line_of_the_interface() -> None:
     redo_form = {field["key"]: field for field in json.loads(builder.files()["params_redo.json"])["fields"]}
     plug_options = [name for name, option in OVERLAY["run_options"].items()
                     if "cli" not in option and not option.get("action")]
-    assert plug_options == ["register_labeled_cloud"]               # V2 item 5: the plug's own tick box
+    assert plug_options == ["accept_input_proposals", "register_labeled_cloud"]   # V2 item 5, V12 item 2b
     own_choices = [name for name, option in OVERLAY["run_options"].items() if "cli" not in option and option.get("action")]
     assert own_choices == ["settings"]                              # V3 item A1: a choice of the redo form only
     for name in own_choices:
@@ -357,7 +359,10 @@ def test_the_run_options_follow_the_command_line_of_the_interface() -> None:
         field = field_named(builder, name)
         assert (field["type"], field["default"]) == ("bool", False), name
         assert name not in {entry["field"] for entry in builder.table["run_options"].values()}
-        assert [spec["key"] for spec in builder.table["outputs"] if spec.get("only_when") == name] == ["labeled_cloud"]
+        named = [spec["key"] for spec in builder.table["outputs"] if spec.get("only_when") == name]
+        asked = [entry["id"] for entry in builder.prompts["prompts"] if entry.get("auto_if", {}).get("param") == name]
+        assert (named, asked) == {"register_labeled_cloud": (["labeled_cloud"], []), "accept_input_proposals": (
+            [], ["01.mapping_accept", "01.spacing", "02.crs_las_trust", "02.crs_magnitude_confirm"])}[name]
     for name, option in OVERLAY["run_options"].items():
         if "cli" not in option:
             continue
@@ -950,7 +955,7 @@ def test_an_unknown_or_missing_overlay_section_is_refused(inputs: Inputs) -> Non
     required = generator.OVERLAY_SECTIONS - {"schema", "interface_schema", "about"}
     assert required == {"defaults", "groups", "stage_of_block", "stage_rules", "presets", "run_options", "controls",
                         "keys", "launch", "outputs", "preflight", "progress_block",
-                        "record_columns", "commands", "import_config"}          # V9
+                        "record_columns", "commands", "import_config", "prompts"}          # V9, V12
     assert set(OVERLAY) == generator.OVERLAY_SECTIONS
     inputs.overlay["extras"] = {}
     inputs.refused("unknown section(s) ['extras']")
@@ -1511,6 +1516,9 @@ def test_the_only_numbers_typed_in_the_overlay() -> None:
             continue                                     # V9: the loader's bounds (decision 1)
         if trail[:2] == ("preflight", "path_limit") and trail[2] in ("limit", "error_at"):
             continue                                     # V9 item 5c: the brief's numbers
+        if trail[:2] == ("prompts", "entries") and trail[3] == "answers" and trail[5] == "fields" \
+                and trail[7] in ("min", "max", "min_items"):
+            continue                                     # V12: a typed field's static bounds (EI: 'two or more ids')
         stray.append((trail, value))
     assert stray == []
 
@@ -1781,7 +1789,8 @@ def test_every_field_label_in_the_overlay_has_at_most_28_characters() -> None:
     and the 'defaults' rule."""
     labels = [(trail, value) for trail, value in leaves(OVERLAY) if trail[-1] == "label"]
     of_fields = [(trail, value) for trail, value in labels
-                 if trail[0] in ("keys", "controls", "run_options", "record_columns")]     # V9: the column labels
+                 if trail[0] in ("keys", "controls", "run_options", "record_columns")      # V9: the column labels
+                 or trail[:2] == ("prompts", "entries")]       # V12: the questions' buttons and their fields
     assert len(of_fields) > len(OVERLAY["keys"]) // 2
     of_choices = [(trail, value) for trail, value in leaves(OVERLAY) if len(trail) > 1 and trail[-2] == "choice_labels"]
     assert {trail[:2] for trail, _value in of_choices} >= {("controls", "slope_face"), ("keys", "joint_sets.fit_on")}
@@ -1794,7 +1803,9 @@ def test_every_field_label_in_the_overlay_has_at_most_28_characters() -> None:
     assert others == {("defaults", "label")} | {("presets", "list", name, "label")
                                                  for name in OVERLAY["presets"]["list"]} \
         | {("outputs", "keys", key, "label") for key in OVERLAY["outputs"]["keys"]} \
-        | {("outputs", "adapter_keys", key, "label") for key in OVERLAY["outputs"]["adapter_keys"]}
+        | {("outputs", "adapter_keys", key, "label") for key in OVERLAY["outputs"]["adapter_keys"]} \
+        | {("prompts", "evidence", "points", name, "tabs", index, "label")      # V12: evidence tab names
+           for name, plan in OVERLAY["prompts"]["evidence"]["points"].items() for index in range(len(plan["tabs"]))}
     # the outputs' labels name results in the shell's list, not fields (40 characters, A9):
     # tests/test_geohazard_results.py
 
@@ -2047,6 +2058,12 @@ REQUIRED_EXAMPLES = {
     "commands.actions.*": lambda o: o["commands"]["actions"]["run"],
     "import_config": lambda o: o["import_config"],
     "import_config.legacy_switches": lambda o: o["import_config"]["legacy_switches"],
+    # session V12
+    "prompts": lambda o: o["prompts"],
+    "prompts.entries.*": lambda o: o["prompts"]["entries"]["01.mapping_accept"],
+    "prompts.entries.*.answers[*]": lambda o: o["prompts"]["entries"]["01.mapping_accept"]["answers"][0],
+    "prompts.evidence": lambda o: o["prompts"]["evidence"],
+    "prompts.evidence.points.*": lambda o: o["prompts"]["evidence"]["points"]["joint_set_review"],
 }
 REQUIRED_CASES = [(pattern, attribute) for pattern, attributes in generator.REQUIRED.items()
                   for attribute in attributes]

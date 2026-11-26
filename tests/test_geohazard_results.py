@@ -285,7 +285,7 @@ def plug_texts():
     """{file: its text}; a JSON file as its decoded strings, one per line."""
     texts = {}
     for name in ("engine.yaml", "form_overlay.json", "params_run.json", "params_redo.json", "presets_run.json",
-                 "form_table.json", "adapter.py", "tools/gen_params.py"):
+                 "form_table.json", "prompts_run.json", "adapter.py", "tools/gen_params.py"):
         text = (ENGINE_DIR / name).read_text(encoding="utf-8")
         texts[name] = "\n".join(_strings(json.loads(text))) if name.endswith(".json") else text
     return texts

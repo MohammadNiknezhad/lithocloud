@@ -234,7 +234,9 @@ def test_unattended_without_adopt_and_roles_is_refused_with_both_reasons() -> No
     assert "'Adopt (unattended runs)' is empty: this run computes stage 03" in text and "(engine rule S3d)" in text
     assert ("'All sets are joints' is not ticked and no 'Declared joint families' or 'Face-surface families' row "
             "is given: this run computes stage 05") in text
-    assert text.endswith("Fill them in, or untick 'Run unattended (--yes)' and answer the questions in the console.")
+    assert text.endswith("Fill them in, or untick 'Run unattended (--yes)' and answer the questions as the engine "
+                         "asks them (in LithoCloud's Question tab, or in a console window when Settings runs "
+                         "interactive engines there).")                                # V12
 
 
 @sibling

@@ -101,9 +101,11 @@ def companion_fields() -> dict:
 
 def other_fields(action: str = "run") -> set:
     """The fields that are not config keys: the run options (the CLI ones and
-    the plug's own tick boxes an output names in only_when) and the controls."""
+    the plug's own tick boxes an output names in only_when or a question's
+    auto_if names) and the controls."""
     options = ("to", "tag", "yes") + (("settings", "redo") if action == "redo_stage" else ())
-    plug_options = {spec["only_when"] for spec in adapter.OUTPUTS if "only_when" in spec}
+    plug_options = {spec["only_when"] for spec in adapter.OUTPUTS if "only_when" in spec} \
+        | set(adapter.PROMPTS_TABLE["options"])
     return ({adapter.option_field(name) for name in options} | plug_options
             | {control["field"] for control in adapter.CONTROLS})
 
@@ -160,7 +162,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.8.0"                 # V9: rows and boxes, pre-flight, import (V6: 1.7.0)
+    assert engine.version == "1.9.0"                 # V9: rows and boxes, pre-flight, import (V6: 1.7.0)
     assert engine.name == "Geohazard (structure & hazard layers)"                       # spec 1.11
     assert engine.action_ids == ("run", "redo_stage", "stereonets")
     assert engine.action("run").interactive and engine.action("redo_stage").interactive  # prompts need a console
@@ -168,6 +170,11 @@ def test_actions_are_interactive_console_runs(engine) -> None:
     assert "joint-set review" in engine.description
     assert "column mapping, north confirmation" not in engine.description
     assert "STOPS where a human decision is required" in engine.action("run").description
+    # V12 item 5: the questions appear in the Question tab (driven mode); no console-window sentence is left
+    for text in (engine.description, engine.action("run").description, engine.action("redo_stage").description):
+        assert "appear in LithoCloud's Question tab" in " ".join(text.split())
+        assert "console" not in text
+    assert engine.action("run").prompts == engine.action("redo_stage").prompts == "prompts_run.json"
     assert "RUN CARD" in engine.action("redo_stage").description
     assert engine.action("redo_stage").label == "Continue / redo a run"          # V3 item A7
     for words in ("'Same as the continued run'", "'This form'", "Auto (the default) does what the changes need",
@@ -305,7 +312,8 @@ def test_every_field_is_a_config_key_a_run_option_or_a_control(action: str) -> N
     spec = form(action)
     config = set(paths_by_field())
     others = other_fields(action)
-    assert others == ({"to_stage", "tag", "batch_yes", "register_labeled_cloud", "slope_face"}
+    assert others == ({"to_stage", "tag", "batch_yes", "register_labeled_cloud", "slope_face",
+                       "accept_input_proposals"}                                      # V12 item 2b
                       | ({"settings", "redo"} if action == "redo_stage" else set()))
     assert not config & others
     assert set(spec.keys) == config | others
@@ -313,6 +321,8 @@ def test_every_field_is_a_config_key_a_run_option_or_a_control(action: str) -> N
     assert spec.field("batch_yes").group == spec.field("tag").group == "Advanced: top level"
     labeled = spec.field("register_labeled_cloud")             # V2 item 5: off by default
     assert (labeled.group, labeled.type, labeled.default) == ("Advanced: top level", "bool", False)
+    proposals = spec.field("accept_input_proposals")           # V12 item 2b: off by default
+    assert (proposals.group, proposals.type, proposals.default) == ("Advanced: top level", "bool", False)
 
 
 def test_adopt_and_the_two_family_lists_stay_in_advanced() -> None:
