@@ -21,13 +21,21 @@ line the same or continued; it is their own text, never a guess. It is
 cleared once an answer is sent, for any other question, and when the job
 ends.
 
+Amendment A7 (2026-11-26): for an entry that declares ``answers`` the answer
+area is the prompt panel (ui/prompt_panel.py) - its typed answers, "Will
+send", the check and decision layouts and the free line under "Other
+answer..."; the entry's ``header`` (from the question line) shows above it.
+Any other question - an entry without answers, an unknown one - keeps the
+V10 line. After a non-terminal answer the window shows
+:meth:`QuestionView.show_waiting_for_engine` until the question comes back.
+
 The view only shows and emits: ``answer_sent(question, text)`` and
 ``cancel_requested``. The reader and the runner decide everything else.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -50,6 +58,8 @@ from PySide6.QtWidgets import (
 )
 
 from lithocloud.core.prompt_reader import Question
+
+from .prompt_panel import AnswerPanel
 
 __all__ = ["CONTEXT_TAB", "LineAnswerArea", "QuestionView"]
 
@@ -114,6 +124,15 @@ class QuestionView(QWidget):
         self.help_label = QLabel(self)
         self.help_label.setWordWrap(True)
 
+        #: A7: the entry's header, from the question line - hidden when none
+        self.header_label = QLabel(self)
+        self.header_label.setWordWrap(True)
+        self.header_label.setTextFormat(Qt.TextFormat.PlainText)
+        header_font = QFont(self.header_label.font())
+        header_font.setBold(True)
+        self.header_label.setFont(header_font)
+        self.header_label.setVisible(False)
+
         #: why an answer was not sent (e.g. two lines) - hidden otherwise
         self.message_label = QLabel(self)
         self.message_label.setWordWrap(True)
@@ -132,6 +151,11 @@ class QuestionView(QWidget):
         self._answer_row.setContentsMargins(0, 0, 0, 0)
         self._answer_area: QWidget | None = None
         self.set_answer_area(LineAnswerArea(self))
+        #: A7: the prompt panel of the question shown, in its own slot (the
+        #: V10 area above is kept - hidden - while a panel shows)
+        self._panel_row = QVBoxLayout()
+        self._panel_row.setContentsMargins(0, 0, 0, 0)
+        self._panel: AnswerPanel | None = None
 
         self.cancel_button = QPushButton("Cancel run", self)
         self.cancel_button.clicked.connect(self.cancel_requested)
@@ -143,7 +167,9 @@ class QuestionView(QWidget):
         layout.addWidget(self.title_label)
         layout.addWidget(self.help_label)
         layout.addWidget(self.evidence_tabs, 1)
+        layout.addWidget(self.header_label)
         layout.addLayout(self._answer_row)
+        layout.addLayout(self._panel_row)
         layout.addWidget(self.message_label)
         layout.addLayout(bottom)
         self.clear()
@@ -173,6 +199,8 @@ class QuestionView(QWidget):
         return self._question
 
     def show_question(self, question: Question) -> None:
+        same = self._same_question(question)
+        self._install_area(question, keep=same)
         self._question = question
         self.title_label.setText(question.title)
         help_text = "\n\n".join(text for text in (question.note, question.help) if text)
@@ -182,9 +210,71 @@ class QuestionView(QWidget):
         self.context_view.setPlainText(question.context_text)
         self._highlight_last_line()
         self.evidence_tabs.setCurrentIndex(0)
-        if not self._same_question(question):
+        header = question.entry.panel.header_text(question.line) if question.entry is not None else None
+        self.header_label.setText(header or "")
+        self.header_label.setVisible(bool(header))
+        if not same:
             self._reset_answer()
         self._draft_key = (question.id, question.line)
+
+    def _install_area(self, question: Question, *, keep: bool) -> None:
+        """A7: the prompt panel for an entry with answers, in its own slot;
+        any other question shows the V10 area (never rebuilt here). The same
+        question come back after the engine went on (*keep*) keeps its panel
+        - what was typed and chosen - while it offers the same answers."""
+        spec = question.entry.panel if question.entry is not None else None
+        if spec is not None and spec.has_panel:
+            offered = tuple(item.label for item in spec.offered(question.line))
+            current = self._panel
+            if not (keep and current is not None and current.spec is spec and current.offered_labels() == offered):
+                self._drop_panel()
+                current = AnswerPanel(spec, question.line, self)
+                current.submitted.connect(self._on_submitted)
+                self._panel_row.addWidget(current)
+                self._panel = current
+            current.line = question.line
+            if self._answer_area is not None:
+                self._answer_area.setVisible(False)
+        else:
+            self._drop_panel()
+            if self._answer_area is not None:
+                self._answer_area.setVisible(True)
+
+    def _drop_panel(self) -> None:
+        if self._panel is not None:
+            self._panel_row.removeWidget(self._panel)
+            self._panel.setVisible(False)
+            self._panel.deleteLater()
+            self._panel = None
+
+    @property
+    def panel(self) -> AnswerPanel | None:
+        """A7: the prompt panel shown, or None (the V10 area shows)."""
+        return self._panel
+
+    def fill_from_row(self, label: str, texts: dict) -> list[str]:
+        """A7 row_fill: put a table row's values into the fields of the
+        panel's answer *label*; never chooses, never sends."""
+        if self._panel is None:
+            return ["no answer panel is shown"]
+        return self._panel.fill(label, texts)
+
+    def answer_info(self) -> dict | None:
+        """A7: which panel answer the last text came from - {"label",
+        "fields", "terminal"} - or None (the free line, the V10 line)."""
+        if self._panel is not None:
+            return self._panel.answer_info()
+        info = getattr(self._answer_area, "answer_info", None)
+        return info() if callable(info) else None
+
+    def show_waiting_for_engine(self) -> None:
+        """A7: a non-terminal answer was sent; the panel stays, disabled, with
+        "Waiting for the engine..." until the question comes back. Nothing can
+        be sent meanwhile."""
+        self._question = None
+        self._draft_key = None             # what returns is a new question
+        if self._panel is not None:
+            self._panel.set_waiting(True)
 
     def _same_question(self, question: Question) -> bool:
         """The question whose answer was being typed, come back: the same
@@ -211,7 +301,7 @@ class QuestionView(QWidget):
         self.message_label.setVisible(bool(text))
 
     def focus_answer(self) -> None:
-        focus = getattr(self._answer_area, "focus", None)
+        focus = getattr(self._panel if self._panel is not None else self._answer_area, "focus", None)
         if callable(focus):
             focus()
 
@@ -222,6 +312,8 @@ class QuestionView(QWidget):
         self.title_label.setText("")
         self.help_label.setText("")
         self.help_label.setVisible(False)
+        self.header_label.setText("")
+        self.header_label.setVisible(False)
         self.show_message(None)
         self.context_view.clear()
         self.context_view.setExtraSelections([])
