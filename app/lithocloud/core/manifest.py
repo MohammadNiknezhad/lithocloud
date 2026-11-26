@@ -1004,6 +1004,37 @@ def render_action_argv(
     )
 
 
+def render_prompt_command(
+    engine: Engine,
+    action: Action,
+    template: str,
+    *,
+    python: PathLike,
+    run_dir: PathLike,
+    params_file: PathLike | None,
+    inputs: Mapping[str, Any] | None,
+    prompt_id: str,
+    evidence_dir: PathLike,
+) -> list[str]:
+    """Amendment A7: the argument list of a prompts entry's
+    ``evidence_command`` - rendered as ``run.command`` is (one argument per
+    whole-token placeholder, never a joined string), with ``{prompt_id}``
+    and ``{evidence_dir}`` (``<run_dir>/_evidence/<prompt_id>``) added. Its
+    placeholders were checked when the prompts file loaded
+    (core/prompts.py)."""
+    return _render_argv(
+        engine,
+        action,
+        template,
+        "evidence_command",
+        python=python,
+        run_dir=run_dir,
+        params_file=params_file,
+        inputs=inputs,
+        extra={"prompt_id": prompt_id, "evidence_dir": str(evidence_dir)},
+    )
+
+
 def _render_argv(
     engine: Engine,
     act: Action,
@@ -1015,11 +1046,14 @@ def _render_argv(
     params_file: PathLike | None,
     inputs: Mapping[str, Any] | None,
     json_file: PathLike | None = None,
+    extra: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """The renderer behind :func:`render_argv` (``run.command``) and
-    :func:`render_action_argv` (the A11 templates); *what* names the template
-    in an error."""
+    """The renderer behind :func:`render_argv` (``run.command``),
+    :func:`render_action_argv` (the A11 templates) and
+    :func:`render_prompt_command` (A7); *what* names the template in an
+    error; *extra* adds placeholders of its own (A7: ``prompt_id``)."""
     values: dict[str, Any] = dict(inputs or {})
+    extra = dict(extra or {})
 
     _MISSING_OPTIONAL = object()
 
@@ -1031,6 +1065,8 @@ def _render_argv(
             return act.id
         if name == "run_dir":
             return str(run_dir)
+        if arg is None and name in extra:
+            return extra[name]
         if name == "params_file":
             if params_file is None:
                 raise ManifestError(

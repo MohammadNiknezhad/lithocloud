@@ -19,6 +19,8 @@ progress   an action's progress block and the reader of the engine's file (A8)
 engine_check the engine's check before a run and its reader of a config file:
            scratch folders and the two answer files (A11)
 prompts    the prompts file of a driven action (A6)
+prompt_panel the panel keys of a prompts entry and their rules (A7)
+evidence   a panel's evidence: glob tabs and the command's evidence.json (A7)
 """
 
 from .artifacts import (

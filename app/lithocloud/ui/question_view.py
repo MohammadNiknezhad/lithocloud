@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
 
 from lithocloud.core.prompt_reader import Question
 
+from .evidence_area import EvidenceArea, EvidenceContext
 from .prompt_panel import AnswerPanel
 
 __all__ = ["CONTEXT_TAB", "LineAnswerArea", "QuestionView"]
@@ -143,9 +144,21 @@ class QuestionView(QWidget):
         self.context_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.context_view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
 
-        #: the context first; a later session adds evidence tabs here
+        #: the context first; A7's evidence tabs after it
         self.evidence_tabs = QTabWidget(self)
         self.evidence_tabs.addTab(self.context_view, CONTEXT_TAB)
+        #: A7: the evidence's one-line notes (the command running, its
+        #: failure, its notes, a row_fill problem) - hidden when none
+        self.evidence_status = QLabel(self)
+        self.evidence_status.setWordWrap(True)
+        self.evidence_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.evidence_status.setVisible(False)
+        self.evidence = EvidenceArea(self.evidence_tabs, self.evidence_status, self)
+        self.evidence.row_selected.connect(self._on_row_selected)
+        self._evidence_context: EvidenceContext | None = None
+        #: the entry of the question shown last (its evidence is kept when it
+        #: comes back after an answer)
+        self._shown_entry: str | None = None
 
         self._answer_row = QVBoxLayout()
         self._answer_row.setContentsMargins(0, 0, 0, 0)
@@ -167,6 +180,7 @@ class QuestionView(QWidget):
         layout.addWidget(self.title_label)
         layout.addWidget(self.help_label)
         layout.addWidget(self.evidence_tabs, 1)
+        layout.addWidget(self.evidence_status)
         layout.addWidget(self.header_label)
         layout.addLayout(self._answer_row)
         layout.addLayout(self._panel_row)
@@ -209,7 +223,11 @@ class QuestionView(QWidget):
         self.show_message(None)
         self.context_view.setPlainText(question.context_text)
         self._highlight_last_line()
-        self.evidence_tabs.setCurrentIndex(0)
+        if not same:
+            spec = question.entry.panel if question.entry is not None else None
+            back = question.id is not None and question.id == self._shown_entry
+            self.evidence.show(spec, question.id, self._evidence_context, keep_tab=back)
+        self._shown_entry = question.id
         header = question.entry.panel.header_text(question.line) if question.entry is not None else None
         self.header_label.setText(header or "")
         self.header_label.setVisible(bool(header))
@@ -252,6 +270,19 @@ class QuestionView(QWidget):
         """A7: the prompt panel shown, or None (the V10 area shows)."""
         return self._panel
 
+    def set_evidence_context(self, context: EvidenceContext | None) -> None:
+        """A7: the driven job the questions come from (its run folder, engine,
+        action...) - what an evidence command is rendered with."""
+        self._evidence_context = context
+
+    def shutdown(self) -> None:
+        """The window closes: a running evidence command is stopped."""
+        self.evidence.shutdown()
+
+    def _on_row_selected(self, label: str, texts: dict) -> None:
+        problems = self.fill_from_row(label, texts)
+        self.evidence.set_panel_line("; ".join(problems))
+
     def fill_from_row(self, label: str, texts: dict) -> list[str]:
         """A7 row_fill: put a table row's values into the fields of the
         panel's answer *label*; never chooses, never sends."""
@@ -273,6 +304,7 @@ class QuestionView(QWidget):
         be sent meanwhile."""
         self._question = None
         self._draft_key = None             # what returns is a new question
+        self.evidence.cancel_command()     # its result would describe the question before the answer
         if self._panel is not None:
             self._panel.set_waiting(True)
 
@@ -315,6 +347,8 @@ class QuestionView(QWidget):
         self.header_label.setText("")
         self.header_label.setVisible(False)
         self.show_message(None)
+        self.evidence.clear()
+        self._shown_entry = None
         self.context_view.clear()
         self.context_view.setExtraSelections([])
 
