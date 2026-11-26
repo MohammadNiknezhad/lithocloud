@@ -7,7 +7,8 @@
 # each kind a viewer handles; (A8) a progress file with a composed sub text;
 # (A10, 2026-11-25) record rows and number tuples; (A11, 2026-11-25) the
 # engine's own check before a run, the config view and an import; (A6,
-# 2026-11-26) driven mode - questions answered in the studio - with zero
+# 2026-11-26) driven mode - questions answered in the studio; (A7) the prompt
+# panel: typed answers, check and decision layouts, evidence - with zero
 # science logic.
 id: demo
 name: Demo Engine (dev only)

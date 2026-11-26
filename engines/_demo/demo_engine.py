@@ -76,6 +76,13 @@ ASK_GRID = "Proceed with the default grid (2.0 m)? [Y/n] "
 ASK_MAPPING = "Accept the proposed column mapping x, y, z -> E, N, Z? [y/n] "
 ASK_FACE = "Which set is the face? [1/2/3] "
 ASK_NOTE = "Type a short note and press Enter: "
+# amendment A7 (2026-11-26): the questions of the prompt panel
+ASK_SPACING = "Set 2: use the proposed spacing 0.25 m? [Enter = yes / or a value in m]: "
+ASK_RADIUS = "Point radius in m (a number > 0): "
+ASK_REVIEW = "Model review (K = {k}): action? [k N = refit / m i,j = merge{undo} / <method> N = adopt / accept]: "
+ASK_CONFIRM = "Save this model ({method}, K = {k})? [s = save / b = back to the review / q = quit]: "
+NO_CONSOLE = "(no console attached)"
+METHODS = ("ward", "kmeans")
 ASK_REFUSAL = (
     "demo: refused - mode 'refuse' stops before the first question:\n"
     "    nothing is written and the run ends with exit code 1.\n"
@@ -89,16 +96,112 @@ def _ask(question: str) -> str:
     except EOFError:
         # No console attached (e.g. launched non-interactively in a test):
         # behave deterministically instead of hanging.
-        return "(no console attached)"
+        return NO_CONSOLE
+
+
+def _model_files(run_dir: Path, method: str, k: int, rounds: int) -> None:
+    """The evidence the model review shows: two figures, a summary table and
+    the state the evidence command reads (the same files in a console)."""
+    model = run_dir / "model"
+    model.mkdir(exist_ok=True)
+    write_png(model / "criteria.png", 160, 100, bars_pixel([k, 9 - k, 4, 6, 3][: max(2, k)], 160, 100))
+    write_png(model / "stereonet.png", 100, 100, gradient_pixel(100, 100))
+    with open(model / "summary.csv", "w", encoding="utf-8") as handle:
+        handle.write("round,method,K\n{0},{1},{2}\n".format(rounds + 1, method, k))
+    with open(model / "state.json", "w", encoding="utf-8") as handle:
+        json.dump({"round": rounds + 1, "method": method, "k": k}, handle)
+
+
+def _review(run_dir: Path) -> tuple[str, list, int]:
+    """A decision that comes back after its non-terminal answers (k N, m i,j,
+    u) and ends with a terminal one (<method> N, accept) and its
+    confirmation, where 'b' goes back to the review. Returns (the model,
+    every answer given, the exit code - 1 for q)."""
+    method, k, history, given, rounds = "ward", 3, [], [], 0
+    _model_files(run_dir, method, k, rounds)
+    while True:
+        answer = _ask(ASK_REVIEW.format(k=k, undo=" / u = undo" if history else ""))
+        given.append(answer)
+        rounds += 1
+        if answer == NO_CONSOLE:
+            break
+        parts = answer.split()
+        if len(parts) == 2 and parts[0] == "k" and parts[1].isdigit():
+            history.append((method, k))
+            k = int(parts[1])
+            print("demo: refit with K = {0}".format(k), flush=True)
+            _model_files(run_dir, method, k, rounds)
+            continue
+        if len(parts) == 2 and parts[0] == "m":
+            ids = [item for item in parts[1].split(",") if item.isdigit()]
+            if len(set(ids)) >= 2:
+                history.append((method, k))
+                k = max(2, k - (len(set(ids)) - 1))
+                print("demo: merged sets {0} - K = {1}".format(",".join(ids), k), flush=True)
+                _model_files(run_dir, method, k, rounds)
+                continue
+        if answer == "u" and history:
+            method, k = history.pop()
+            print("demo: undo - K = {0}".format(k), flush=True)
+            _model_files(run_dir, method, k, rounds)
+            continue
+        if answer == "accept" or (len(parts) == 2 and parts[0] in METHODS and parts[1].isdigit()):
+            if len(parts) == 2:
+                method, k = parts[0], int(parts[1])
+            print("demo: the model to save - {0}, K = {1}".format(method, k), flush=True)
+            confirm = _ask(ASK_CONFIRM.format(method=method, k=k))
+            given.append(confirm)
+            if confirm == "s":
+                break
+            if confirm == "q":
+                with open(run_dir / "adapter_cancelled.txt", "w", encoding="utf-8") as handle:
+                    handle.write("The operator quit at the confirmation.\n")
+                return "{0} {1}".format(method, k), given, 1
+            print("demo: back to the review", flush=True)
+            continue
+        print("demo: unusable answer {0!r} - try again".format(answer), flush=True)
+    return "{0} {1}".format(method, k), given, 0
+
+
+def action_evidence(out: Path, prompt: str) -> int:
+    """The evidence command of the model review (A7): <out> is
+    <run_dir>/_evidence/<prompt>; it writes a small K table and evidence.json
+    (a tab of the two figures, the table) - only in its own folder."""
+    run_dir = out.parent.parent
+    with open(run_dir / "model" / "state.json", "r", encoding="utf-8") as handle:
+        state = json.load(handle)
+    k = state["k"]
+    rows = [("ward", k, 0.41), ("kmeans", k, 0.37), ("ward", k + 1, 0.52), ("kmeans", k + 1, 0.33)]
+    with open(out / "k_table.csv", "w", encoding="utf-8") as handle:
+        handle.write("method,K,score\n")
+        for method, kk, score in rows:
+            handle.write("{0},{1},{2}\n".format(method, kk, score))
+    answer = {
+        "tabs": [
+            {"label": "Model figures", "files": [str(run_dir / "model" / "criteria.png"),
+                                                 str(run_dir / "model" / "stereonet.png")]},
+            {"label": "K table", "files": ["k_table.csv"]},
+        ],
+        "notes": ["Round {0}: the model shown is {1}, K = {2}.".format(state["round"], state["method"], k)],
+    }
+    with open(out / "evidence.json", "w", encoding="utf-8") as handle:
+        json.dump(answer, handle, indent=2)
+    print("demo (evidence): {0} rows for {1}".format(len(rows), prompt), flush=True)
+    return 0
 
 
 def action_ask(run_dir: Path, params: dict, previous: str) -> int:
     """Interactive: real input() questions, as the wrapped pipelines have.
 
     Run driven (A6, prompts_ask.json), the studio answers the first question
-    by itself, the second by itself when 'accept_mapping' is ticked, shows
-    the third (a decision) and the fourth (no entry knows it) in its Question
-    tab. In a console window (Settings) all four are typed there. It also
+    by itself, the second by itself when 'accept_mapping' is ticked, and
+    shows the others in its Question tab: with the prompt panel (A7) a check
+    with a header, a proposal and a typed value (spacing), a question whose
+    bad answer would crash the engine (radius: only a typed number can be
+    sent), the V10 decision (face), a model review that comes back after its
+    non-terminal answers, with evidence and a confirmation where 'b' goes
+    back to the review, and a question no entry knows (the note). In a
+    console window (Settings) all of them are typed there. It also
     prints a non-ASCII line, writes a line to stderr and redraws a counter
     with "\r" (as a real engine does: print(..., end="\r")); mode 'refuse'
     stops before the questions with a message on stderr and exit code 1.
@@ -116,13 +219,32 @@ def action_ask(run_dir: Path, params: dict, previous: str) -> int:
 
     grid = _ask(ASK_GRID)
     mapping = _ask(ASK_MAPPING)
+    spacing = _ask(ASK_SPACING)
+    while spacing not in ("", NO_CONSOLE):           # guarded: a bad value is asked again
+        try:
+            if float(spacing) > 0:
+                break
+        except ValueError:
+            pass
+        print("demo: not a spacing - try again", flush=True)
+        spacing = _ask(ASK_SPACING)
+    radius = _ask(ASK_RADIUS)
+    # NOT guarded, as some real engine questions are: anything but a number
+    # ends the run with a traceback (the panel's typed field prevents it)
+    radius_m = 0.5 if radius == NO_CONSOLE else float(radius)
     face = _ask(ASK_FACE)
+    model, review, code = _review(run_dir)
+    if code:
+        return code
     note = _ask(ASK_NOTE)
 
     with open(run_dir / "note.txt", "w", encoding="utf-8") as handle:
         handle.write(note + "\n")
     with open(run_dir / "answers.txt", "w", encoding="utf-8") as handle:
-        handle.write("grid: {0}\nmapping: {1}\nface: {2}\nnote: {3}\n".format(grid, mapping, face, note))
+        handle.write(
+            "grid: {0}\nmapping: {1}\nspacing: {2}\nradius: {3}\nface: {4}\nreview: {5}\nmodel: {6}\n"
+            "note: {7}\n".format(grid, mapping, spacing, radius_m, face, " | ".join(review), model, note)
+        )
 
     write_outputs(run_dir, {"note": ["note.txt"], "answers": ["answers.txt"]})
     print("demo: note saved", flush=True)
@@ -433,17 +555,21 @@ def import_config(out: Path, json_file: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=["run", "ask", "results", "progress", "fields", "check", "preflight", "import"]
+        "action",
+        choices=["run", "ask", "results", "progress", "fields", "check", "preflight", "import", "evidence"],
     )
     parser.add_argument("--params", default="")
     parser.add_argument("--json", default="")
     parser.add_argument("--out", required=True)
     parser.add_argument("--previous", default="")
+    parser.add_argument("--prompt", default="")
     args = parser.parse_args(argv)
 
     run_dir = Path(args.out)
     if args.action == "import":
         return import_config(run_dir, args.json)
+    if args.action == "evidence":
+        return action_evidence(run_dir, args.prompt)
     if not args.params:
         parser.error("--params is required for {0}".format(args.action))
     params = load_params(args.params)

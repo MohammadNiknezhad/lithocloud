@@ -23,11 +23,181 @@
       "help": "Check the proposed columns, then answer y or n. With 'Accept input proposals' ticked for the run, it is answered y by itself."
     },
     {
+      "id": "spacing",
+      "anchor": "proposed spacing",
+      "mode": "check",
+      "title": "Spacing",
+      "help": "The engine proposes a spacing for this set. Enter keeps the proposal; or give another value.",
+      "header": "Set {set}: the engine proposes {value} m",
+      "header_regex": "Set (?P<set>\\d+): use the proposed spacing (?P<value>[0-9.]+) m",
+      "answers": [
+        {
+          "label": "Use the proposal",
+          "template": "",
+          "terminal": true,
+          "proposal": true
+        },
+        {
+          "label": "Another value",
+          "template": "{spacing}",
+          "terminal": true,
+          "fields": [
+            {
+              "key": "spacing",
+              "label": "Spacing (m)",
+              "type": "float",
+              "min": 0.01,
+              "max": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "radius",
+      "anchor": "Point radius in m",
+      "mode": "check",
+      "title": "Point radius",
+      "help": "The engine reads this as a number and stops with an error on anything else: only a number greater than 0 (at most 100) can be sent.",
+      "free_text": false,
+      "answers": [
+        {
+          "label": "Use this radius",
+          "template": "{r}",
+          "terminal": true,
+          "fields": [
+            {
+              "key": "r",
+              "label": "Radius (m)",
+              "type": "float",
+              "min": 0,
+              "min_exclusive": true,
+              "max": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "face",
       "anchor": "Which set is the face?",
       "mode": "decision",
       "title": "Face set",
       "help": "Your decision: type the number of the set that is the face (1, 2 or 3)."
+    },
+    {
+      "id": "review",
+      "anchor": "Model review",
+      "mode": "decision",
+      "title": "Model review",
+      "help": "Look at the evidence, then refit, merge or undo (the question comes back) or adopt a model.",
+      "header": "The model shown has K = {k}",
+      "header_regex": "Model review \\(K = (?P<k>\\d+)\\)",
+      "answers": [
+        {
+          "label": "Refit with N",
+          "template": "k {n}",
+          "terminal": false,
+          "fields": [
+            {
+              "key": "n",
+              "label": "N",
+              "type": "int",
+              "min": 2,
+              "max": 9
+            }
+          ]
+        },
+        {
+          "label": "Merge sets",
+          "template": "m {sets}",
+          "terminal": false,
+          "fields": [
+            {
+              "key": "sets",
+              "label": "Sets",
+              "type": "int_list",
+              "min": 1,
+              "max": 9,
+              "min_items": 2
+            }
+          ]
+        },
+        {
+          "label": "Undo",
+          "template": "u",
+          "terminal": false,
+          "enabled_when": "u = undo"
+        },
+        {
+          "label": "Adopt",
+          "template": "{method} {k}",
+          "terminal": true,
+          "fields": [
+            {
+              "key": "method",
+              "label": "Method",
+              "type": "choice",
+              "choices": [
+                "ward",
+                "kmeans"
+              ]
+            },
+            {
+              "key": "k",
+              "label": "K",
+              "type": "int",
+              "min": 2,
+              "max": 9
+            }
+          ]
+        },
+        {
+          "label": "Accept the model shown",
+          "template": "accept",
+          "terminal": true
+        }
+      ],
+      "evidence": {
+        "tables": [
+          "model/*.csv"
+        ]
+      },
+      "evidence_command": "{python} demo_engine.py evidence --prompt {prompt_id} --out {evidence_dir}",
+      "row_fill": [
+        {
+          "file": "k_table.csv",
+          "answer": "Adopt",
+          "map": {
+            "method": "method",
+            "K": "k"
+          }
+        }
+      ]
+    },
+    {
+      "id": "confirm",
+      "anchor": "Save this model",
+      "mode": "decision",
+      "title": "Save the model",
+      "help": "Save it, go back to the review, or quit the run.",
+      "answers": [
+        {
+          "label": "Save",
+          "template": "s",
+          "terminal": true
+        },
+        {
+          "label": "Back to the review",
+          "template": "b",
+          "terminal": true
+        },
+        {
+          "label": "Quit",
+          "template": "q",
+          "terminal": true
+        }
+      ]
     }
   ]
 }

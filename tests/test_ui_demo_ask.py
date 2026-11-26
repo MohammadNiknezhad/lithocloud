@@ -1,6 +1,9 @@
-"""Amendment A6 (session V10): the demo engine's 'ask' action, driven and in
-a console window - its prompts file, its four questions (auto, check with
-auto_if, decision, unknown), its "\\r" counter, non-ASCII line, stderr line
+"""Amendments A6 and A7 (sessions V10, V11): the demo engine's 'ask' action,
+driven and in a console window - its prompts file, its questions (auto,
+check with auto_if, a check panel with a header and a proposal, a question
+only a typed number can answer, the V10 decision, a review that comes back
+after its non-terminal answers with evidence and row_fill, a confirmation
+with back, an unknown one), its "\\r" counter, non-ASCII line, stderr line
 and refusal, the whole flow through the main window, and EQUIVALENCE: the
 same answers, driven or in a console, write the same output files."""
 
@@ -14,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QItemSelectionModel, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 
 from lithocloud.core import create_project, load_manifest, load_params, load_prompts, read_run_manifest
@@ -126,11 +129,12 @@ class Run:
     def _on_asked(self, _job, question) -> None:
         self.asked.append(question)
         if question.id in self.answers:
-            text = self.answers[question.id]
+            value = self.answers[question.id]
+            text = value.pop(0) if isinstance(value, list) else value
             QTimer.singleShot(0, lambda: self.runner.answer(question, text))
 
     def go(self, answers: dict | None = None, **params):
-        self.answers = dict(answers or {})
+        self.answers = {key: list(value) if isinstance(value, list) else value for key, value in (answers or {}).items()}
         self.runner.submit(JobRequest(self.engine, self.engine.action("ask"), params=ask_params(**params)))
         self.qtbot.waitUntil(lambda: bool(self.results), timeout=TIMEOUT_MS)
         return self.results[-1]
@@ -144,19 +148,39 @@ def read(job, name: str) -> str:
 # the files
 # --------------------------------------------------------------------------- #
 
+#: every operator answer of the demo's whole flow, in the order asked
+#: (grid is answered by itself): mapping, spacing (Enter = the proposal),
+#: radius, face, the review (refit, undo, adopt) and its confirmation (back),
+#: the review again (accept) and the confirmation (save), the note
+CONSOLE_ANSWERS = ["", "y", "", "0.5", "2", "k 4", "u", "kmeans 3", "b", "accept", "s", "a short note"]
+DRIVEN_ANSWERS = {"mapping": "y", "spacing": "", "radius": "0.5", "face": "2",
+                  "review": ["k 4", "u", "kmeans 3", "accept"], "confirm": ["b", "s"], None: "a short note"}
+ANSWERS_TXT = ("grid: \nmapping: y\nspacing: \nradius: 0.5\nface: 2\nreview: k 4 | u | kmeans 3 | b | accept | s\n"
+               "model: kmeans 3\nnote: a short note\n")
+
 
 def test_the_demo_ask_action_is_driven_by_a_valid_prompts_file() -> None:
     engine = load_manifest(DEMO_DIR)
     action = engine.action("ask")
     assert action.interactive and action.prompts == "prompts_ask.json" and action.params == "params_ask.json"
     assert [slot.key for slot in action.outputs] == ["note", "answers"]
-    spec = load_prompts(engine.prompts_path(action), params=load_params(engine.params_path(action)))
+    spec = load_prompts(engine.prompts_path(action), params=load_params(engine.params_path(action)),
+                        inputs=[slot.key for slot in action.inputs])
     assert (spec.settle_ms, spec.unknown_ms) == (800, 3000)
-    assert [(e.id, e.mode) for e in spec.entries] == [("grid", "auto"), ("mapping", "check"), ("face", "decision")]
+    assert [(e.id, e.mode) for e in spec.entries] == [
+        ("grid", "auto"), ("mapping", "check"), ("spacing", "check"), ("radius", "check"), ("face", "decision"),
+        ("review", "decision"), ("confirm", "decision")]
     assert spec.entries[1].auto_if.param == "accept_mapping"
+    # the V10-style entries keep their V10 line; the others use the panel
+    assert [e.id for e in spec.entries if e.panel.has_panel] == ["spacing", "radius", "review", "confirm"]
+    assert spec.entries[3].panel.free_text is False
+    review = spec.entries[5].panel
+    assert review.evidence.tables == ("model/*.csv",) and review.row_fill[0].file == "k_table.csv"
     # each question of the demo is found by its entry, the note by none
-    assert [getattr(spec.match(q), "id", None) for q in (DEMO.ASK_GRID, DEMO.ASK_MAPPING, DEMO.ASK_FACE, DEMO.ASK_NOTE)] \
-        == ["grid", "mapping", "face", None]
+    lines = (DEMO.ASK_GRID, DEMO.ASK_MAPPING, DEMO.ASK_SPACING, DEMO.ASK_RADIUS, DEMO.ASK_FACE,
+             DEMO.ASK_REVIEW.format(k=3, undo=""), DEMO.ASK_CONFIRM.format(method="ward", k=3), DEMO.ASK_NOTE)
+    assert [getattr(spec.match(line), "id", None) for line in lines] == [
+        "grid", "mapping", "spacing", "radius", "face", "review", "confirm", None]
 
 
 # --------------------------------------------------------------------------- #
@@ -164,31 +188,47 @@ def test_the_demo_ask_action_is_driven_by_a_valid_prompts_file() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_demo_asks_its_four_questions_driven(qtbot, tmp_path: Path) -> None:
+def test_the_demo_asks_its_questions_driven(qtbot, tmp_path: Path) -> None:
     run = Run(qtbot, demo_copy(tmp_path), tmp_path / "workspace")
-    job, code, ok = run.go({"mapping": "n", "face": "2", None: "réponse — ok"})
+    answers = dict(DRIVEN_ANSWERS)
+    answers["mapping"], answers[None] = "n", "réponse — ok"
+    job, code, ok = run.go(answers)
     assert (code, ok) == (0, True), run.lines
-    assert [(q.id, q.mode) for q in run.asked] == [("mapping", "check"), ("face", "decision"), (None, "unknown")]
+    assert [(q.id, q.mode) for q in run.asked] == [
+        ("mapping", "check"), ("spacing", "check"), ("radius", "check"), ("face", "decision"),
+        ("review", "decision"), ("review", "decision"), ("review", "decision"), ("confirm", "decision"),
+        ("review", "decision"), ("confirm", "decision"), (None, "unknown")]
     assert read(job, "note.txt") == "réponse — ok\n"
-    assert read(job, "answers.txt") == "grid: \nmapping: n\nface: 2\nnote: réponse — ok\n"
+    assert read(job, "answers.txt") == ANSWERS_TXT.replace("mapping: y", "mapping: n").replace(
+        "note: a short note", "note: réponse — ok")
     lines = run.lines
     assert "demo: café — a non-ASCII line (°, Δ)" in lines
     assert "[stderr] demo: a note on stderr - not an error" in lines
     assert [line for line in lines if "counting" in line] == ["  counting {0}/5".format(i) for i in range(1, 6)]
     assert DEMO.ASK_GRID + "   [auto, Enter]" in lines
     assert DEMO.ASK_MAPPING + "n   [operator]" in lines
-    assert [r["by"] for r in map(json.loads, read(job, PROMPT_LOG_NAME).splitlines())] == [
-        "auto", "operator", "operator", "operator"]
+    assert "demo: refit with K = 4" in lines and "demo: back to the review" in lines
     assert any("finished OK, 2 artifact(s) registered" in line for line in lines)
+    assert (job.run_dir / "_evidence" / "review" / "evidence.json").is_file() is False   # (no window: no panel)
 
 
 def test_accept_input_proposals_answers_the_check_by_itself(qtbot, tmp_path: Path) -> None:
     run = Run(qtbot, demo_copy(tmp_path), tmp_path / "workspace")
-    job, code, _ok = run.go({"face": "1", None: "x"}, accept_mapping=True)
+    answers = {key: value for key, value in DRIVEN_ANSWERS.items() if key != "mapping"}
+    job, code, _ok = run.go(answers, accept_mapping=True)
     assert code == 0
-    assert [q.id for q in run.asked] == ["face", None]
+    assert "mapping" not in [q.id for q in run.asked]
     assert "mapping: y\n" in read(job, "answers.txt")
     assert DEMO.ASK_MAPPING + "y   [auto]" in run.lines
+
+
+def test_a_bad_radius_crashes_the_engine_when_sent_past_the_panel(qtbot, tmp_path: Path) -> None:
+    """Why the radius question has typed fields only: sent as text, past the
+    panel, 'abc' ends the run with a traceback."""
+    run = Run(qtbot, demo_copy(tmp_path), tmp_path / "workspace")
+    job, code, ok = run.go({"mapping": "y", "spacing": "", "radius": "abc"})
+    assert (code, ok) == (1, False)
+    assert "ValueError: could not convert string to float: 'abc'" in job.failure_text
 
 
 def test_the_demo_refusal_is_the_failure_text_unchanged(qtbot, tmp_path: Path) -> None:
@@ -203,9 +243,30 @@ def test_the_demo_refusal_is_the_failure_text_unchanged(qtbot, tmp_path: Path) -
     assert not (job.run_dir / "note.txt").exists()
 
 
+def wait_title(qtbot, window: MainWindow, title: str, after: int = 0):
+    view = window.question_view
+    qtbot.waitUntil(lambda: view.question() is not None and view.title_label.text() == title
+                    and view.question().serial > after, timeout=TIMEOUT_MS)
+    assert window.center_tabs.tabText(window.center_tabs.currentIndex()) == QUESTION_TAB
+    assert window.job_panel.progress_display.waiting_text() == WAITING_PREFIX + title
+    return view.question()
+
+
+def send(panel, label: str, **texts) -> None:
+    for key, text in texts.items():
+        editor = panel.editor(label, key)
+        if hasattr(editor, "findText"):
+            editor.setCurrentIndex(editor.findText(text))
+        else:
+            editor.setText(text)
+    panel.button(label).click()
+    panel.send_button.click()
+
+
 def test_the_demo_through_the_main_window(qtbot, tmp_path: Path) -> None:
     window = MainWindow(create_project("Site", tmp_path / "project"), engines_root=demo_copy(tmp_path), dev=True)
     qtbot.addWidget(window)
+    window.resize(1700, 950)
     finished: list = []
     window.runner.job_finished.connect(lambda *args: finished.append(args))
     engine = next(e for e in window.engines if e.id == "demo")
@@ -213,19 +274,74 @@ def test_the_demo_through_the_main_window(qtbot, tmp_path: Path) -> None:
     assert combo.itemText(engine.action_ids.index("ask")) == "Ask questions (interactive)  [questions]"
     window.runner.submit(JobRequest(engine, engine.action("ask"), params=ask_params()))
     view = window.question_view
-    for expected_title, answer in (("Column mapping", "y"), ("Face set", "3"),
-                                   ("The engine asks something this version does not know", "done")):
-        qtbot.waitUntil(lambda: view.question() is not None and view.title_label.text() == expected_title,
-                        timeout=TIMEOUT_MS)
-        assert window.center_tabs.tabText(window.center_tabs.currentIndex()) == QUESTION_TAB
-        assert window.job_panel.progress_display.waiting_text() == WAITING_PREFIX + expected_title
-        view.answer_area.edit.setText(answer)
-        QTest.keyClick(view.answer_area.edit, Qt.Key.Key_Return)
+
+    wait_title(qtbot, window, "Column mapping")                        # a V10-style check: the line
+    assert view.panel is None
+    view.answer_area.edit.setText("y")
+    QTest.keyClick(view.answer_area.edit, Qt.Key.Key_Return)
+
+    wait_title(qtbot, window, "Spacing")                               # check: Enter sends the proposal
+    assert view.header_label.text() == "Set 2: the engine proposes 0.25 m"
+    QTest.keyClick(view.panel.button("Use the proposal"), Qt.Key.Key_Return)
+
+    wait_title(qtbot, window, "Point radius")                          # only a typed number can be sent
+    panel = view.panel
+    assert panel.other_toggle is None
+    for bad in ("abc", "0", "-1", "101"):
+        panel.editor("Use this radius", "r").setText(bad)
+        assert not panel.button("Use this radius").isEnabled(), bad
+    send(panel, "Use this radius", r="0.5")
+
+    wait_title(qtbot, window, "Face set")                              # a V10-style decision: the line
+    view.answer_area.edit.setText("2")
+    QTest.keyClick(view.answer_area.edit, Qt.Key.Key_Return)
+
+    first = wait_title(qtbot, window, "Model review")
+    assert view.header_label.text() == "The model shown has K = 3" and "Undo" not in view.panel.offered_labels()
+    qtbot.waitUntil(lambda: not view.evidence.command_running(), timeout=TIMEOUT_MS)
+    assert view.evidence.tab_labels() == ["Model figures", "K table", "model/summary.csv"]
+    send(view.panel, "Refit with N", n="4")                            # non-terminal: the panel waits
+    assert view.panel.is_waiting() and QUESTION_TAB in [window.center_tabs.tabText(i) for i in range(3)]
+    second = wait_title(qtbot, window, "Model review", after=first.serial)
+    assert view.header_label.text() == "The model shown has K = 4" and "Undo" in view.panel.offered_labels()
+    send(view.panel, "Undo")
+    third = wait_title(qtbot, window, "Model review", after=second.serial)
+    qtbot.waitUntil(lambda: not view.evidence.command_running(), timeout=TIMEOUT_MS)
+    widget = next(w for w in view.evidence.evidence_widgets() if w.tab.label == "K table")
+    view.evidence_tabs.setCurrentWidget(widget)
+    qtbot.waitUntil(lambda: widget.table_viewer() is not None and widget.table_viewer().state() == "ready",
+                    timeout=TIMEOUT_MS)
+    table = widget.table_viewer()
+    table.view.selectionModel().select(
+        table.view.model().index(1, 0),
+        QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
+    panel = view.panel
+    assert panel.editor("Adopt", "method").currentText() == "kmeans" and panel.editor("Adopt", "k").text() == "3"
+    assert panel.chosen() is None
+    panel.button("Adopt").click()
+    panel.send_button.click()
+
+    confirm = wait_title(qtbot, window, "Save the model")
+    send(view.panel, "Back to the review")
+    again = wait_title(qtbot, window, "Model review", after=confirm.serial)
+    assert again.serial > third.serial
+    send(view.panel, "Accept the model shown")
+    wait_title(qtbot, window, "Save the model", after=again.serial)
+    send(view.panel, "Save")
+
+    wait_title(qtbot, window, "The engine asks something this version does not know")
+    view.answer_area.edit.setText("done")
+    QTest.keyClick(view.answer_area.edit, Qt.Key.Key_Return)
     qtbot.waitUntil(lambda: bool(finished), timeout=TIMEOUT_MS)
     job, code, ok = finished[0]
     assert (code, ok) == (0, True)
-    assert read(job, "answers.txt") == "grid: \nmapping: y\nface: 3\nnote: done\n"
+    assert read(job, "answers.txt") == ANSWERS_TXT.replace("note: a short note", "note: done")
     assert QUESTION_TAB not in [window.center_tabs.tabText(i) for i in range(window.center_tabs.count())]
+    records = [json.loads(line) for line in read(job, PROMPT_LOG_NAME).splitlines()]
+    assert [(r["id"], r.get("label")) for r in records if r["id"] in ("review", "confirm")] == [
+        ("review", "Refit with N"), ("review", "Undo"), ("review", "Adopt"), ("confirm", "Back to the review"),
+        ("review", "Accept the model shown"), ("confirm", "Save")]
+    assert next(r for r in records if r.get("label") == "Adopt")["fields"] == {"method": "kmeans", "k": 3}
 
 
 # --------------------------------------------------------------------------- #
@@ -237,7 +353,7 @@ def test_with_the_switch_on_the_demo_asks_in_its_console_as_before(
     qtbot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings.set_run_interactive_in_console(True)
-    console = FeedingConsole(monkeypatch, ["", "n", "2", "typed in the console"])
+    console = FeedingConsole(monkeypatch, CONSOLE_ANSWERS[:-1] + ["typed in the console"])
     try:
         run = Run(qtbot, demo_copy(tmp_path), tmp_path / "workspace")
         job, code, ok = run.go()
@@ -246,27 +362,29 @@ def test_with_the_switch_on_the_demo_asks_in_its_console_as_before(
     assert (code, ok) == (0, True) and len(console.started) == 1
     assert run.asked == [] and not job.driven
     assert any("running in its own console window" in line for line in run.lines)
-    assert read(job, "answers.txt") == "grid: \nmapping: n\nface: 2\nnote: typed in the console\n"
+    assert read(job, "answers.txt") == ANSWERS_TXT.replace("note: a short note", "note: typed in the console")
     manifest = read_run_manifest(job.run_dir)
     assert "driven" not in manifest and "prompts" not in manifest
+    assert not (job.run_dir / "_evidence").exists()
 
 
 def test_equivalence_driven_and_console_write_the_same_files(
     qtbot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The same answers (ASCII: the console run's stand-in stdin is the only
-    channel whose encoding the test chooses) - the same output files. The
-    run folders differ only by prompt_log.jsonl (the driven run's record of
-    its answers); manifest.json and _DONE.json differ in content (times,
-    'driven')."""
+    channel whose encoding the test chooses) - the same output files, the
+    model's figures and tables included. The run folders hold the same files
+    apart from what the driven run adds: prompt_log.jsonl (its record of the
+    answers) and, when a panel showed the review, _evidence/ (the evidence
+    command's own folder); manifest.json and _DONE.json differ in their times
+    and the driven run's 'driven' / 'prompts'."""
     root = demo_copy(tmp_path)
-    answers = {"mapping": "y", "face": "2", None: "a short note"}
     driven = Run(qtbot, root, tmp_path / "ws_driven")
-    job_d, code_d, _ok = driven.go(answers)
+    job_d, code_d, _ok = driven.go(DRIVEN_ANSWERS)
     assert code_d == 0 and job_d.driven
 
     settings.set_run_interactive_in_console(True)
-    console = FeedingConsole(monkeypatch, ["", "y", "2", "a short note"])
+    console = FeedingConsole(monkeypatch, CONSOLE_ANSWERS)
     try:
         in_console = Run(qtbot, root, tmp_path / "ws_console")
         job_c, code_c, _ok = in_console.go()
@@ -274,9 +392,11 @@ def test_equivalence_driven_and_console_write_the_same_files(
         console.kill_leftovers()
     assert code_c == 0 and not job_c.driven
 
-    for name in ("note.txt", "answers.txt", "outputs.json", "params.json"):
+    for name in ("note.txt", "answers.txt", "outputs.json", "params.json", "model/criteria.png",
+                 "model/stereonet.png", "model/summary.csv", "model/state.json"):
         assert (job_d.run_dir / name).read_bytes() == (job_c.run_dir / name).read_bytes(), name
-    names_d = {p.name for p in job_d.run_dir.iterdir()}
-    names_c = {p.name for p in job_c.run_dir.iterdir()}
-    assert names_d - names_c == {PROMPT_LOG_NAME} and names_c - names_d == set()
-    assert read(job_d, "answers.txt") == "grid: \nmapping: y\nface: 2\nnote: a short note\n"
+    names_d = {p.relative_to(job_d.run_dir).as_posix() for p in job_d.run_dir.rglob("*")}
+    names_c = {p.relative_to(job_c.run_dir).as_posix() for p in job_c.run_dir.rglob("*")}
+    extra = {name for name in names_d - names_c if not name.startswith("_evidence")}
+    assert extra == {PROMPT_LOG_NAME} and names_c - names_d == set()
+    assert read(job_d, "answers.txt") == ANSWERS_TXT
