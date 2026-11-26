@@ -151,28 +151,30 @@ def _text_list(value: Any, what: str, *, allow_empty: bool) -> tuple[str, ...]:
     return items
 
 
-def _check_glob(pattern: Any) -> str:
+def _check_glob(pattern: Any, key: str = "file") -> str:
+    """A glob inside the run folder (the A8 rules); *key* names it in the
+    refusal (A7's evidence globs use these rules too)."""
     if not isinstance(pattern, str) or not pattern.strip():
-        raise ProgressError("'file' must be a non-empty glob, e.g. \"*/progress.json\"")
+        raise ProgressError("'{0}' must be a non-empty glob, e.g. \"*/progress.json\"".format(key))
     pattern = pattern.strip()
     windows, posix = PureWindowsPath(pattern), PurePosixPath(pattern)
     rooted = windows.is_absolute() or bool(windows.drive) or pattern[:1] in ("/", "\\")
     if rooted or ".." in windows.parts or ".." in posix.parts:
         raise ProgressError(
-            "'file' {0!r} must be relative to the run folder, inside it (no "
-            "absolute path, no '..')".format(pattern)
+            "'{1}' {0!r} must be relative to the run folder, inside it (no "
+            "absolute path, no '..')".format(pattern, key)
         )
     parts = pattern.replace("\\", "/").split("/")
     if parts[-1] in ("", ".", "**"):
         raise ProgressError(
-            "'file' {0!r} must end in a file name or a file-name pattern, e.g. "
-            "\"*/status.json\" - it names a folder".format(pattern)
+            "'{1}' {0!r} must end in a file name or a file-name pattern, e.g. "
+            "\"*/status.json\" - it names a folder".format(pattern, key)
         )
     if any("**" in part and part != "**" for part in parts):
         # Path.glob refuses it with a ValueError at every poll (review REG-2)
         raise ProgressError(
-            "'file' {0!r}: '**' must stand alone between slashes, e.g. "
-            "\"**/status.json\"".format(pattern)
+            "'{1}' {0!r}: '**' must stand alone between slashes, e.g. "
+            "\"**/status.json\"".format(pattern, key)
         )
     return pattern
 

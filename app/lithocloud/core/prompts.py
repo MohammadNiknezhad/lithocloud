@@ -31,22 +31,26 @@ is one line of non-blank text; an answer is one line (the studio adds the
 line break). Two entries may share an anchor only when they are otherwise
 identical (their ids aside) - the first entry in file order whose anchor is
 in the line answers it, so an entry whose anchor holds an earlier entry's
-anchor could never match and is refused. The keys reserved for the next session -
-``answers``, ``evidence``, ``evidence_command``, ``row_fill``,
-``header_regex``, ``layout`` - are accepted at the top level and on an
-entry and kept uninterpreted; any other unknown key is refused. An
-``auto_if`` names a bool field of the action's params file, so an action
-without one cannot use it. Every refusal names the file and, inside
-``prompts``, the entry.
+anchor could never match and is refused. An ``auto_if`` names a bool
+field of the action's params file, so an action without one cannot use
+it. Every refusal names the file and, inside ``prompts``, the entry.
+
+Amendment A7 (2026-11-26) gives the keys V10 reserved their meaning on a
+check or decision entry - ``answers``, ``header`` / ``header_regex``,
+``layout``, ``evidence``, ``evidence_command``, ``row_fill`` (the prompt
+panel; core/prompt_panel.py). They belong on an entry: at the top level
+they are refused ("'layout' belongs on an entry"); any other unknown key
+is refused too.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping, Union
+from typing import TYPE_CHECKING, Any, Mapping, Sequence, Union
 
 from ._util import read_json
+from .prompt_panel import PANEL_KEYS, PanelError, PanelSpec, parse_panel_keys
 
 if TYPE_CHECKING:                       # pragma: no cover - typing only
     from .params import ParamSpec
@@ -70,7 +74,8 @@ PathLike = Union[str, Path]
 
 PROMPTS_SCHEMA_VERSION = 1
 PROMPT_MODES: tuple[str, ...] = ("auto", "check", "decision")
-#: accepted on an entry without interpretation (the next session's panel)
+#: V10's reserved keys: on an entry they have their A7 meaning
+#: (core/prompt_panel.py); at the top level they are refused
 RESERVED_PROMPT_KEYS: tuple[str, ...] = (
     "answers", "evidence", "evidence_command", "row_fill", "header_regex", "layout",
 )
@@ -79,7 +84,7 @@ DEFAULT_UNKNOWN_MS = 3000
 MAX_QUIET_MS = 600_000
 
 _TOP_KEYS = ("schema", "settle_ms", "unknown_ms", "prompts")
-_ENTRY_KEYS = ("id", "anchor", "mode", "answer", "auto_if", "title", "help")
+_ENTRY_KEYS = ("id", "anchor", "mode", "answer", "auto_if", "title", "help") + PANEL_KEYS
 _AUTO_IF_KEYS = ("param", "answer")
 
 
@@ -109,8 +114,8 @@ class PromptEntry:
     auto_if: AutoIf | None = None
     title: str = ""
     help: str = ""
-    #: the reserved keys present on the entry, as written (uninterpreted)
-    reserved: Mapping[str, Any] = field(default_factory=dict)
+    #: A7: the prompt panel's keys (empty for a V10-style entry)
+    panel: PanelSpec = field(default_factory=PanelSpec)
 
 
 @dataclass(frozen=True)
@@ -121,8 +126,6 @@ class PromptSpec:
     settle_ms: int
     unknown_ms: int
     entries: tuple[PromptEntry, ...]
-    #: the reserved keys present at the top level, as written (uninterpreted)
-    reserved: Mapping[str, Any] = field(default_factory=dict)
 
     def match(self, line: str) -> PromptEntry | None:
         """The first entry, in file order, whose anchor is inside *line*."""
@@ -229,7 +232,12 @@ def _parse_auto_if(
 
 
 def _parse_entry(
-    raw: Any, index: int, source: str, params: "ParamSpec | None", no_params: bool
+    raw: Any,
+    index: int,
+    source: str,
+    params: "ParamSpec | None",
+    no_params: bool,
+    inputs: Sequence[str] | None = None,
 ) -> PromptEntry:
     where = "{0}: prompts[{1}]".format(source, index)
     if not isinstance(raw, dict):
@@ -238,12 +246,10 @@ def _parse_entry(
         where += " (id {0!r})".format(raw["id"])
     where += ": "
 
-    unknown = sorted(set(raw) - set(_ENTRY_KEYS) - set(RESERVED_PROMPT_KEYS))
+    unknown = sorted(set(raw) - set(_ENTRY_KEYS))
     if unknown:
         raise PromptsError(
-            "{0}unknown key {1!r} (allowed: {2}; reserved: {3})".format(
-                where, unknown[0], ", ".join(_ENTRY_KEYS), ", ".join(RESERVED_PROMPT_KEYS)
-            )
+            "{0}unknown key {1!r} (allowed: {2})".format(where, unknown[0], ", ".join(_ENTRY_KEYS))
         )
 
     entry_id = _text(raw, "id", where, required=True)
@@ -282,6 +288,12 @@ def _parse_entry(
 
     title = _text(raw, "title", where, required=False)
     help_text = _text(raw, "help", where, required=False)
+    try:
+        panel = parse_panel_keys(
+            raw, where, entry_id=entry_id, mode=mode, input_keys=inputs, no_params=no_params
+        )
+    except PanelError as exc:
+        raise PromptsError(str(exc)) from exc
     return PromptEntry(
         id=entry_id,
         anchor=anchor,
@@ -290,7 +302,7 @@ def _parse_entry(
         auto_if=auto_if,
         title=title if title is not None and title.strip() else entry_id,
         help=help_text or "",
-        reserved={key: raw[key] for key in RESERVED_PROMPT_KEYS if key in raw},
+        panel=panel,
     )
 
 
@@ -301,20 +313,27 @@ def parse_prompts(
     path: Path | None = None,
     params: "ParamSpec | None" = None,
     no_params: bool = False,
+    inputs: Sequence[str] | None = None,
 ) -> PromptSpec:
     """Validate a parsed prompts file. *source* names it in every message;
     *params*, when given, is the action's params spec: an ``auto_if`` must
     name one of its bool fields. *no_params* says the action has no params
-    file: an ``auto_if`` is then refused (it could never answer)."""
+    file: an ``auto_if`` is then refused (it could never answer), and so is
+    an evidence command's ``{params_file}``. *inputs*, when given, are the
+    action's input keys: an evidence command's ``{input:<key>}`` must name
+    one (A7)."""
     if not isinstance(data, dict):
         raise PromptsError("{0}: must be a JSON object, not {1}".format(source, type(data).__name__))
     where = "{0}: ".format(source)
-    unknown = sorted(set(data) - set(_TOP_KEYS) - set(RESERVED_PROMPT_KEYS))
+    misplaced = [key for key in PANEL_KEYS if key in data]
+    if misplaced:
+        raise PromptsError(
+            "{0}{1!r} belongs on an entry (in 'prompts'), not at the top level".format(where, misplaced[0])
+        )
+    unknown = sorted(set(data) - set(_TOP_KEYS))
     if unknown:
         raise PromptsError(
-            "{0}unknown key {1!r} (allowed: {2}; reserved: {3})".format(
-                where, unknown[0], ", ".join(_TOP_KEYS), ", ".join(RESERVED_PROMPT_KEYS)
-            )
+            "{0}unknown key {1!r} (allowed: {2})".format(where, unknown[0], ", ".join(_TOP_KEYS))
         )
     if "schema" not in data:
         raise PromptsError("{0}'schema' is missing (expected {1})".format(where, PROMPTS_SCHEMA_VERSION))
@@ -341,7 +360,7 @@ def parse_prompts(
     by_id: dict[str, int] = {}
     by_anchor: dict[str, int] = {}
     for index, raw in enumerate(raw_entries):
-        entry = _parse_entry(raw, index, source, params, no_params)
+        entry = _parse_entry(raw, index, source, params, no_params, inputs)
         if entry.id in by_id:
             raise PromptsError(
                 "{0}: prompts[{1}] (id {2!r}): duplicate id - prompts[{3}] has it too".format(
@@ -373,7 +392,6 @@ def parse_prompts(
         settle_ms=settle_ms,
         unknown_ms=unknown_ms,
         entries=tuple(entries),
-        reserved={key: data[key] for key in RESERVED_PROMPT_KEYS if key in data},
     )
 
 
@@ -382,10 +400,14 @@ def _without_id(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def load_prompts(
-    path: PathLike, *, params: "ParamSpec | None" = None, no_params: bool = False
+    path: PathLike,
+    *,
+    params: "ParamSpec | None" = None,
+    no_params: bool = False,
+    inputs: Sequence[str] | None = None,
 ) -> PromptSpec:
     """Load and validate one prompts file (see the module docstring and
-    :func:`parse_prompts` for *params* and *no_params*)."""
+    :func:`parse_prompts` for *params*, *no_params* and *inputs*)."""
     path = Path(path)
     try:
         data = read_json(path)
@@ -396,5 +418,6 @@ def load_prompts(
     except OSError as exc:
         raise PromptsError("{0}: cannot be read - {1}".format(path, exc)) from exc
     return parse_prompts(
-        data, source=str(path), path=path.resolve(), params=params, no_params=no_params
+        data, source=str(path), path=path.resolve(), params=params, no_params=no_params,
+        inputs=inputs,
     )

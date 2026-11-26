@@ -56,7 +56,7 @@ def test_a_minimal_file_gets_the_defaults() -> None:
     (grid,) = spec.entries
     assert (grid.id, grid.anchor, grid.mode, grid.answer) == ("grid", "default grid", "auto", "")
     assert grid.title == "grid" and grid.help == "" and grid.auto_if is None
-    assert dict(grid.reserved) == {}
+    assert not grid.panel.has_panel                    # A7: no panel keys
 
 
 def test_an_empty_list_is_valid_every_question_goes_to_the_operator() -> None:
@@ -64,11 +64,14 @@ def test_an_empty_list_is_valid_every_question_goes_to_the_operator() -> None:
     assert spec.entries == () and spec.match("Anything? ") is None
 
 
-def test_every_key_is_kept_and_the_reserved_ones_uninterpreted() -> None:
+def test_every_key_is_kept() -> None:
+    """(V10 kept the reserved keys uninterpreted; since A7 they have their
+    meaning - tests/test_prompt_panel_keys.py tests each one.)"""
     reserved = {
-        "answers": [{"label": "Yes", "send": "y"}], "evidence": {"figures": ["*.png"]},
-        "evidence_command": "{python} x.py", "row_fill": {"K": "K"},
-        "header_regex": "set (\\d+)", "layout": "check",
+        "answers": [{"label": "Yes", "template": "y", "terminal": True, "proposal": True}],
+        "evidence": {"figures": ["*.png"]},
+        "evidence_command": "{python} x.py {run_dir}",
+        "header": "set {n}", "header_regex": "set (?P<n>\\d+)", "layout": "check",
     }
     data = doc(
         entry(id="map", anchor="column mapping", mode="check", answer=...,
@@ -82,7 +85,10 @@ def test_every_key_is_kept_and_the_reserved_ones_uninterpreted() -> None:
     assert item.mode == "check" and item.answer is None
     assert (item.auto_if.param, item.auto_if.answer) == ("accept", "y")
     assert (item.title, item.help) == ("Column mapping", "Check the columns.")
-    assert dict(item.reserved) == reserved
+    assert [a.label for a in item.panel.answers] == ["Yes"] and item.panel.layout == "check"
+    assert item.panel.evidence.figures == ("*.png",)
+    assert item.panel.evidence_command == "{python} x.py {run_dir}"
+    assert item.panel.header_text("set 4: ") == "set 4"
 
 
 def test_a_blank_title_falls_back_to_the_id() -> None:
@@ -145,16 +151,15 @@ def test_the_file_must_be_an_object(data) -> None:
 
 
 def test_an_unknown_top_level_key_is_refused() -> None:
-    text = refused(doc(entry(), settle=5), "unknown key 'settle'", "allowed: schema, settle_ms, unknown_ms, prompts")
-    assert "reserved: answers, evidence, evidence_command, row_fill, header_regex, layout" in text
+    refused(doc(entry(), settle=5), "unknown key 'settle'", "allowed: schema, settle_ms, unknown_ms, prompts")
 
 
-def test_the_reserved_keys_are_accepted_at_the_top_level_too() -> None:
-    reserved = {"answers": [], "evidence": {}, "evidence_command": "x", "row_fill": {},
-                "header_regex": "(.*)", "layout": "decision"}
-    spec = parse_prompts(doc(entry(), **reserved), source=SOURCE)
-    assert dict(spec.reserved) == reserved
-    assert dict(parse_prompts(doc(entry()), source=SOURCE).reserved) == {}
+@pytest.mark.parametrize("key", ["answers", "evidence", "evidence_command", "row_fill", "header", "header_regex",
+                                 "layout", "free_text"])
+def test_the_panel_keys_are_refused_at_the_top_level(key) -> None:
+    """(V10 accepted its reserved keys here, uninterpreted; since A7 they have
+    a meaning, on an entry only.)"""
+    refused(doc(entry(), **{key: "x"}), "{0!r} belongs on an entry (in 'prompts'), not at the top level".format(key))
 
 
 def test_the_schema_is_required_and_must_be_1() -> None:
@@ -191,7 +196,8 @@ def test_an_entry_must_be_an_object() -> None:
 
 def test_an_unknown_entry_key_is_refused_and_names_the_entry() -> None:
     text = refused(doc(entry(), entry(id="b", anchor="b", answr="y")), "prompts[1] (id 'b'): unknown key 'answr'")
-    assert "reserved: answers, evidence, evidence_command, row_fill, header_regex, layout" in text
+    # A7: the keys V10 reserved are the panel's keys now
+    assert "answers, header, header_regex, layout, evidence, evidence_command, row_fill" in text
 
 
 @pytest.mark.parametrize("key", ["id", "anchor", "mode"])
