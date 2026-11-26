@@ -1,0 +1,536 @@
+{
+  "schema": 1,
+  "prompts": [
+    {
+      "id": "01.mapping_accept",
+      "anchor": "Accept mapping? [y = accept / e = edit / q = quit] ",
+      "mode": "check",
+      "auto_if": {
+        "param": "accept_input_proposals",
+        "answer": "y"
+      },
+      "title": "Column mapping",
+      "help": "The engine proposes which column of the text cloud holds X, Y, Z and the other roles (its table is in Context). Accept it, edit it role by role (one question per role follows, then this one again), or quit: quitting cancels the run. Accept acts as Edit while X, Y or Z has no column. With 'Accept input proposals' ticked for the run, the proposal is accepted by itself.",
+      "answers": [
+        {
+          "label": "Accept the mapping",
+          "template": "y",
+          "terminal": true,
+          "proposal": true
+        },
+        {
+          "label": "Edit the mapping",
+          "template": "e",
+          "terminal": false
+        },
+        {
+          "label": "Quit",
+          "template": "q",
+          "terminal": true
+        }
+      ]
+    },
+    {
+      "id": "01.mapping_index",
+      "anchor": "'-'=none): ",
+      "mode": "check",
+      "title": "Column of one role",
+      "help": "Editing the mapping: one question per role, in the engine's order (X, Y, Z, the colours, intensity, the normals, ...). Keep the column shown, clear the role (None), or type the index of a column listed in Context (counted from 0). Three unusable answers in a row stop the run.",
+      "header": "Column for {role}{hint} (Keep = {current})",
+      "header_regex": "index for (?P<role>\\S+?)(?P<hint>(?: \\(AMBIGUOUS: [^)]*\\))?) \\(enter=keep (?P<current>.*), '-'=none\\): ",
+      "answers": [
+        {
+          "label": "Keep",
+          "template": "",
+          "terminal": true,
+          "proposal": true
+        },
+        {
+          "label": "None",
+          "template": "-",
+          "terminal": true
+        },
+        {
+          "label": "Column index",
+          "template": "{index}",
+          "fields": [
+            {
+              "key": "index",
+              "label": "Index",
+              "type": "int",
+              "min": 0
+            }
+          ],
+          "terminal": true
+        }
+      ]
+    },
+    {
+      "id": "01.spacing",
+      "anchor": "spacing-relative parameters? [enter = yes / type value in metres]: ",
+      "mode": "check",
+      "auto_if": {
+        "param": "accept_input_proposals",
+        "answer": ""
+      },
+      "title": "Point spacing",
+      "help": "The engine measured the median point spacing s of the cloud (Context); every spacing-relative parameter of the run is a multiple of s. Use it, or type another value in metres: the engine asks for a confirmation when the value is far from the measured one and refuses one that is too far (it then asks again; three tries in all, then the run stops). With 'Accept input proposals' ticked for the run, the measured spacing is used by itself.",
+      "header": "Measured median spacing: {s} m",
+      "header_regex": "Use s = (?P<s>\\S+) m for all spacing-relative parameters\\?",
+      "answers": [
+        {
+          "label": "Use the measured spacing",
+          "template": "",
+          "terminal": true,
+          "proposal": true
+        },
+        {
+          "label": "Use another value (m)",
+          "template": "{spacing}",
+          "fields": [
+            {
+              "key": "spacing",
+              "label": "Spacing (m)",
+              "type": "float",
+              "min": 0,
+              "min_exclusive": true
+            }
+          ],
+          "terminal": true
+        }
+      ]
+    },
+    {
+      "id": "01.spacing_confirm",
+      "anchor": "Confirm this out-of-band spacing? ",
+      "mode": "check",
+      "title": "Out-of-band spacing",
+      "help": "The value typed is far from the measured spacing (the WARNING line in Context says how far). Confirm it, or choose again: the spacing question comes back. Each value typed uses one of three tries; after the third the run stops.",
+      "answers": [
+        {
+          "label": "Confirm",
+          "template": "YES",
+          "terminal": true
+        },
+        {
+          "label": "Choose again",
+          "template": "",
+          "terminal": false
+        }
+      ]
+    },
+    {
+      "id": "02.crs_las_trust",
+      "anchor": "Trust this CRS (grid north = +Y)? [y/n] ",
+      "mode": "check",
+      "auto_if": {
+        "param": "accept_input_proposals",
+        "answer": "y"
+      },
+      "title": "CRS of the LAS file",
+      "help": "The LAS header names a coordinate reference system (Context). Yes: grid north = +Y. No: the engine goes on to its other checks (the coordinate magnitudes, then the local-frame menu). A wrong north makes every trend on the stereonet meaningless. With 'Accept input proposals' ticked for the run, it is answered Yes by itself.",
+      "answers": [
+        {
+          "label": "Yes",
+          "template": "y",
+          "terminal": true,
+          "proposal": true
+        },
+        {
+          "label": "No",
+          "template": "n",
+          "terminal": true
+        }
+      ]
+    },
+    {
+      "id": "02.crs_magnitude_confirm",
+      "anchor": "Confirm the cloud is projected (grid north = +Y)? [y/n] ",
+      "mode": "check",
+      "auto_if": {
+        "param": "accept_input_proposals",
+        "answer": "y"
+      },
+      "title": "Projected coordinates",
+      "help": "The coordinates look like a projected system listed in Context. Yes: grid north = +Y. No: the engine shows its local-frame menu, unless the form gives a rotation. A wrong north makes every trend on the stereonet meaningless. With 'Accept input proposals' ticked for the run, it is answered Yes by itself.",
+      "answers": [
+        {
+          "label": "Yes",
+          "template": "y",
+          "terminal": true,
+          "proposal": true
+        },
+        {
+          "label": "No",
+          "template": "n",
+          "terminal": true
+        }
+      ]
+    },
+    {
+      "id": "02.local_frame_choice",
+      "anchor": "choice: ",
+      "mode": "check",
+      "title": "North of a local frame",
+      "help": "The engine could not verify a projected CRS: the cloud may be in a local frame. A wrong north makes every trend on the stereonet meaningless, so this question is never answered for you. +Y is north: only if you are sure. Give a rotation: the angle of true north, clockwise from +Y, is asked next. Stop: the run is cancelled.",
+      "answers": [
+        {
+          "label": "+Y is north (I am sure)",
+          "template": "1",
+          "terminal": true
+        },
+        {
+          "label": "Give a rotation",
+          "template": "2",
+          "terminal": false
+        },
+        {
+          "label": "Stop",
+          "template": "3",
+          "terminal": true
+        }
+      ]
+    },
+    {
+      "id": "02.rotation_angle",
+      "anchor": "angle (deg, clockwise from +Y to north): ",
+      "mode": "check",
+      "title": "Rotation to north",
+      "help": "The angle of true north in degrees, measured clockwise from +Y; the cloud is rotated about its centroid. Only a number can be sent: the engine stops with an error on anything else.",
+      "answers": [
+        {
+          "label": "Use this angle",
+          "template": "{angle}",
+          "fields": [
+            {
+              "key": "angle",
+              "label": "Angle (deg)",
+              "type": "float"
+            }
+          ],
+          "terminal": true
+        }
+      ],
+      "free_text": false
+    },
+    {
+      "id": "03.normal_radius",
+      "anchor": "Use this radius? [enter = yes / type value in metres]: ",
+      "mode": "auto",
+      "answer": "",
+      "title": "Normal radius",
+      "help": "Answered by the form (Enter): the proposed radius is the form's normal-radius multiple (facets.normal_radius_mult) times the spacing."
+    },
+    {
+      "id": "03.normals_source",
+      "anchor": "Which normals? [u / use_input / c / computed",
+      "mode": "auto",
+      "answer": "",
+      "title": "Which normals",
+      "help": "Answered by the form (Enter): the adapter always writes facets.use_input_normals, ticked or not, and Enter takes that value."
+    },
+    {
+      "id": "03.flip_normals",
+      "anchor": "Invert ALL normals? Only say yes if a previous export showed inward-pointing normals. [y / n",
+      "mode": "auto",
+      "answer": "",
+      "title": "Invert all normals",
+      "help": "Answered by the form (Enter): the adapter always writes facets.flip_normals, so Enter answers no; ticked, the normals are inverted without this question."
+    },
+    {
+      "id": "03.joint_set_review",
+      "anchor": "[enter = accept | k N = refit with N sets | ",
+      "mode": "decision",
+      "title": "Joint-set review",
+      "help": "Your decision. The tabs hold the evidence: the edge-free comparison, each method's criteria plot and stereonet, the K table and the comparison of methods; the set table of the model shown is in Context. Adopt a method's fit at K (selecting a row of the K table fills method and K; only a row with valid = True is accepted), accept the selected valid K of the method the commands line names (not the row selected), keep the model shown, or refit, merge and undo (the question comes back). When Context says 'no model shown', only an adoption at K is accepted. Three refused answers in a row stop stage 03 and the run fails. A Watson-only review line does not offer the adoption at K or accept, although the engine reads them: type 'watson K' or 'accept' under 'Other answer...'. Nothing is sent before Send; who chose (the algorithm or you) is recorded in the stage-03 report (adoption).",
+      "answers": [
+        {
+          "label": "Adopt a method's fit at K",
+          "template": "{method} {K}",
+          "fields": [
+            {
+              "key": "method",
+              "label": "Method",
+              "type": "choice",
+              "choices": [
+                "watson",
+                "spherical_kmeans",
+                "gmm"
+              ]
+            },
+            {
+              "key": "K",
+              "label": "K",
+              "type": "int",
+              "min": 1
+            }
+          ],
+          "terminal": true,
+          "enabled_when": "<method> K = adopt that method's search fit at K"
+        },
+        {
+          "label": "Accept the selected valid K",
+          "template": "accept",
+          "terminal": true,
+          "enabled_when": "accept = adopt the selected valid K"
+        },
+        {
+          "label": "Keep the model shown",
+          "template": "",
+          "terminal": true
+        },
+        {
+          "label": "Refit with N sets",
+          "template": "k {N}",
+          "fields": [
+            {
+              "key": "N",
+              "label": "N",
+              "type": "int",
+              "min": 1
+            }
+          ],
+          "terminal": false
+        },
+        {
+          "label": "Merge sets",
+          "template": "m {ids}",
+          "fields": [
+            {
+              "key": "ids",
+              "label": "Set ids",
+              "type": "int_list",
+              "min": 0,
+              "min_items": 2
+            }
+          ],
+          "terminal": false
+        },
+        {
+          "label": "Undo",
+          "template": "u",
+          "terminal": false
+        }
+      ],
+      "evidence_command": "{python} adapter.py evidence --prompt {prompt_id} --params {params_file} --out {evidence_dir}",
+      "row_fill": [
+        {
+          "file": "k_table.csv",
+          "answer": "Adopt a method's fit at K",
+          "map": {
+            "method": "method",
+            "K": "K"
+          }
+        }
+      ]
+    },
+    {
+      "id": "03.adoption_confirmation",
+      "anchor": "[s = save and continue | b = back to the review | q = quit]: ",
+      "mode": "decision",
+      "title": "Save the adopted joint sets",
+      "help": "The model to save is printed in Context: method, K, status and one row per set. Save and continue; go back to the review (nothing is saved, the model shown and your edits are kept); or quit: nothing is saved and the run is cancelled.",
+      "answers": [
+        {
+          "label": "Save and continue",
+          "template": "s",
+          "terminal": true
+        },
+        {
+          "label": "Back to the review",
+          "template": "b",
+          "terminal": false
+        },
+        {
+          "label": "Quit — nothing is saved",
+          "template": "q",
+          "terminal": true
+        }
+      ],
+      "evidence_command": "{python} adapter.py evidence --prompt {prompt_id} --params {params_file} --out {evidence_dir}"
+    },
+    {
+      "id": "04.legacy_normal_radius",
+      "anchor": "normal radius used by 03_facets, in metres ",
+      "mode": "check",
+      "title": "Stage-03 normal radius",
+      "help": "Stage 04 cannot read the normal radius stage 03 used. Type it in metres (a number greater than 0), or stop: the engine refuses to go on, and the run is recorded as failed with its message (not cancelled). Only these two can be sent: the engine stops at the first bad answer.",
+      "answers": [
+        {
+          "label": "Use this radius (m)",
+          "template": "{radius}",
+          "fields": [
+            {
+              "key": "radius",
+              "label": "Radius (m)",
+              "type": "float",
+              "min": 0,
+              "min_exclusive": true
+            }
+          ],
+          "terminal": true
+        },
+        {
+          "label": "Stop",
+          "template": "",
+          "terminal": true
+        }
+      ],
+      "free_text": false
+    },
+    {
+      "id": "05.face_adopt",
+      "anchor": "f = flip 180 deg | 'dip,dipdir' = manual]: ",
+      "mode": "check",
+      "title": "Global face",
+      "help": "The engine's estimates of the slope face are listed in Context: [1] the outward facet normals (when there is no [1], the proposal is the PCA fit), [2] the PCA best-fit plane, [3] the axial facet mean when there is one. Adopt the proposal, choose another estimate, flip the proposal by 180 deg, or set dip and dip direction by hand (a field measurement). Choose 'Axial estimate' only when Context lists [3]: without it stage 05 stops with an error and the run fails. Only these answers can be sent: the engine stops on a bad one. Fill 'Global face override' in the form to skip this question.",
+      "header": "Proposed face: dip {dip} / dip direction {dipdir}",
+      "header_regex": "Adopt \\[1\\] (?P<dip>\\S+)/(?P<dipdir>\\S+)\\? ",
+      "answers": [
+        {
+          "label": "Adopt the proposed face",
+          "template": "",
+          "terminal": true,
+          "proposal": true
+        },
+        {
+          "label": "PCA estimate",
+          "template": "2",
+          "terminal": true
+        },
+        {
+          "label": "Axial estimate",
+          "template": "3",
+          "terminal": true
+        },
+        {
+          "label": "Flip 180 deg",
+          "template": "f",
+          "terminal": true
+        },
+        {
+          "label": "Set by hand",
+          "template": "{dip},{dipdir}",
+          "fields": [
+            {
+              "key": "dip",
+              "label": "Dip (deg)",
+              "type": "float",
+              "min": 0,
+              "max": 180
+            },
+            {
+              "key": "dipdir",
+              "label": "Dip direction (deg)",
+              "type": "float"
+            }
+          ],
+          "terminal": true
+        }
+      ],
+      "free_text": false
+    },
+    {
+      "id": "05.candidate_role",
+      "anchor": "deg from the face): role? [j = joint family / ",
+      "mode": "decision",
+      "title": "Role of a face-parallel set",
+      "help": "Your decision: this set lies close to the face (the set table with its angle to the face is in Context; the adopted joint sets, the stereonet of the method that feeds the later stages and the edge-free comparison are in the tabs). Joint family: tested as a discontinuity family; a set the form excludes cannot be one (stage 05 stops). Face surface: the excavated surface, not a discontinuity. Leave unresolved: outside every primary test. Exclude (only when the question offers it): unresolved and excluded. A justification line is asked after Joint family and Face surface. Three unusable answers in a row stop stage 05.",
+      "header": "Set {set_id}: dip {dip} / dip direction {dipdir}, {angle} deg from the face",
+      "header_regex": "candidate set (?P<set_id>\\S+) \\((?P<dip>[^/]+)/(?P<dipdir>[^,]+), (?P<angle>\\S+) deg from the face\\)",
+      "answers": [
+        {
+          "label": "Joint family",
+          "template": "j",
+          "terminal": false
+        },
+        {
+          "label": "Face surface",
+          "template": "f",
+          "terminal": false
+        },
+        {
+          "label": "Leave unresolved",
+          "template": "u",
+          "terminal": true
+        },
+        {
+          "label": "Exclude",
+          "template": "x",
+          "terminal": true,
+          "enabled_when": "x = exclude"
+        }
+      ],
+      "evidence_command": "{python} adapter.py evidence --prompt {prompt_id} --params {params_file} --out {evidence_dir}"
+    },
+    {
+      "id": "05.role_justification",
+      "anchor": "(one line; Enter = none): ",
+      "mode": "decision",
+      "title": "Justification of the role",
+      "help": "One optional line, recorded with the role just given in the stage-05 report. No justification records none.",
+      "header": "Set {set_id} as a {kind}",
+      "header_regex": "Justification for set (?P<set_id>\\S+) as a (?P<kind>.+) \\(one line; ",
+      "answers": [
+        {
+          "label": "No justification",
+          "template": "",
+          "terminal": true
+        },
+        {
+          "label": "Give a justification",
+          "template": "{text}",
+          "fields": [
+            {
+              "key": "text",
+              "label": "Justification",
+              "type": "text"
+            }
+          ],
+          "terminal": true
+        }
+      ],
+      "evidence_command": "{python} adapter.py evidence --prompt {prompt_id} --params {params_file} --out {evidence_dir}"
+    },
+    {
+      "id": "05.legacy_exclusion",
+      "anchor": "Exclude which sets from the kinematic tests? ",
+      "mode": "auto",
+      "answer": "",
+      "title": "Excluded sets (Legacy)",
+      "help": "Legacy preset only, and not asked there: the form always writes stereonet.exclude_sets ([-1] = nothing excluded when no row is given). Asked all the same, Enter takes the engine's proposal."
+    },
+    {
+      "id": "05.friction",
+      "anchor": "Friction angle phi for all kinematic tests ",
+      "mode": "auto",
+      "answer": "",
+      "title": "Friction angle",
+      "help": "Answered by the form (Enter): the form always writes the friction angle (kinematics.friction_deg), and Enter uses it."
+    },
+    {
+      "id": "05.legacy_min_chain_length",
+      "anchor": "Use this minimum length? ",
+      "mode": "auto",
+      "answer": "",
+      "title": "Minimum chain length (Legacy)",
+      "help": "Legacy preset only: the preset writes a minimum length above 0 (stereonet.min_chain_length_m), so the question is not asked; at 0 it is answered with Enter, the form's spacing multiple (stereonet.min_length_spacing_mult) times the spacing."
+    },
+    {
+      "id": "05.legacy_edge_categories",
+      "anchor": "Categories for the kinematic analysis? ",
+      "mode": "auto",
+      "answer": "",
+      "title": "Edge categories (Legacy)",
+      "help": "Legacy preset only, and not asked there: the form always writes stereonet.exclude_sets ([-1] when no row is given). Asked all the same, Enter keeps the joint-joint chains only."
+    },
+    {
+      "id": "06.point_radius",
+      "anchor": "m / 0 = skip / ",
+      "mode": "auto",
+      "answer": "",
+      "title": "Point density radius",
+      "help": "Answered by the form (Enter): the radius is point_density.radius_m when the form gives it, else point_density.radius_mult_spacing times the spacing; point_density.enabled off asks nothing. One entry for the default and the legacy stage 06 (the same question)."
+    }
+  ]
+}

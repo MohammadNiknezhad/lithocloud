@@ -14,7 +14,7 @@
         "Same as the continued run",
         "This form"
       ],
-      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Run unattended (--yes)' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
+      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Run unattended (--yes)', 'Accept input proposals' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
     },
     {
       "key": "redo",
@@ -2140,6 +2140,14 @@
       "collapsed": true
     },
     {
+      "key": "accept_input_proposals",
+      "label": "Accept input proposals",
+      "type": "bool",
+      "default": false,
+      "help": "Ticked: the input checks of stages 01 and 02 are answered with the engine's proposal by themselves - the column mapping (accepted), the point spacing (the measured one), the CRS of a LAS file and the projected-coordinates check (yes, grid north = +Y). Never the local-frame menu, its angle, an out-of-band spacing or the global face: those always wait for you. When X, Y or Z has no column you still answer the column questions (Cancel stops the run). In 'Continue / redo a run' from stage 02 it answers the CRS questions yes, whatever the continued run decided. Off (the default): every input check waits for you in LithoCloud's Question tab. A wrong north or spacing changes every later result: tick it only for a cloud you know.",
+      "group": "Advanced: top level"
+    },
+    {
       "key": "batch_yes",
       "label": "Run unattended (--yes)",
       "type": "bool",
@@ -2296,7 +2304,7 @@
           "legacy_aug2026"
         ]
       },
-      "help": "Reproduction only. stereonet.min_chain_length_m: Legacy 05 minimum chain length, 0 = asked (--yes: the spacing suggestion); a default 05 accepts only 0 or 04's threshold. Form limit: kept from plug 1.3.2 (the engine interface gives no range): a length is not negative.",
+      "help": "Reproduction only. At 0 the stage-05 question is answered with Enter in a LithoCloud run: the spacing multiple below times the spacing (as --yes does); to keep every chain or use another length, type it here. stereonet.min_chain_length_m: Legacy 05 minimum chain length, 0 = asked (--yes: the spacing suggestion); a default 05 accepts only 0 or 04's threshold. Form limit: kept from plug 1.3.2 (the engine interface gives no range): a length is not negative.",
       "group": "Legacy (Legacy preset only)"
     },
     {

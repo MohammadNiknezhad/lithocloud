@@ -22,7 +22,10 @@ Writes, next to engine.yaml (engines/geohazard/):
                             declares for each output (label, caption,
                             first, optional) and in its progress blocks
                             (a test compares engine.yaml with it)          (LF)
-All five are UTF-8 without BOM. The two params files can only differ by the
+    prompts_run.json        the questions of the run and redo actions for
+                            the shell's driven mode (A6, A7): one entry per
+                            EI prompt                                       (LF)
+All six are UTF-8 without BOM. The two params files can only differ by the
 leading fields of the redo action ('settings', 'redo') and by the required
 marks (A13), which only the run form carries: the redo form's fields are
 ignored under 'Same as the continued run'.
@@ -45,11 +48,11 @@ It reads the interface description and the example configs from the sibling
 checkout ../geohazard-pipeline AT GENERATION TIME. Options:
     --pipeline DIR   another checkout of the pipeline
     --overlay FILE   another overlay
-    --out DIR        write the five files there instead of engines/geohazard
+    --out DIR        write the six files there instead of engines/geohazard
     --report FILE    also write the form by group and every place the overlay
                      overrides the interface description
 
-RULE: edit form_overlay.json, never the five generated files. Then run the
+RULE: edit form_overlay.json, never the six generated files. Then run the
 generator, run the geohazard tests, and commit the overlay together with the
 regenerated files - a test checks that the committed files are exactly what
 this script writes.
@@ -105,6 +108,23 @@ V7), each naming EI progress keys. A run option may leave choices out
 import commands of both run actions (overlay 'commands'; engine.yaml declares
 them, a test compares), the legacy switches an import reads (EI rule X24 and its
 probes), and the Windows path limit of the pre-flight with EI's output files.
+
+Session V12 (2026-11-26): prompts_run.json, the questions of 'run' and 'redo_stage'
+for the shell's driven mode with the prompt panel (A6, A7). Each EI prompt is one
+entry (06.legacy_point_radius rides on 06.point_radius: one anchor, one template,
+the same answers); its id and anchor are EI's, its class (auto / check / decision),
+title, help and buttons the overlay's 'prompts' section. Every button names the EI
+answers it sends ('ei'; a plain EI answer gives the template, a pattern needs one
+with fields) and every EI answer is a button's or 'left' with its reason; free_text
+is false exactly where EI's bad_answers crash or stop at the first bad answer
+(unguarded, single_shot); an auto entry is refused unless, under every preset that
+can ask it, a value the preset writes suppresses the question or a pre-answer key
+Enter uses is written (and a key Enter needs 'when the config file gives' it is
+written); auto_if takes a tick box of the plug and sends the entry's proposal. The
+evidence plan (form_table.json prompts.evidence, read by adapter.py's evidence
+command) names only EI decision_points[*].evidence_before files, checks the K
+table's source columns against EI's outputs and the adopted method's record
+against the decision point that records it.
 """
 import argparse
 import importlib.util
@@ -130,7 +150,7 @@ PLACES = ("frequent", "advanced", "legacy", "adapter", "hidden")
 STAGE_MARKS = ("S-1", "none")
 PRESET_FIELD = "preset"                     # the shell's virtual visible_when controller (A4)
 GENERATED = ("params_run.json", "params_redo.json", "params_stereonets.json", "presets_run.json",
-             "form_table.json")
+             "form_table.json", "prompts_run.json")
 #: the shell's closed list of artifact types an output may use (V2 item 5)
 OUTPUT_TYPES = ("pointcloud", "table", "figure", "map", "report")
 #: what an output key may carry besides its type and files
@@ -168,6 +188,26 @@ FIELD_ATTRS = {"field", "label", "help", "required", "required_note", "labels", 
 #: never an artifact, whatever the overlay says (spec 1.10)
 NEVER_REGISTERED_SUFFIXES = (".pdf", ".npz", ".npy")
 NEVER_REGISTERED_PATHS = ("progress.json",)
+#: the questions file of the run actions (session V12) and the shell's prompts-file schema
+#: (lithocloud.core.prompts.PROMPTS_SCHEMA_VERSION - a test compares)
+PROMPTS_FILE = "prompts_run.json"
+PROMPTS_SCHEMA = 1
+#: the question classes of spec 1.6 - the shell's entry modes (lithocloud.core.prompts.PROMPT_MODES)
+PROMPT_CLASSES = ("auto", "check", "decision")
+#: the K table the adapter's evidence command writes into the shell's evidence folder (brief V12 item 3)
+K_TABLE_FILE = "k_table.csv"
+K_TABLE_COLUMNS = ("method", "K", "valid", "stable", "suggested by", "selected")
+#: EI bad_answers of a question that crashes (unguarded) or stops at the first bad answer
+#: (single_shot): no 'Other answer...' line (GA1 12 Table 1, 'Answer validation')
+NO_FREE_TEXT = ("unguarded", "single_shot")
+#: how an EI 'enter' starts when Enter is no answer the shell may send by itself
+UNUSABLE_ENTER = ("unusable", "unguarded", "stops", "not confirmed")
+#: what an overlay prompts entry, one of its answers and one of their fields may carry
+PROMPT_ENTRY_ATTRS = {"class", "title", "help", "also", "auto_if", "layout", "header", "header_regex", "evidence",
+                      "row_fill", "answers", "left"}
+ANSWER_ATTRS = {"label", "ei", "template", "fields", "terminal", "proposal", "enabled_when"}
+PANEL_FIELD_ATTRS = {"key", "label", "type", "min", "max", "min_exclusive", "max_exclusive", "choices_from",
+                     "min_items", "separator"}
 
 #: interface 'check' -> the widget a key gets when the overlay names none
 DEFAULT_WIDGET = {
@@ -203,7 +243,7 @@ KEY_ATTRS = {
 OVERLAY_SECTIONS = {
     "schema", "interface_schema", "about", "defaults", "groups", "stage_of_block", "stage_rules",
     "presets", "run_options", "controls", "keys", "launch", "outputs", "preflight", "progress_block",
-    "record_columns", "commands", "import_config",
+    "record_columns", "commands", "import_config", "prompts",
 }
 #: the attributes an overlay entry cannot do without (a missing one is a named refusal)
 REQUIRED = {
@@ -236,6 +276,11 @@ REQUIRED = {
     "commands.actions.*": ("preflight", "import_config"),
     "import_config": ("source", "legacy_switches", "unattended_key"),
     "import_config.legacy_switches": ("rule", "subject"),
+    "prompts": ("source", "actions", "entries", "evidence"),
+    "prompts.entries.*": ("class", "title", "help"),
+    "prompts.entries.*.answers[*]": ("label", "ei", "terminal"),
+    "prompts.evidence": ("source", "command", "method_choices", "points"),
+    "prompts.evidence.points.*": ("tabs",),
     "preflight.warnings": ("far_factor", "text_rows", "near_zero_direction", "memory_points", "memory_after",
                            "memory_text", "memory_figures", "memory_doc", "gmm_points", "far_doc",
                            "far_sentence_with"),
@@ -371,6 +416,23 @@ def _same_value(first, second):
     return first == second
 
 
+def _config_has(config, path):
+    """Whether the nested config dict holds the dotted path."""
+    node = config
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+
+def _config_get(config, path):
+    node = config
+    for part in path.split("."):
+        node = node[part]
+    return node
+
+
 def value_fits(key, value):
     """Whether the interface description accepts *value* for *key* - used for
     what a control or a reference mode writes: null only for a nullable key,
@@ -436,7 +498,7 @@ def _sentence(text):
 
 class Builder:
     """One pass from (interface description, overlay, example configs) to the
-    five generated files."""
+    six generated files."""
 
     def __init__(self, interface, overlay, configs, adapter=None):
         self.ei = interface
@@ -558,6 +620,13 @@ class Builder:
         need(overlay["preflight"]["warnings"], "preflight.warnings", "preflight.warnings")
         need(overlay["preflight"]["path_limit"], "preflight.path_limit", "preflight.path_limit")
         need(overlay["record_columns"], "record_columns", "record_columns")
+        prompts = overlay["prompts"]
+        need(prompts, "prompts", "prompts")
+        for pid, entry in each(prompts["entries"], "prompts.entries"):
+            need(entry, "prompts.entries.{0}".format(pid), "prompts.entries.*")
+        need(prompts["evidence"], "prompts.evidence", "prompts.evidence")
+        for name, plan in each(prompts["evidence"]["points"], "prompts.evidence.points"):
+            need(plan, "prompts.evidence.points.{0}".format(name), "prompts.evidence.points.*")
         if not isinstance(overlay["record_columns"]["columns"], list) or not overlay["record_columns"]["columns"]:
             raise GeneratorError("form_overlay.json: record_columns.columns must be a non-empty list")
         for index, column in enumerate(overlay["record_columns"]["columns"]):
@@ -1500,9 +1569,13 @@ class Builder:
             raise GeneratorError(
                 "the engine interface output(s) {0} are neither registered by an output key nor listed "
                 "under outputs.not_registered".format(", ".join(missing)))
-        unused = [name for name in self.plug_options if not any(entry.get("only_when") == name for entry in outputs)]
+        asked = {entry.get("auto_if") for entry in self.overlay["prompts"]["entries"].values()
+                 if isinstance(entry, dict)}
+        unused = [name for name in self.plug_options
+                  if name not in asked and not any(entry.get("only_when") == name for entry in outputs)]
         if unused:
-            raise GeneratorError("run option(s) {0} without 'cli' are named by no output's only_when".format(unused))
+            raise GeneratorError("run option(s) {0} without 'cli' are named by no output's only_when and by no "
+                                 "prompts entry's auto_if".format(unused))
         self.outputs = outputs
         self.adapter_outputs = self._adapter_outputs(captions)
         unused = sorted(set(self._wording()) - captions)
@@ -2373,6 +2446,7 @@ class Builder:
         or a reference mode's writes, the gates of the 'ask' box and of a
         reproduction-only mode."""
         writer = self.adapter.with_table(self.table)
+        self.preset_configs = {}
         defaults = {record["key"]: record["default"] for record in self.fields}
         given = {}
         for name, path, value, _fields in self.preset_sets:
@@ -2393,6 +2467,7 @@ class Builder:
                 raise GeneratorError(
                     "presets.{0}: the adapter refuses every run of this preset before launch ({1})".format(
                         name, exc)) from None
+            self.preset_configs[name] = config
             for path, value in given.get(name, {}).items():
                 if path in operators:
                     continue
@@ -2410,6 +2485,540 @@ class Builder:
                 raise GeneratorError("presets.{0}: its example config sets {1} = {2!r}, but the preset {3}".format(
                     name, path, value, sent))
 
+    # -- the prompts file (session V12) ------------------------------------------------------- #
+
+    def build_prompts(self):
+        """prompts_run.json and form_table.json 'prompts': one entry per EI
+        prompt (a shared anchor, one entry with 'also'), in EI order; id and
+        anchor from EI, the class and the texts from the overlay; every answer
+        linked to the EI answers it sends and every EI answer offered by a
+        button or left (with its reason); free_text derived from EI's
+        bad_answers; an auto entry only where Enter is the form's answer under
+        every preset that can ask it; the evidence plan from EI's
+        decision_points[*].evidence_before."""
+        spec = self.overlay["prompts"]
+        ei_prompts = self.ei.get("prompts")
+        if not isinstance(ei_prompts, list) or not ei_prompts:
+            raise GeneratorError("the engine interface lists no prompts")
+        by_id = {}
+        for prompt in ei_prompts:
+            if not isinstance(prompt, dict) or not self.has_text(prompt.get("id")):
+                raise GeneratorError("the engine interface lists a prompt without an id")
+            by_id[prompt["id"]] = prompt
+        if spec["actions"] != list(RUN_ACTIONS):
+            raise GeneratorError("prompts.actions must be the actions that start the engine: {0}".format(
+                list(RUN_ACTIONS)))
+        entries = spec["entries"]
+        if not isinstance(entries, dict) or not entries:
+            raise GeneratorError("prompts.entries must be an object {EI prompt id: entry}")
+        covered = {}
+        for pid, entry in entries.items():
+            where = "prompts.entries.{0}".format(pid)
+            if pid not in by_id:
+                raise GeneratorError("{0}: {1!r} is not a prompt of the engine interface".format(where, pid))
+            if not isinstance(entry, dict):
+                raise GeneratorError("form_overlay.json: {0} must be an object".format(where))
+            covered.setdefault(pid, pid)
+            also = entry.get("also", [])
+            if not isinstance(also, list):
+                raise GeneratorError("{0}.also must be a list of EI prompt ids".format(where))
+            for other in also:
+                if other not in by_id or other in entries or other in covered:
+                    raise GeneratorError(
+                        "{0}.also: {1!r} is not an EI prompt that no other entry covers".format(where, other))
+                if by_id[other].get("anchor") != by_id[pid].get("anchor") \
+                        or by_id[other].get("template") != by_id[pid].get("template") \
+                        or [a.get("answer") for a in by_id[other].get("answers", [])] != \
+                        [a.get("answer") for a in by_id[pid].get("answers", [])]:
+                    raise GeneratorError(
+                        "{0}.also: {1} does not share the anchor, the template and the answers of {2}".format(
+                            where, other, pid))
+                covered[other] = pid
+        missing = [prompt["id"] for prompt in ei_prompts if prompt["id"] not in covered]
+        if missing:
+            raise GeneratorError("prompts.entries: the engine interface prompt(s) {0} have no entry".format(
+                ", ".join(missing)))
+        evidence = self._evidence_plan(spec["evidence"], entries)
+        options = []
+        built = []
+        self.prompt_rows = []
+        self.auto_facts = {}
+        for prompt in ei_prompts:
+            pid = prompt["id"]
+            if covered[pid] != pid:
+                continue
+            item = self._prompt_entry(pid, entries[pid], prompt, evidence)
+            built.append(item)
+            option = entries[pid].get("auto_if")
+            if option is not None and option not in options:
+                options.append(option)
+        for prompt in ei_prompts:
+            item = next(entry for entry in built if entry["id"] == covered[prompt["id"]])
+            self.prompt_rows.append((prompt["id"], item))
+            if item["id"] != prompt["id"]:            # an 'also' prompt: Enter must be the form's answer too
+                self._check_auto(prompt["id"], prompt, "prompts.entries.{0}.also".format(item["id"]))
+        self.prompts = {"schema": PROMPTS_SCHEMA, "prompts": built}
+        self.table["prompts"] = {"file": PROMPTS_FILE, "actions": list(RUN_ACTIONS), "options": sorted(options),
+                                 "evidence": evidence}
+
+    def _prompt_entry(self, pid, entry, prompt, evidence):
+        where = "prompts.entries.{0}".format(pid)
+        unknown = set(entry) - PROMPT_ENTRY_ATTRS
+        if unknown:
+            raise GeneratorError(
+                "{0} has unknown attribute(s) {1} (id, anchor, mode, answer and free_text are derived, never "
+                "typed)".format(where, sorted(unknown)))
+        cls = entry["class"]
+        if cls not in PROMPT_CLASSES:
+            raise GeneratorError("{0}.class must be one of {1}".format(where, list(PROMPT_CLASSES)))
+        for name in ("title", "help"):
+            if not self.has_text(entry[name]) or "\n" in entry[name]:
+                raise GeneratorError("{0}.{1} must be one line of text".format(where, name))
+        anchor = prompt.get("anchor")
+        if not isinstance(anchor, str) or not anchor.strip():
+            raise GeneratorError("the engine interface's prompt {0!r} has no anchor".format(pid))
+        item = {"id": pid, "anchor": anchor, "mode": cls}
+        if cls == "auto":
+            panel = sorted(set(entry) & (PROMPT_ENTRY_ATTRS - {"class", "title", "help", "also"}))
+            if panel:
+                raise GeneratorError("{0}: an auto entry is answered with Enter - {1} applies to check and "
+                                     "decision entries only".format(where, panel))
+            self._check_auto(pid, prompt, where)
+            item["answer"] = ""
+            item.update(title=entry["title"], help=entry["help"])
+            return item
+        if entry.get("also"):
+            raise GeneratorError("{0}.also: only an auto entry may carry other prompts".format(where))
+        answers, used = self._prompt_answers(pid, entry, prompt, where)
+        free_text = prompt.get("bad_answers") not in NO_FREE_TEXT
+        left = entry.get("left", {})
+        if not isinstance(left, dict):
+            raise GeneratorError("{0}.left must be an object {{EI answer: why no button offers it}}".format(where))
+        ei_answers = [answer.get("answer") for answer in prompt.get("answers", [])]
+        for text, reason in left.items():
+            if text not in ei_answers:
+                raise GeneratorError("{0}.left: {1!r} is not an answer of {2} in the engine interface".format(
+                    where, text, pid))
+            if text in used:
+                raise GeneratorError("{0}.left: {1!r} is already sent by '{2}'".format(where, text, used[text]))
+            if not self.has_text(reason):
+                raise GeneratorError("{0}.left.{1}: give the reason".format(where, text))
+        if left and not free_text:
+            raise GeneratorError(
+                "{0}.left: {1} has no 'Other answer...' line (the engine interface marks its bad answers {2}), so "
+                "an answer left to it could never be sent".format(where, pid, prompt.get("bad_answers")))
+        unoffered = [text for text in ei_answers if text not in used and text not in left]
+        if unoffered:
+            raise GeneratorError(
+                "{0}: the engine interface answer(s) {1} of {2} are sent by no button and not in 'left'".format(
+                    where, unoffered, pid))
+        option = entry.get("auto_if")
+        if option is not None:
+            proposal = next((answer for answer in answers if answer.get("proposal")), None)
+            if cls != "check" or option not in self.plug_options or proposal is None:
+                raise GeneratorError(
+                    "{0}.auto_if: only a check entry with a proposal may be answered by itself, and only through a "
+                    "tick box of the plug (run_options without 'cli'): {1!r}".format(where, option))
+            item["auto_if"] = {"param": option, "answer": proposal["template"]}
+        item.update(title=entry["title"], help=entry["help"])
+        if ("header" in entry) != ("header_regex" in entry):
+            raise GeneratorError("{0}: header and header_regex go together".format(where))
+        if "header" in entry:
+            self._check_header(entry["header"], entry["header_regex"], prompt, where)
+            item.update(header=entry["header"], header_regex=entry["header_regex"])
+        if "layout" in entry:
+            if entry["layout"] not in ("check", "decision"):
+                raise GeneratorError("{0}.layout must be check or decision".format(where))
+            item["layout"] = entry["layout"]
+        item["answers"] = answers
+        point = entry.get("evidence")
+        if point is not None:
+            if point not in evidence["points"] or evidence["prompts"].get(pid) != point:
+                raise GeneratorError("{0}.evidence: {1!r} is not a decision point of the engine interface that "
+                                     "lists {2}".format(where, point, pid))
+            item["evidence_command"] = evidence["command"]
+        fill = entry.get("row_fill")
+        if fill is not None:
+            plan = evidence["points"].get(point) if point else None
+            target = next((answer for answer in answers if answer["label"] == (fill or {}).get("answer")), None)
+            mapping = (fill or {}).get("map") if isinstance(fill, dict) else None
+            if plan is None or not any("k_table" in tab for tab in plan["tabs"]) or target is None \
+                    or not isinstance(mapping, dict) or not mapping \
+                    or any(column not in K_TABLE_COLUMNS for column in mapping) \
+                    or any(key not in [field["key"] for field in target.get("fields", [])] for key in mapping.values()):
+                raise GeneratorError(
+                    "{0}.row_fill: needs an evidence point with a K table, an answer label of this entry and a map "
+                    "{{K table column ({1}): a field key of that answer}}".format(where, ", ".join(K_TABLE_COLUMNS)))
+            item["row_fill"] = [{"file": K_TABLE_FILE, "answer": target["label"], "map": dict(mapping)}]
+        if not free_text:
+            item["free_text"] = False
+        return item
+
+    def _check_auto(self, pid, prompt, where):
+        """An auto entry: Enter is the form's answer under every preset that can
+        ask the question - EI 'enter' is usable, a key Enter needs in the config
+        file is written by the adapter under every preset, and each such preset
+        either writes a value that suppresses the question or writes a
+        pre-answer key Enter uses (brief V12 item 2a)."""
+        enter = str(prompt.get("enter", ""))
+        if not enter.strip() or enter.startswith(UNUSABLE_ENTER):
+            raise GeneratorError(
+                "{0}: an auto entry is answered with Enter, but the engine interface says of {1}'s Enter: "
+                "{2!r}".format(where, pid, enter))
+        given = re.findall(r"when the config file gives ([a-z_]+\.[a-z_]+)", enter)
+        keys = [key for key in prompt.get("pre_answer_keys", []) if isinstance(key, str)]
+        facts = {}
+        for name, config in self.preset_configs.items():
+            mode = self.preset_specs[name]["mode"]
+            if prompt.get("mode") not in ("both", mode):
+                facts[name] = "not asked ({0} mode only)".format(prompt.get("mode"))
+                continue
+            for key in given:
+                if not _config_has(config, key):
+                    raise GeneratorError(
+                        "{0}: Enter at {1} takes {2} only when the config file gives it, and the preset {3} does "
+                        "not write it".format(where, pid, key, name))
+            suppressed = [item for item in prompt.get("suppress", [])
+                          if _config_has(config, item["path"])
+                          and _same_value(_config_get(config, item["path"]), item["value"])]
+            if suppressed:
+                facts[name] = "not asked: {0} = {1}".format(
+                    suppressed[0]["path"], json.dumps(suppressed[0]["value"]))
+                continue
+            written = [key for key in keys if _config_has(config, key)]
+            if not written:
+                raise GeneratorError(
+                    "{0}: under the preset {1} nothing suppresses {2} and none of its pre-answer keys {3} is "
+                    "written, so Enter would not be the form's answer".format(where, name, pid, keys))
+            facts[name] = "Enter ({0} written): {1}".format(", ".join(written), enter)
+        self.auto_facts[pid] = facts
+
+    def _prompt_answers(self, pid, entry, prompt, where):
+        answers = entry.get("answers")
+        if not isinstance(answers, list) or not answers:
+            raise GeneratorError("{0}: a {1} entry needs answers".format(where, entry["class"]))
+        ei_answers = [answer.get("answer") for answer in prompt.get("answers", [])]
+        enter = str(prompt.get("enter", ""))
+        used, labels, built = {}, set(), []
+        for index, answer in enumerate(answers):
+            here = "{0}.answers[{1}]".format(where, index)
+            if not isinstance(answer, dict):
+                raise GeneratorError("form_overlay.json: {0} must be an object".format(here))
+            unknown = set(answer) - ANSWER_ATTRS
+            if unknown:
+                raise GeneratorError("{0} has unknown attribute(s) {1}".format(here, sorted(unknown)))
+            for attr in REQUIRED["prompts.entries.*.answers[*]"]:
+                if attr not in answer:
+                    raise GeneratorError("form_overlay.json: {0} needs {1!r}".format(here, attr))
+            label = self._panel_label(answer["label"], here)
+            if label in labels:
+                raise GeneratorError("{0}: label {1!r} twice".format(here, label))
+            labels.add(label)
+            links = answer["ei"] if isinstance(answer["ei"], list) else [answer["ei"]]
+            if not links or not all(isinstance(link, str) for link in links):
+                raise GeneratorError("{0}.ei: an EI answer (text) or a list of them".format(here))
+            for link in links:
+                if link == "" and "" not in ei_answers:
+                    if enter.startswith(("unusable", "unguarded")) or not enter.strip():
+                        raise GeneratorError("{0}.ei: Enter is no answer of {1} ({2!r})".format(here, pid, enter))
+                elif link != "" and link not in ei_answers:
+                    raise GeneratorError("{0}.ei: {1!r} is not an answer of {2} in the engine interface".format(
+                        here, link, pid))
+                if link in used:
+                    raise GeneratorError("{0}.ei: {1!r} is already sent by '{2}'".format(here, link, used[link]))
+                used[link] = label
+            item = {"label": label}
+            if "template" not in answer:
+                if len(links) != 1 or "fields" in answer:
+                    raise GeneratorError("{0}: give a template (with fields) for a pattern or several EI "
+                                         "answers".format(here))
+                item["template"] = self._literal_answer(links[0], here)
+            else:
+                item["template"], item["fields"] = self._pattern_answer(answer, links, here)
+            if not isinstance(answer["terminal"], bool):
+                raise GeneratorError("{0}.terminal must be true or false".format(here))
+            item["terminal"] = answer["terminal"]
+            if "proposal" in answer:
+                if answer["proposal"] is not True or any(other.get("proposal") for other in built):
+                    raise GeneratorError("{0}.proposal: true on at most one answer".format(here))
+                item["proposal"] = True
+            if "enabled_when" in answer:
+                text = answer["enabled_when"]
+                if not self.has_text(text) or "\n" in text or not (
+                        text in str(prompt.get("template", "")) or text in str(prompt.get("condition", ""))):
+                    raise GeneratorError(
+                        "{0}.enabled_when {1!r} is not text of {2}'s question line (EI template or the expansions "
+                        "its condition quotes)".format(here, text, pid))
+                item["enabled_when"] = text
+            built.append(item)
+        return built, used
+
+    def _panel_label(self, label, where):
+        if not isinstance(label, str) or not label.strip() or "\n" in label or label != label.strip():
+            raise GeneratorError("{0}: a label is one line of text".format(where))
+        if len(label) > MAX_LABEL:
+            raise GeneratorError("{0}: label {1!r} has {2} characters; the limit is {3}".format(
+                where, label, len(label), MAX_LABEL))
+        return label
+
+    @staticmethod
+    def _literal_answer(text, where):
+        """The template of a button that sends one literal EI answer: "" (Enter),
+        a plain token, or the first of 'a / b' alternatives - never a pattern."""
+        choices = [part.strip() for part in text.split(" / ")] if text else [""]
+        if not all(part == "" or re.fullmatch(r"[A-Za-z0-9-]+", part) for part in choices) or \
+                (len(choices) > 1 and "" in choices):
+            raise GeneratorError(
+                "{0}: the engine interface answer {1!r} is a pattern - give a template with fields".format(
+                    where, text))
+        return choices[0]
+
+    def _pattern_answer(self, answer, links, where):
+        template = answer["template"]
+        if not isinstance(template, str) or "\n" in template or not template:
+            raise GeneratorError("{0}.template must be one line of text".format(where))
+        keys = re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", template)
+        chunks = [part for part in re.split(r"\{[A-Za-z_][A-Za-z0-9_]*\}", template)]
+        if any("{" in part or "}" in part for part in chunks) or len(set(keys)) != len(keys) or not keys:
+            raise GeneratorError("{0}.template {1!r}: plain {{field}} placeholders, each once".format(
+                where, template))
+        for link in links:
+            if link.startswith("<") and link.endswith(">"):
+                if template != "{" + keys[0] + "}" or len(keys) != 1:
+                    raise GeneratorError("{0}.template {1!r}: the engine interface answer {2!r} is one typed "
+                                         "value - the template is one placeholder".format(where, template, link))
+            elif not all(part in link for part in chunks if part):
+                raise GeneratorError("{0}.template {1!r} does not have the shape of the engine interface answer "
+                                     "{2!r}".format(where, template, link))
+        fields = answer.get("fields")
+        if not isinstance(fields, list) or not fields:
+            raise GeneratorError("{0}.fields: a template with placeholders needs its fields".format(where))
+        built = [self._panel_field(field, "{0}.fields[{1}]".format(where, index))
+                 for index, field in enumerate(fields)]
+        if sorted(field["key"] for field in built) != sorted(keys):
+            raise GeneratorError("{0}: every placeholder of the template is one field and every field is "
+                                 "used".format(where))
+        return template, built
+
+    def _panel_field(self, field, where):
+        if not isinstance(field, dict):
+            raise GeneratorError("form_overlay.json: {0} must be an object".format(where))
+        unknown = set(field) - PANEL_FIELD_ATTRS
+        if unknown:
+            raise GeneratorError("{0} has unknown attribute(s) {1}".format(where, sorted(unknown)))
+        for attr in ("key", "label", "type"):
+            if attr not in field:
+                raise GeneratorError("form_overlay.json: {0} needs {1!r}".format(where, attr))
+        if not isinstance(field["key"], str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field["key"]):
+            raise GeneratorError("{0}.key must be a name".format(where))
+        item = {"key": field["key"], "label": self._panel_label(field["label"], where), "type": field["type"]}
+        kind = field["type"]
+        if kind not in ("int", "float", "choice", "text", "int_list"):
+            raise GeneratorError("{0}.type must be int, float, choice, text or int_list".format(where))
+        if kind == "choice":
+            path = field.get("choices_from")
+            self._know(path, where + ".choices_from")
+            choices = self.by_path[path].get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise GeneratorError("{0}.choices_from: {1} has no choices in the engine interface".format(
+                    where, path))
+            item["choices"] = list(choices)
+        elif "choices_from" in field:
+            raise GeneratorError("{0}.choices_from belongs to a choice field".format(where))
+        for name in ("min", "min_exclusive", "max", "max_exclusive", "min_items", "separator"):
+            if name in field:
+                item[name] = field[name]
+        return item
+
+    @staticmethod
+    def _sample_line(template):
+        """The last line of an EI prompt template with sample values: a formatted
+        placeholder ({x:.1f}, {x:g}) as 12.5 in its format, a bare one as 7."""
+        def sample(found):
+            spec = found.group(2)
+            return format(12.5, spec) if spec else "7"
+        return re.sub(r"\{(\w+)(?::([^{}]*))?\}", sample, str(template).split("\n")[-1])
+
+    def _check_header(self, header, pattern, prompt, where):
+        try:
+            compiled = re.compile(pattern)
+        except (re.error, TypeError) as exc:
+            raise GeneratorError("{0}.header_regex does not compile: {1}".format(where, exc)) from None
+        names = re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", header) if isinstance(header, str) else None
+        if not self.has_text(header) or "\n" in header or not names \
+                or any(name not in compiled.groupindex for name in names):
+            raise GeneratorError("{0}.header: one line whose every {{name}} is a named group of "
+                                 "header_regex".format(where))
+        line = self._sample_line(prompt.get("template", ""))
+        if compiled.search(line) is None:
+            raise GeneratorError("{0}.header_regex does not match {1}'s question line {2!r}".format(
+                where, prompt["id"], line))
+
+    def _evidence_plan(self, spec, entries):
+        """form_table.json prompts.evidence: the evidence command and, per EI
+        decision point, its tabs - every file one of the point's EI
+        evidence_before paths - and its K table, notes and adopted-method
+        source, read by adapter.py's evidence command."""
+        where = "prompts.evidence"
+        command = spec["command"]
+        tokens = command.split() if isinstance(command, str) else []
+        word = getattr(self.adapter, "EVIDENCE_COMMAND", None)
+        if len(tokens) < 3 or tokens[:2] != ["{python}", "adapter.py"] or (word and tokens[2] != word) \
+                or "{prompt_id}" not in tokens or "{evidence_dir}" not in command or "{input:" in command:
+            raise GeneratorError(
+                "{0}.command: '{{python}} adapter.py <evidence word> ...' with {{prompt_id}} and {{evidence_dir}} "
+                "and no {{input:...}} (the file serves both run actions)".format(where))
+        self._know(spec["method_choices"], where + ".method_choices")
+        methods = self.by_path[spec["method_choices"]].get("choices")
+        if not isinstance(methods, list) or not methods:
+            raise GeneratorError("{0}.method_choices: no choices in the engine interface".format(where))
+        points_ei = {point.get("id"): point for point in self.ei.get("decision_points", [])}
+        prompts = {}
+        for pid, entry in entries.items():
+            point = entry.get("evidence") if isinstance(entry, dict) else None
+            if point is None:
+                continue
+            listed = points_ei.get(point, {}).get("prompts", [])
+            if pid not in listed:
+                raise GeneratorError("prompts.entries.{0}.evidence: {1!r} is not a decision point of the engine "
+                                     "interface that lists {0}".format(pid, point))
+            prompts[pid] = point
+        points = {}
+        if not isinstance(spec["points"], dict):
+            raise GeneratorError("{0}.points must be an object {{EI decision point: plan}}".format(where))
+        for name, plan in spec["points"].items():
+            here = "{0}.points.{1}".format(where, name)
+            point = points_ei.get(name)
+            if point is None:
+                raise GeneratorError("{0}: {1!r} is not a decision point of the engine interface".format(here, name))
+            if not isinstance(plan, dict) or set(plan) - {"tabs", "notes", "adopted"}:
+                raise GeneratorError("{0}: tabs, notes and adopted only".format(here))
+            paths = [item.get("path") for item in point.get("evidence_before", [])]
+            adopted = self._adopted_source(plan.get("adopted"), here) if "adopted" in plan else None
+            tabs = []
+            if not isinstance(plan["tabs"], list) or not plan["tabs"]:
+                raise GeneratorError("{0}.tabs must be a list of tabs".format(here))
+            for index, tab in enumerate(plan["tabs"]):
+                tabs.append(self._evidence_tab(tab, paths, adopted, "{0}.tabs[{1}]".format(here, index)))
+            notes = [self._evidence_note(note, paths, adopted, "{0}.notes[{1}]".format(here, index))
+                     for index, note in enumerate(plan.get("notes", []))]
+            stage = point.get("stage")
+            if stage not in self.stages:
+                raise GeneratorError("{0}: the engine interface gives the point no stage".format(here))
+            body = {"stage": stage, "tabs": tabs, "notes": notes}
+            if adopted is not None:
+                body["adopted"] = adopted
+            points[name] = body
+        unused = sorted(set(prompts.values()) - set(points))
+        if unused:
+            raise GeneratorError("{0}.points: no plan for {1}".format(where, unused))
+        return {"command": command, "k_table_file": K_TABLE_FILE, "k_table_columns": list(K_TABLE_COLUMNS),
+                "methods": list(methods), "prompts": prompts, "points": points}
+
+    def _adopted_source(self, spec, where):
+        """Where the method feeding the later stages is recorded: a file and its
+        key path, checked against the EI decision point that records it."""
+        here = where + ".adopted"
+        if not isinstance(spec, dict) or set(spec) != {"file", "path", "recorded_in", "reason"} \
+                or not isinstance(spec["path"], list) or len(spec["path"]) < 2 \
+                or not all(self.has_text(key) for key in spec["path"]) or not self.has_text(spec["reason"]):
+            raise GeneratorError("{0}: file, path (keys), recorded_in (an EI decision point) and reason".format(here))
+        recorded = " ".join(str(text) for text in next(
+            (point.get("recorded", []) for point in self.ei.get("decision_points", [])
+             if point.get("id") == spec["recorded_in"]), []))
+        if spec["file"] not in recorded or not all(key in recorded for key in spec["path"][1:-1]):
+            raise GeneratorError(
+                "{0}: the engine interface's decision point {1!r} does not record {2} {3}".format(
+                    here, spec["recorded_in"], spec["file"], ".".join(spec["path"][:-1])))
+        return {"file": spec["file"], "path": list(spec["path"])}
+
+    def _evidence_tab(self, tab, paths, adopted, where):
+        if not isinstance(tab, dict) or not self.has_text(tab.get("label")) or "\n" in tab["label"]:
+            raise GeneratorError("{0}: a tab has a one-line label".format(where))
+        label = tab["label"]
+        if "k_table" in tab:
+            if set(tab) != {"label", "k_table"}:
+                raise GeneratorError("{0}: a K table tab has a label and k_table only".format(where))
+            return {"label": label, "k_table": self._k_table(tab["k_table"], paths, where + ".k_table")}
+        if set(tab) - {"label", "files", "method"} or not isinstance(tab.get("files"), list) or not tab["files"]:
+            raise GeneratorError("{0}: label, files and (for the role stereonet) method".format(where))
+        for path in tab["files"]:
+            if path not in paths:
+                raise GeneratorError("{0}: {1!r} is not in the decision point's evidence_before".format(where, path))
+        per_method = any("<method>" in path for path in tab["files"])
+        if per_method != ("{method}" in label):
+            raise GeneratorError("{0}: a tab of <method> files carries {{method}} in its label (and only "
+                                 "such a tab)".format(where))
+        body = {"label": label, "files": list(tab["files"])}
+        if "method" in tab:
+            if tab["method"] != "adopted" or adopted is None or not per_method:
+                raise GeneratorError("{0}.method: 'adopted' on a <method> tab of a point with its adopted "
+                                     "source".format(where))
+            body["method"] = "adopted"
+        return body
+
+    def _k_table(self, spec, paths, where):
+        if not isinstance(spec, dict) or set(spec) != {"per_k", "per_k_columns", "criteria", "criteria_columns",
+                                                       "selected", "selected_key", "selected_reason"}:
+            raise GeneratorError("{0}: per_k, per_k_columns, criteria, criteria_columns, selected, selected_key and "
+                                 "selected_reason".format(where))
+        wanted = {"per_k_columns": ("K", "valid", "stable"), "criteria_columns": ("criterion", "K", "suggested_K")}
+        for name in ("per_k", "criteria", "selected"):
+            if spec[name] not in paths:
+                raise GeneratorError("{0}.{1}: {2!r} is not in the decision point's evidence_before".format(
+                    where, name, spec[name]))
+        files = {item["path"]: item for folder in self.ei["outputs"]["folders"] for item in folder["files"]}
+        for name, source in (("per_k_columns", "per_k"), ("criteria_columns", "criteria")):
+            columns = spec[name]
+            if not isinstance(columns, dict) or set(columns) != set(wanted[name]):
+                raise GeneratorError("{0}.{1} maps {2} to the file's columns".format(where, name, list(wanted[name])))
+            item = files.get(spec[source], {})
+            variants = [variant.get("columns") or [] for variant in (item.get("column_variants") or [])] \
+                or [item.get("columns") or []]
+            for column in columns.values():
+                if not all(column in variant for variant in variants):
+                    raise GeneratorError("{0}.{1}: {2!r} is not a column of {3} in the engine interface".format(
+                        where, name, column, spec[source]))
+        if not self.has_text(spec["selected_key"]) or not self.has_text(spec["selected_reason"]):
+            raise GeneratorError("{0}: selected_key with its reason".format(where))
+        return {"per_k": spec["per_k"], "per_k_columns": dict(spec["per_k_columns"]), "criteria": spec["criteria"],
+                "criteria_columns": dict(spec["criteria_columns"]), "selected": spec["selected"],
+                "selected_key": spec["selected_key"]}
+
+    def _evidence_note(self, note, paths, adopted, where):
+        if not isinstance(note, dict) or set(note) != {"file", "text", "values", "reason"} \
+                or not self.has_text(note["text"]) or not isinstance(note["values"], dict) \
+                or not self.has_text(note["reason"]):
+            raise GeneratorError("{0}: file, text, values and reason".format(where))
+        if note["file"] not in paths and not (adopted and note["file"] == adopted["file"]):
+            raise GeneratorError("{0}: {1!r} is neither in the decision point's evidence_before nor its adopted "
+                                 "source".format(where, note["file"]))
+        names = re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", note["text"])
+        if not names or set(names) != set(note["values"]) or not all(
+                isinstance(keys, list) and keys and all(self.has_text(key) for key in keys)
+                for keys in note["values"].values()):
+            raise GeneratorError("{0}: every {{name}} of the text is one value (a key path) and every value is "
+                                 "used".format(where))
+        return {"file": note["file"], "text": note["text"],
+                "values": {name: list(keys) for name, keys in note["values"].items()}}
+
+    def prompts_report(self):
+        lines = ["", "## Questions (prompts_run.json)", "",
+                 "| EI prompt | class | answers offered | auto_if | free_text |", "|---|---|---|---|---|"]
+        for pid, item in self.prompt_rows:
+            shared = "" if item["id"] == pid else " (entry {0})".format(item["id"])
+            offered = "; ".join("{0} = {1}".format(answer["label"], json.dumps(answer["template"]))
+                                for answer in item.get("answers", [])) or "Enter"
+            auto_if = "{0} -> {1}".format(item["auto_if"]["param"], json.dumps(item["auto_if"]["answer"])) \
+                if "auto_if" in item else ""
+            free = "" if item["mode"] == "auto" else ("no" if item.get("free_text") is False else "yes")
+            lines.append("| {0}{1} | {2} | {3} | {4} | {5} |".format(
+                pid, shared, item["mode"], offered.replace("|", "\\|"), auto_if, free))
+        lines += ["", "## Auto questions: why Enter is the form's answer, per preset", ""]
+        for pid, facts in self.auto_facts.items():
+            lines.append("- {0}: ".format(pid) + "; ".join("{0}: {1}".format(name, fact) for name, fact in facts.items()))
+        return lines
+
     def run(self):
         self.place_keys()
         self.place_run_options()
@@ -2426,6 +3035,7 @@ class Builder:
         self.build_import()
         self.build_table()
         self.check_presets_with_the_writers()
+        self.build_prompts()
         return self
 
     # -- the files ---------------------------------------------------------------------------- #
@@ -2444,6 +3054,7 @@ class Builder:
             "params_stereonets.json": dump_fields([]).encode("utf-8"),
             "presets_run.json": (json.dumps(self.presets, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
             "form_table.json": dump_table(self.table).encode("utf-8"),
+            PROMPTS_FILE: (json.dumps(self.prompts, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
         }
 
     def report_text(self):
@@ -2483,6 +3094,7 @@ class Builder:
             lines.append("| {0} ({1}) | {2} | {3} | {4} | {4} | {5} |".format(
                 entry["key"], entry["action"], entry["label"], "yes" if entry["first"] else "", entry["optional"],
                 entry.get("caption", "")))
+        lines += self.prompts_report()
         return "\n".join(lines) + "\n"
 
 

@@ -1,5 +1,5 @@
 # GENERATED: params_run.json, params_redo.json, params_stereonets.json,
-# presets_run.json and form_table.json are written by tools/gen_params.py from
+# presets_run.json, form_table.json and prompts_run.json are written by tools/gen_params.py from
 # the engine's own interface description
 # (../../../geohazard-pipeline/docs/engine_interface.json, schema
 # engine-interface-1) and form_overlay.json - run it from the repo root, in the
@@ -12,7 +12,8 @@
 # progress blocks are what the generator composes from the overlay and EI into form_table.json
 # ('outputs', 'adapter_outputs', 'progress'): tests/test_geohazard_results.py compares them, so
 # edit the overlay, run the generator, then copy the change here. The same holds for the
-# preflight and import_config commands of the two run actions (form_table.json 'commands'). The captions are composed
+# preflight and import_config commands of the two run actions (form_table.json 'commands') and
+# their 'prompts:' file (form_table.json 'prompts'; the questions, session V12). The captions are composed
 # from the overlay's wording W1-W8 (spec 1.11), each rule typed once there; 'optional' is
 # derived from EI by the generator.
 #
@@ -29,7 +30,7 @@
 # history; artifacts register from the nested stage folders.
 id: geohazard
 name: Geohazard (structure & hazard layers)
-version: 1.8.0   # V9 (2026-11-26): the record fields (Excluded sets, Declared joint families, Face-surface families) are rows of Set id, Dip, Dip direction and Tolerance (the shell's record_list; the bounds the pipeline loader's, from form_overlay.json record_columns) and the reference point and the global face override boxes (number_tuple; the reference with Browse); the progress bar shows the method, K and 'k of n'; the pre-flight (preflight: every pre-launch refusal that applies, the warnings with one-click fixes, the redo plan, the exact config a run writes - Preview config and Export) and the import (import_config: a pipeline config file read back into the form after the pipeline's own strict loader) on both run actions, and the console question 'Continue anyway? [y/N]' removed; 'Kinematic records' captioned W5; 'Redo from stage' no longer offers 01_ingest; a project folder too deep for Windows' path limit is refused before launch unless long paths are enabled; 'Same as the continued run' reads an earlier run's text values once. V6 (2026-11-24): the shell's progress bar (a progress block on run and redo_stage: the engine's */progress.json, schema progress-1, slots mapped from EI progress.keys, polling stops at finished or failed); every output named (label), placed (first = Key results, in the briefing's order of GA1 9.2) and explained (caption: W1-W8 beside each result, composed in the overlay); optional outputs (no 'declared output missing' warning for a stage the run did not reach, a setting that switches a result off or the plug's own skips); the reference point asked about before Run (required "confirm" with its note, run form only); 'Batch mode (--yes)' is now 'Run unattended (--yes)' and 'Adopt (batch runs)' 'Adopt (unattended runs)'; a redo stage after 'Run up to stage' and a redo from 01_ingest are refused before launch; the reading paragraph of the action descriptions is two lines pointing to the captions. V3 (2026-11-23): 'Continue / redo a run' - its settings are the run being continued's ('Same as the continued run', from that job's recorded form) or this form's; every setting is compared with the run that computed each reused stage, and 'Redo from stage' Auto continues, redoes from the earliest stage the changes need, or refuses (nothing to do, a new run needed, a stereonets-only change); a later explicit stage is refused; the lineage of reused stages is checked (run card done hashes). Before launch the engine rules the form can break, batch mode without the adoption and the set roles, and an unreadable LAS/LAZ cloud are refused; warnings (reference point, memory, GMM, Legacy) are printed and kept in preflight_warnings.txt; the engine writes no bytecode into the pipeline folder. V2 (2026-11-23): the engine runs as its own process (python -u -m geohazard_pipeline.main, cwd the pipeline root); refusals, crashes, usage errors and the three operator stops are told apart (adapter_error.txt / adapter_cancelled.txt); progress.py removed (the engine's own [progress] lines); new action 'stereonets'; new results (edge-free evidence, set probability, direct toppling, edge clouds, Dips export, the optional 06 labeled cloud); the reading paragraph (W1-W8) in the descriptions. V1 (2026-11-22): the form, the presets and the adapter's key table are generated from the engine interface description + form_overlay.json; runtime gate on engine-interface-1. S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g). Pipeline ../geohazard-pipeline at 53e43ff
+version: 1.9.0   # V12 (2026-11-26): the questions through the shell - 'prompts: prompts_run.json' on both run actions (driven mode with the prompt panel, A6 / A7): the 23 EI prompts as 22 entries (the two stage-06 radius questions share one), generated from EI prompts[*] and the overlay's 'prompts' section; auto (Enter is the form's answer under every preset, checked by the generator): the 03 radius, normals and invert questions, friction, the 06 radius and the legacy 05 questions; check (the engine's proposal, buttons and typed fields): the 01 mapping and its per-column index, the spacing and its out-of-band confirmation, the two 02 CRS questions, the local-frame menu and its angle, the 04 legacy radius and the global face; decision (never automatic): the joint-set review and its confirmation, the set role and its justification; free text off where a bad answer crashes or stops the engine; a new run option 'Accept input proposals' answers the 01 mapping and spacing and the two CRS questions with their proposal; the evidence command (adapter.py evidence) shows the edge-free comparison, each method's criteria plot and stereonet, the K table (method, K, valid, stable, suggested by, selected - copied from per_k.csv, criteria.csv and criteria_plot_data.json) and the comparison at the joint-set review and its confirmation, and the adopted joint sets, the adopted method's stereonet and the edge-free comparison at the set role (a reused stage 03 through the run card); a K-table row fills 'Adopt a method's fit at K'; the pre-flight's config is the bytes a driven run writes. V9 (2026-11-26): the record fields (Excluded sets, Declared joint families, Face-surface families) are rows of Set id, Dip, Dip direction and Tolerance (the shell's record_list; the bounds the pipeline loader's, from form_overlay.json record_columns) and the reference point and the global face override boxes (number_tuple; the reference with Browse); the progress bar shows the method, K and 'k of n'; the pre-flight (preflight: every pre-launch refusal that applies, the warnings with one-click fixes, the redo plan, the exact config a run writes - Preview config and Export) and the import (import_config: a pipeline config file read back into the form after the pipeline's own strict loader) on both run actions, and the console question 'Continue anyway? [y/N]' removed; 'Kinematic records' captioned W5; 'Redo from stage' no longer offers 01_ingest; a project folder too deep for Windows' path limit is refused before launch unless long paths are enabled; 'Same as the continued run' reads an earlier run's text values once. V6 (2026-11-24): the shell's progress bar (a progress block on run and redo_stage: the engine's */progress.json, schema progress-1, slots mapped from EI progress.keys, polling stops at finished or failed); every output named (label), placed (first = Key results, in the briefing's order of GA1 9.2) and explained (caption: W1-W8 beside each result, composed in the overlay); optional outputs (no 'declared output missing' warning for a stage the run did not reach, a setting that switches a result off or the plug's own skips); the reference point asked about before Run (required "confirm" with its note, run form only); 'Batch mode (--yes)' is now 'Run unattended (--yes)' and 'Adopt (batch runs)' 'Adopt (unattended runs)'; a redo stage after 'Run up to stage' and a redo from 01_ingest are refused before launch; the reading paragraph of the action descriptions is two lines pointing to the captions. V3 (2026-11-23): 'Continue / redo a run' - its settings are the run being continued's ('Same as the continued run', from that job's recorded form) or this form's; every setting is compared with the run that computed each reused stage, and 'Redo from stage' Auto continues, redoes from the earliest stage the changes need, or refuses (nothing to do, a new run needed, a stereonets-only change); a later explicit stage is refused; the lineage of reused stages is checked (run card done hashes). Before launch the engine rules the form can break, batch mode without the adoption and the set roles, and an unreadable LAS/LAZ cloud are refused; warnings (reference point, memory, GMM, Legacy) are printed and kept in preflight_warnings.txt; the engine writes no bytecode into the pipeline folder. V2 (2026-11-23): the engine runs as its own process (python -u -m geohazard_pipeline.main, cwd the pipeline root); refusals, crashes, usage errors and the three operator stops are told apart (adapter_error.txt / adapter_cancelled.txt); progress.py removed (the engine's own [progress] lines); new action 'stereonets'; new results (edge-free evidence, set probability, direct toppling, edge clouds, Dips export, the optional 06 labeled cloud); the reading paragraph (W1-W8) in the descriptions. V1 (2026-11-22): the form, the presets and the adapter's key table are generated from the engine interface description + form_overlay.json; runtime gate on engine-interface-1. S1 (2026-11-21): the reference rule follows the engine (stage rules S2, S7g). Pipeline ../geohazard-pipeline at 53e43ff
 # source: the interface description and configs/*.json of ../geohazard-pipeline at 53e43ff
 # (default_example.json = 'audited', legacy_reproduction.json = 'legacy_aug2026',
 # 'working_set' = audited + the three methods + all sets are joints); presets_run.json
@@ -39,10 +40,9 @@ description: >
   Staged rock-slope pipeline: ingest, orientation, facets and joint sets,
   edges, stereonet and kinematic screens (kinematic susceptibility, not
   stability), hazard layers (read side by side; no combined hazard index).
-  The run and redo actions are interactive by design: the pipeline asks its
-  questions in the console window (mapping, spacing, radius, normals,
-  joint-set review, set roles, friction) - they run attached to their own
-  console window.
+  The run and redo actions are interactive by design: the pipeline's
+  questions (mapping, spacing, radius, normals, joint-set review, set roles,
+  friction) appear in LithoCloud's Question tab.
 
 actions:
   - id: run
@@ -57,11 +57,11 @@ actions:
       sets, the friction angle, the slope face and the overhang tolerance, set
       probability, direct toppling, the edge-free stereonets and the grid cell.
       Advanced (one collapsed group per pipeline block) holds every other key,
-      the waivers, 'Run unattended', the run tag and 'Register the labeled cloud';
-      Legacy holds the reproduction switches (Legacy preset only). The pipeline
-      runs as its own process and asks its questions in the console window
-      (mapping, spacing, radius, normals, joint-set review, set roles,
-      friction); 'Run unattended (--yes)' passes --yes and answers them automatically: it is
+      the waivers, 'Accept input proposals', 'Run unattended', the run tag and
+      'Register the labeled cloud'; Legacy holds the reproduction switches
+      (Legacy preset only). The pipeline runs as its own process and its
+      questions (mapping, spacing, radius, normals, joint-set review, set
+      roles, friction) appear in LithoCloud's Question tab; 'Run unattended (--yes)' passes --yes and answers them automatically: it is
       refused unless the form already holds the joint-set adoption (when stage
       03 runs) and the set roles - all sets are joints, or a family row - (when
       stage 05 runs, Audited and Working set), and the engine still STOPS where
@@ -70,7 +70,7 @@ actions:
       rule), and a LAS/LAZ cloud laspy cannot read here and a project folder
       too deep for Windows' path limit are refused; warnings - a reference
       point far from or inside the cloud's bounding box, a big cloud, GMM on a
-      big cloud, the Legacy preset - are printed at the top of the console and
+      big cloud, the Legacy preset - are printed at the top of the run's log and
       kept in preflight_warnings.txt. The studio runs the same checks before it
       starts the job (the pre-flight): every refusal that applies, and the
       warnings with a one-click fix where one helps ('Stop after 04_edges',
@@ -85,6 +85,7 @@ actions:
       Reading the results: each result's caption (above the result and in the
       result list's tooltip) gives the rules for reading it.
     interactive: true
+    prompts: prompts_run.json   # V12: generated (form_table.json 'prompts'; a test compares)
     inputs:
       - {key: cloud, type: pointcloud}
     outputs:   # in the briefing's order (GA1 9.2): the shell lists the 'first' ones as Key results
@@ -312,8 +313,9 @@ actions:
       'Settings': 'Same as the continued run' (the default) uses again the
       settings that run was started with, as LithoCloud recorded them - from
       this form only the stage to stop at, the stage to redo, the tag, 'Run
-      unattended' and 'Register the labeled cloud' are used; 'This form' uses every
-      field of this form. Before the engine starts, every setting is compared
+      unattended', 'Accept input proposals' and 'Register the labeled cloud' are
+      used; 'This form' uses every field of this form. The questions appear in
+      LithoCloud's Question tab. Before the engine starts, every setting is compared
       with the run that computed each stage to be reused. 'Redo from stage'
       Auto (the default) does what the changes need: nothing changed - the run
       continues where the earlier one stopped, or is refused when every stage
@@ -339,6 +341,7 @@ actions:
       Reading the results: each result's caption (above the result and in the
       result list's tooltip) gives the rules for reading it.
     interactive: true
+    prompts: prompts_run.json   # V12: the run action's file (form_table.json 'prompts')
     inputs:
       - {key: previous_run, type: report}
     outputs:   # the run action's outputs (YAML aliases); a continued run never computes 01_ingest

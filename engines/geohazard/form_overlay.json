@@ -4,11 +4,11 @@
   "about": [
     "HAND-WRITTEN. The only hand-written field knowledge of the geohazard plug.",
     "It holds what the engine interface (EI: <pipeline>/docs/engine_interface.json) lacks: labels, placement, order, visibility, widgets, the controls that are not config keys, the run options, the preset metadata and the earliest stage each key feeds. Types, defaults, choices, ranges, units and the help text (EI 'meaning') are read from EI by tools/gen_params.py and are never typed here.",
-    "After an edit run: python engines/geohazard/tools/gen_params.py  (from the repo root), then the geohazard tests. Never edit the five generated files (params_run.json, params_redo.json, params_stereonets.json, presets_run.json, form_table.json) by hand.",
+    "After an edit run: python engines/geohazard/tools/gen_params.py  (from the repo root), then the geohazard tests. Never edit the six generated files (params_run.json, params_redo.json, params_stereonets.json, presets_run.json, form_table.json, prompts_run.json) by hand.",
     "keys.<EI path>: label (<= 28 characters), place (frequent | advanced | legacy | adapter | hidden), order, field (the form key when it is not <block>_<key>), widget, visible_when (ONE controller: {path, in} | {path, tick, in} | {control, in} | {preset: default | legacy}), choice_labels, help (a prefix put before the EI meaning), bounds ({min, max, reason} - an override always states its reason), earliest_stage (a stage, 'S-1' or 'none' = never moves the redo floor), reason (why a key is adapter-owned or hidden), presence (for a key the interface calls presence-sensitive: 'always' = written under every preset, 'when_shown' = written only while its field is shown).",
     "A key without an entry follows 'defaults': Advanced, in the group of its EI block, in EI order, with a label derived from its name.",
     "keys.<EI path>.written_under: a preset mode (default | legacy); the key is written only under the presets of that mode, its field stays as visible_when says.",
-    "run_options.<name>: a CLI argument of EI cli.arguments ('cli'), or, without 'cli', a tick box of the plug itself ('type': 'bool') that an output names in 'only_when'.",
+    "run_options.<name>: a CLI argument of EI cli.arguments ('cli'), or, without 'cli', a tick box of the plug itself ('type': 'bool') that an output names in 'only_when' or a prompts entry names in 'auto_if'.",
     "launch: how the adapter starts the engine and reads its end (spec 1.5); every value is checked against EI cli, environment, prompts and progress, and the generated values land in form_table.json 'launch'.",
     "outputs.keys.<output key>: the shell type and the EI output paths (EI outputs.folders[*].files[*].path) it registers, in this order; only_when (a plug run option that must be ticked), skip_on_redo_when_resumed_has (a stage: not registered by a redo whose resumed chain has it completed) and skip_when_present (an EI output path: not registered when that file exists), each skip with its reason; outputs.not_registered.<EI path>: why that output is never registered. Every EI output path is in exactly one of the two.",
     "run_options.<name> with 'action': a field of that action's form only, placed first in it in overlay order. Without 'cli' it is a choice of the plug ('type': 'choice', 'choices', 'choice_labels', 'default'); 'auto' ({value, label}) on the redo option is a choice the adapter resolves (session V3, rule R1) and never passes to the engine.",
@@ -23,6 +23,7 @@
     "run_options.<name>.not_offered (with not_offered_reason): choices of the engine's argument that the action's own form leaves out (the adapter still refuses them in a hand-written params file).",
     "preflight.path_limit (session V9 item 5c): Windows' path limit and the length of the longest result file at which the pre-flight and the run refuse, unless long paths are enabled for the process.",
     "commands (session V9 items 3, 4, 6; architecture section 23, A11): the pre-flight and import command templates of the run and redo_stage actions, composed into form_table.json 'commands'; engine.yaml declares them by hand and a test compares.",
+    "prompts (session V12; architecture sections 24, 25): the questions of the run actions, generated into prompts_run.json. entries.<EI prompt id>: class (auto | check | decision, spec 1.6), title, help; also (other EI prompts of the same anchor, template and answers); auto_if (a tick box of the plug; the entry's proposal is sent by itself); header + header_regex, layout, evidence (an EI decision point listing the prompt: the evidence command), row_fill ({answer, map} from the K table). answers[*]: label (<= 28 characters), ei (the EI answer(s) it sends; '' = the engine's Enter), template + fields for a pattern (a plain EI answer gives the template), terminal, proposal, enabled_when (text of the question line). left: the EI answers no button offers, each with its reason (only where 'Other answer...' exists). id, anchor, the auto answer and free_text are derived, never typed. evidence: the evidence command and, per EI decision point, its tabs (EI evidence_before files only), K table and notes.",
     "import_config.legacy_switches (session V9 item 4): the EI rule whose keys after its subject are the legacy switches an imported config is read for (X24: 'the six legacy switches'); the value that turns each on is taken from that rule's probes, never typed. import_config.unattended_key: the top-level key --yes sets (a key the plug never writes): an imported file that holds it gets the note that 'Run unattended' was not changed."
   ],
   "defaults": {
@@ -165,7 +166,7 @@
         "form": "This form"
       },
       "default": "same",
-      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Run unattended (--yes)' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
+      "help": "Same as the continued run (the default) - same as the run being continued: the settings that run was started with, as LithoCloud recorded them, are used again; from this form only 'Run up to stage', 'Redo from stage', 'Run tag', 'Run unattended (--yes)', 'Accept input proposals' and 'Register the labeled cloud' are used, and every other field below is ignored. Refused when that record is missing (a run LithoCloud did not start) or no longer fits this form (a run made by an older plug): then choose 'This form'. This form: every field below is used, and each setting is compared with the run that computed each stage to be reused."
     },
     "redo": {
       "cli": "redo",
@@ -181,6 +182,13 @@
         "label": "Auto (what my changes need)"
       },
       "help": "Auto (the default) does what your changes need. Nothing changed: the run continues where the earlier one stopped and redoes nothing; when every stage up to 'Run up to stage' is complete it is refused ('Nothing to do'). A setting changed: the earliest stage it feeds is redone, and the log lists each change with the stage it needs. A stage of the earlier run that was built on another version of an earlier stage is redone too. A stage chosen here may be earlier than what the changes need, never later (refused, with the list), and never later than 'Run up to stage' (refused: nothing would be redone). A change that feeds 01_ingest needs a new run, and 01_ingest itself is not offered: start a new run with 'Run pipeline'."
+    },
+    "accept_input_proposals": {
+      "label": "Accept input proposals",
+      "type": "bool",
+      "place": "advanced",
+      "order": 890,
+      "help": "Ticked: the input checks of stages 01 and 02 are answered with the engine's proposal by themselves - the column mapping (accepted), the point spacing (the measured one), the CRS of a LAS file and the projected-coordinates check (yes, grid north = +Y). Never the local-frame menu, its angle, an out-of-band spacing or the global face: those always wait for you. When X, Y or Z has no column you still answer the column questions (Cancel stops the run). In 'Continue / redo a run' from stage 02 it answers the CRS questions yes, whatever the continued run decided. Off (the default): every input check waits for you in LithoCloud's Question tab. A wrong north or spacing changes every later result: tick it only for a cloud you know."
     },
     "batch_yes": {
       "cli": "yes",
@@ -824,6 +832,285 @@
     },
     "unattended_key": "assume_yes"
   },
+  "prompts": {
+    "source": "session V12: EI prompts[*] and decision_points[*] (pipeline 53e43ff); spec 1.6 (the question classes), 1.7 (the two decision panels), decisions 9, 10, 24; GA1 4 and 5",
+    "actions": ["run", "redo_stage"],
+    "entries": {
+      "01.mapping_accept": {
+        "class": "check",
+        "title": "Column mapping",
+        "help": "The engine proposes which column of the text cloud holds X, Y, Z and the other roles (its table is in Context). Accept it, edit it role by role (one question per role follows, then this one again), or quit: quitting cancels the run. Accept acts as Edit while X, Y or Z has no column. With 'Accept input proposals' ticked for the run, the proposal is accepted by itself.",
+        "auto_if": "accept_input_proposals",
+        "answers": [
+          {"label": "Accept the mapping", "ei": "y", "terminal": true, "proposal": true},
+          {"label": "Edit the mapping", "ei": "e", "terminal": false},
+          {"label": "Quit", "ei": "q", "terminal": true}
+        ]
+      },
+      "01.mapping_index": {
+        "class": "check",
+        "title": "Column of one role",
+        "help": "Editing the mapping: one question per role, in the engine's order (X, Y, Z, the colours, intensity, the normals, ...). Keep the column shown, clear the role (None), or type the index of a column listed in Context (counted from 0). Three unusable answers in a row stop the run.",
+        "header": "Column for {role}{hint} (Keep = {current})",
+        "header_regex": "index for (?P<role>\\S+?)(?P<hint>(?: \\(AMBIGUOUS: [^)]*\\))?) \\(enter=keep (?P<current>.*), '-'=none\\): ",
+        "answers": [
+          {"label": "Keep", "ei": "", "terminal": true, "proposal": true},
+          {"label": "None", "ei": "-", "terminal": true},
+          {"label": "Column index", "ei": "<int 0..n_columns-1>", "template": "{index}", "terminal": true,
+           "fields": [{"key": "index", "label": "Index", "type": "int", "min": 0}]}
+        ]
+      },
+      "01.spacing": {
+        "class": "check",
+        "title": "Point spacing",
+        "help": "The engine measured the median point spacing s of the cloud (Context); every spacing-relative parameter of the run is a multiple of s. Use it, or type another value in metres: the engine asks for a confirmation when the value is far from the measured one and refuses one that is too far (it then asks again; three tries in all, then the run stops). With 'Accept input proposals' ticked for the run, the measured spacing is used by itself.",
+        "auto_if": "accept_input_proposals",
+        "header": "Measured median spacing: {s} m",
+        "header_regex": "Use s = (?P<s>\\S+) m for all spacing-relative parameters\\?",
+        "answers": [
+          {"label": "Use the measured spacing", "ei": "", "terminal": true, "proposal": true},
+          {"label": "Use another value (m)", "terminal": true,
+           "ei": ["<number, ratio to the measured median in [0.5, 2]>", "<number, ratio in [0.1, 0.5) or (2, 10]>", "<number, ratio < 0.1 or > 10, not finite or <= 0>"],
+           "template": "{spacing}",
+           "fields": [{"key": "spacing", "label": "Spacing (m)", "type": "float", "min": 0, "min_exclusive": true}]}
+        ],
+        "left": {
+          "<not a number>": "the field takes numbers only; 'Other answer...' sends any text as typed, and the engine says 'not a number' and asks again"
+        }
+      },
+      "01.spacing_confirm": {
+        "class": "check",
+        "title": "Out-of-band spacing",
+        "help": "The value typed is far from the measured spacing (the WARNING line in Context says how far). Confirm it, or choose again: the spacing question comes back. Each value typed uses one of three tries; after the third the run stops.",
+        "answers": [
+          {"label": "Confirm", "ei": "YES", "terminal": true},
+          {"label": "Choose again", "ei": "", "terminal": false}
+        ],
+        "left": {
+          "<the same number retyped>": "the same as Confirm (YES)",
+          "<anything else>": "not confirmed: the same as Choose again"
+        }
+      },
+      "02.crs_las_trust": {
+        "class": "check",
+        "title": "CRS of the LAS file",
+        "help": "The LAS header names a coordinate reference system (Context). Yes: grid north = +Y. No: the engine goes on to its other checks (the coordinate magnitudes, then the local-frame menu). A wrong north makes every trend on the stereonet meaningless. With 'Accept input proposals' ticked for the run, it is answered Yes by itself.",
+        "auto_if": "accept_input_proposals",
+        "answers": [
+          {"label": "Yes", "ei": "y / yes", "terminal": true, "proposal": true},
+          {"label": "No", "ei": "n / no", "terminal": true}
+        ]
+      },
+      "02.crs_magnitude_confirm": {
+        "class": "check",
+        "title": "Projected coordinates",
+        "help": "The coordinates look like a projected system listed in Context. Yes: grid north = +Y. No: the engine shows its local-frame menu, unless the form gives a rotation. A wrong north makes every trend on the stereonet meaningless. With 'Accept input proposals' ticked for the run, it is answered Yes by itself.",
+        "auto_if": "accept_input_proposals",
+        "answers": [
+          {"label": "Yes", "ei": "y / yes", "terminal": true, "proposal": true},
+          {"label": "No", "ei": "n / no", "terminal": true}
+        ]
+      },
+      "02.local_frame_choice": {
+        "class": "check",
+        "title": "North of a local frame",
+        "help": "The engine could not verify a projected CRS: the cloud may be in a local frame. A wrong north makes every trend on the stereonet meaningless, so this question is never answered for you. +Y is north: only if you are sure. Give a rotation: the angle of true north, clockwise from +Y, is asked next. Stop: the run is cancelled.",
+        "answers": [
+          {"label": "+Y is north (I am sure)", "ei": "1", "terminal": true},
+          {"label": "Give a rotation", "ei": "2", "terminal": false},
+          {"label": "Stop", "ei": "3", "terminal": true}
+        ]
+      },
+      "02.rotation_angle": {
+        "class": "check",
+        "title": "Rotation to north",
+        "help": "The angle of true north in degrees, measured clockwise from +Y; the cloud is rotated about its centroid. Only a number can be sent: the engine stops with an error on anything else.",
+        "answers": [
+          {"label": "Use this angle", "ei": "<number in degrees>", "template": "{angle}", "terminal": true,
+           "fields": [{"key": "angle", "label": "Angle (deg)", "type": "float"}]}
+        ]
+      },
+      "03.normal_radius": {
+        "class": "auto",
+        "title": "Normal radius",
+        "help": "Answered by the form (Enter): the proposed radius is the form's normal-radius multiple (facets.normal_radius_mult) times the spacing."
+      },
+      "03.normals_source": {
+        "class": "auto",
+        "title": "Which normals",
+        "help": "Answered by the form (Enter): the adapter always writes facets.use_input_normals, ticked or not, and Enter takes that value."
+      },
+      "03.flip_normals": {
+        "class": "auto",
+        "title": "Invert all normals",
+        "help": "Answered by the form (Enter): the adapter always writes facets.flip_normals, so Enter answers no; ticked, the normals are inverted without this question."
+      },
+      "03.joint_set_review": {
+        "class": "decision",
+        "title": "Joint-set review",
+        "help": "Your decision. The tabs hold the evidence: the edge-free comparison, each method's criteria plot and stereonet, the K table and the comparison of methods; the set table of the model shown is in Context. Adopt a method's fit at K (selecting a row of the K table fills method and K; only a row with valid = True is accepted), accept the selected valid K of the method the commands line names (not the row selected), keep the model shown, or refit, merge and undo (the question comes back). When Context says 'no model shown', only an adoption at K is accepted. Three refused answers in a row stop stage 03 and the run fails. A Watson-only review line does not offer the adoption at K or accept, although the engine reads them: type 'watson K' or 'accept' under 'Other answer...'. Nothing is sent before Send; who chose (the algorithm or you) is recorded in the stage-03 report (adoption).",
+        "evidence": "joint_set_review",
+        "row_fill": {"answer": "Adopt a method's fit at K", "map": {"method": "method", "K": "K"}},
+        "answers": [
+          {"label": "Adopt a method's fit at K", "ei": "<method> K", "template": "{method} {K}", "terminal": true,
+           "enabled_when": "<method> K = adopt that method's search fit at K",
+           "fields": [{"key": "method", "label": "Method", "type": "choice", "choices_from": "joint_sets.methods"},
+                      {"key": "K", "label": "K", "type": "int", "min": 1}]},
+          {"label": "Accept the selected valid K", "ei": "accept", "terminal": true,
+           "enabled_when": "accept = adopt the selected valid K"},
+          {"label": "Keep the model shown", "ei": "", "terminal": true},
+          {"label": "Refit with N sets", "ei": "k N", "template": "k {N}", "terminal": false,
+           "fields": [{"key": "N", "label": "N", "type": "int", "min": 1}]},
+          {"label": "Merge sets", "ei": "m i,j,...", "template": "m {ids}", "terminal": false,
+           "fields": [{"key": "ids", "label": "Set ids", "type": "int_list", "min": 0, "min_items": 2}]},
+          {"label": "Undo", "ei": "u", "terminal": false}
+        ]
+      },
+      "03.adoption_confirmation": {
+        "class": "decision",
+        "title": "Save the adopted joint sets",
+        "help": "The model to save is printed in Context: method, K, status and one row per set. Save and continue; go back to the review (nothing is saved, the model shown and your edits are kept); or quit: nothing is saved and the run is cancelled.",
+        "evidence": "joint_set_review",
+        "answers": [
+          {"label": "Save and continue", "ei": "s", "terminal": true},
+          {"label": "Back to the review", "ei": "b", "terminal": false},
+          {"label": "Quit — nothing is saved", "ei": "q", "terminal": true}
+        ]
+      },
+      "04.legacy_normal_radius": {
+        "class": "check",
+        "title": "Stage-03 normal radius",
+        "help": "Stage 04 cannot read the normal radius stage 03 used. Type it in metres (a number greater than 0), or stop: the engine refuses to go on, and the run is recorded as failed with its message (not cancelled). Only these two can be sent: the engine stops at the first bad answer.",
+        "answers": [
+          {"label": "Use this radius (m)", "ei": "<number in metres, finite and > 0>", "template": "{radius}", "terminal": true,
+           "fields": [{"key": "radius", "label": "Radius (m)", "type": "float", "min": 0, "min_exclusive": true}]},
+          {"label": "Stop", "ei": "", "terminal": true}
+        ]
+      },
+      "05.face_adopt": {
+        "class": "check",
+        "title": "Global face",
+        "help": "The engine's estimates of the slope face are listed in Context: [1] the outward facet normals (when there is no [1], the proposal is the PCA fit), [2] the PCA best-fit plane, [3] the axial facet mean when there is one. Adopt the proposal, choose another estimate, flip the proposal by 180 deg, or set dip and dip direction by hand (a field measurement). Choose 'Axial estimate' only when Context lists [3]: without it stage 05 stops with an error and the run fails. Only these answers can be sent: the engine stops on a bad one. Fill 'Global face override' in the form to skip this question.",
+        "header": "Proposed face: dip {dip} / dip direction {dipdir}",
+        "header_regex": "Adopt \\[1\\] (?P<dip>\\S+)/(?P<dipdir>\\S+)\\? ",
+        "answers": [
+          {"label": "Adopt the proposed face", "ei": "", "terminal": true, "proposal": true},
+          {"label": "PCA estimate", "ei": "2", "terminal": true},
+          {"label": "Axial estimate", "ei": "3", "terminal": true},
+          {"label": "Flip 180 deg", "ei": "f", "terminal": true},
+          {"label": "Set by hand", "ei": "dip,dipdir", "template": "{dip},{dipdir}", "terminal": true,
+           "fields": [{"key": "dip", "label": "Dip (deg)", "type": "float", "min": 0, "max": 180},
+                      {"key": "dipdir", "label": "Dip direction (deg)", "type": "float"}]}
+        ]
+      },
+      "05.candidate_role": {
+        "class": "decision",
+        "title": "Role of a face-parallel set",
+        "help": "Your decision: this set lies close to the face (the set table with its angle to the face is in Context; the adopted joint sets, the stereonet of the method that feeds the later stages and the edge-free comparison are in the tabs). Joint family: tested as a discontinuity family; a set the form excludes cannot be one (stage 05 stops). Face surface: the excavated surface, not a discontinuity. Leave unresolved: outside every primary test. Exclude (only when the question offers it): unresolved and excluded. A justification line is asked after Joint family and Face surface. Three unusable answers in a row stop stage 05.",
+        "evidence": "role_question",
+        "header": "Set {set_id}: dip {dip} / dip direction {dipdir}, {angle} deg from the face",
+        "header_regex": "candidate set (?P<set_id>\\S+) \\((?P<dip>[^/]+)/(?P<dipdir>[^,]+), (?P<angle>\\S+) deg from the face\\)",
+        "answers": [
+          {"label": "Joint family", "ei": "j", "terminal": false},
+          {"label": "Face surface", "ei": "f", "terminal": false},
+          {"label": "Leave unresolved", "ei": "u", "terminal": true},
+          {"label": "Exclude", "ei": "x", "terminal": true, "enabled_when": "x = exclude"}
+        ],
+        "left": {
+          "": "the same as u: 'Leave unresolved' sends u"
+        }
+      },
+      "05.role_justification": {
+        "class": "decision",
+        "title": "Justification of the role",
+        "help": "One optional line, recorded with the role just given in the stage-05 report. No justification records none.",
+        "evidence": "role_question",
+        "header": "Set {set_id} as a {kind}",
+        "header_regex": "Justification for set (?P<set_id>\\S+) as a (?P<kind>.+) \\(one line; ",
+        "answers": [
+          {"label": "No justification", "ei": "", "terminal": true},
+          {"label": "Give a justification", "ei": "<free text, one line>", "template": "{text}", "terminal": true,
+           "fields": [{"key": "text", "label": "Justification", "type": "text"}]}
+        ]
+      },
+      "05.legacy_exclusion": {
+        "class": "auto",
+        "title": "Excluded sets (Legacy)",
+        "help": "Legacy preset only, and not asked there: the form always writes stereonet.exclude_sets ([-1] = nothing excluded when no row is given). Asked all the same, Enter takes the engine's proposal."
+      },
+      "05.friction": {
+        "class": "auto",
+        "title": "Friction angle",
+        "help": "Answered by the form (Enter): the form always writes the friction angle (kinematics.friction_deg), and Enter uses it."
+      },
+      "05.legacy_min_chain_length": {
+        "class": "auto",
+        "title": "Minimum chain length (Legacy)",
+        "help": "Legacy preset only: the preset writes a minimum length above 0 (stereonet.min_chain_length_m), so the question is not asked; at 0 it is answered with Enter, the form's spacing multiple (stereonet.min_length_spacing_mult) times the spacing."
+      },
+      "05.legacy_edge_categories": {
+        "class": "auto",
+        "title": "Edge categories (Legacy)",
+        "help": "Legacy preset only, and not asked there: the form always writes stereonet.exclude_sets ([-1] when no row is given). Asked all the same, Enter keeps the joint-joint chains only."
+      },
+      "06.point_radius": {
+        "class": "auto",
+        "also": ["06.legacy_point_radius"],
+        "title": "Point density radius",
+        "help": "Answered by the form (Enter): the radius is point_density.radius_m when the form gives it, else point_density.radius_mult_spacing times the spacing; point_density.enabled off asks nothing. One entry for the default and the legacy stage 06 (the same question)."
+      }
+    },
+    "evidence": {
+      "source": "EI decision_points[*].evidence_before (every file below is one of them); GA1 5.2 (the K table); spec 1.7; brief V12 item 3",
+      "command": "{python} adapter.py evidence --prompt {prompt_id} --params {params_file} --out {evidence_dir}",
+      "method_choices": "joint_sets.methods",
+      "points": {
+        "joint_set_review": {
+          "tabs": [
+            {"label": "Edge-free", "files": ["03_facets/joint_sets/edge_free/stereonet_comparison.png"]},
+            {"label": "{method}", "files": ["03_facets/joint_sets/<method>/criteria_<method>.png", "03_facets/joint_sets/<method>/stereonet_<method>.png"]},
+            {"label": "K table", "k_table": {
+              "per_k": "03_facets/joint_sets/<method>/per_k.csv",
+              "per_k_columns": {"K": "K", "valid": "valid", "stable": "restart_verdict"},
+              "criteria": "03_facets/joint_sets/<method>/criteria.csv",
+              "criteria_columns": {"criterion": "criterion", "K": "K", "suggested_K": "suggested_K"},
+              "selected": "03_facets/joint_sets/<method>/criteria_plot_data.json",
+              "selected_key": "selected_K",
+              "selected_reason": "the method's selected valid K as the engine wrote it (watson and gmm; null for spherical_kmeans): EI lists no keys of criteria_plot_data.json - pipeline s2_facets.py CRITERIA_PLOT_KEYS and _plot_selected. Copied, never recomputed (GA1 5.2's watson rule, the lowest per_k score over the valid K, would be a computation)."
+            }},
+            {"label": "Comparison", "files": ["03_facets/joint_sets/comparison.csv"]}
+          ],
+          "notes": [
+            {"file": "03_facets/joint_sets/edge_free/manifest.json",
+             "text": "Edge-free fit: CLEAN {clean} / EDGE {edge} points; {in_fit} facets in the fit, {left_out} left out.",
+             "values": {"clean": ["counts", "populations", "CLEAN"], "edge": ["counts", "populations", "EDGE"],
+                        "in_fit": ["facets", "n_in_fit"], "left_out": ["facets", "n_left_out"]},
+             "reason": "the point and facet counts of the edge-free fit (spec 1.7: 'the counts from its manifest'); EI names the counts but not their keys - pipeline s2_facets.py write_edge_free"}
+          ]
+        },
+        "role_question": {
+          "tabs": [
+            {"label": "Joint sets", "files": ["03_facets/joint_sets.csv"]},
+            {"label": "Stereonet ({method})", "files": ["03_facets/joint_sets/<method>/stereonet_<method>.png"], "method": "adopted"},
+            {"label": "Edge-free", "files": ["03_facets/joint_sets/edge_free/stereonet_comparison.png"]}
+          ],
+          "adopted": {
+            "file": "03_facets/_DONE.json",
+            "path": ["stats", "joint_sets", "adoption_details", "method"],
+            "recorded_in": "joint_set_review",
+            "reason": "the method whose model 04 / 05 / 06 read (an operator's '<method> K' can differ from joint_sets.downstream_source): EI records 03_facets/_DONE.json stats.joint_sets adoption_details but not its keys - pipeline s2_facets.py adoption_record"
+          },
+          "notes": [
+            {"file": "03_facets/_DONE.json",
+             "text": "Stage 03 adoption: {adoption} (method {method}, K = {K}).",
+             "values": {"adoption": ["stats", "joint_sets", "adoption"], "method": ["stats", "joint_sets", "adoption_details", "method"],
+                        "K": ["stats", "joint_sets", "adoption_details", "K"]},
+             "reason": "who chose the joint sets the role question reads (spec 1.7: automatic or operator_adopted, read from the record, never inferred) - pipeline s2_facets.py adoption_record"}
+          ]
+        }
+      }
+    }
+  },
   "keys": {
     "ingest.sniff_lines": {"label": "Header sniff lines"},
     "ingest.chunk_rows": {"label": "Rows per chunk"},
@@ -923,7 +1210,7 @@
     "stereonet.n_contours": {"label": "Contour levels"},
     "stereonet.length_weighted": {"label": "Length-weighted stereonet"},
     "stereonet.exclude_duplicates": {"label": "Exclude duplicate chains"},
-    "stereonet.min_chain_length_m": {"label": "Legacy 05 min chain (m)", "place": "legacy", "order": 50, "bounds": {"min": 0, "reason": "kept from plug 1.3.2 (the engine interface gives no range): a length is not negative"}},
+    "stereonet.min_chain_length_m": {"label": "Legacy 05 min chain (m)", "place": "legacy", "order": 50, "help": "At 0 the stage-05 question is answered with Enter in a LithoCloud run: the spacing multiple below times the spacing (as --yes does); to keep every chain or use another length, type it here.", "bounds": {"min": 0, "reason": "kept from plug 1.3.2 (the engine interface gives no range): a length is not negative"}},
     "stereonet.min_length_spacing_mult": {"label": "Legacy 05 min chain (x s)", "place": "legacy", "order": 51},
     "stereonet.display_friction_deg": {"place": "hidden", "reason": "deprecated alias of kinematics.friction_deg (rule X30: both set is refused). Never shown, never written."},
     "stereonet.exclude_sets": {"label": "Excluded sets", "place": "frequent", "order": 100, "widget": "records", "visible_when": {"preset": "default"}, "empty": [-1], "if_hidden": "empty", "ask": {"field": "stereonet_ask_exclusion", "label": "Ask about exclusion", "place": "advanced", "writes": [], "not_in_batch": true, "visible_when": {"preset": "default"}, "help": "Also ask about exclusion at the set-role question (adds x = exclude). When ticked and the excluded-sets list is empty, stereonet.exclude_sets is sent as [] (no decision recorded) instead of [-1], so the stage-05 role question of an interactive run offers 'x = exclude' for every undecided candidate set. Ignored when the run is unattended ([] would stop a --yes run)."}, "help": "e.g. a row 0, 62, 135, 10 excludes set 0, which must lie within 10 deg of dip 62 / dip direction 135."},
