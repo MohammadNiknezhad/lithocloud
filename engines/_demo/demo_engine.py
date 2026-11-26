@@ -5,7 +5,8 @@ outputs.json contract the shell registers artifacts from. Its 'results'
 action writes one file of each kind the Results view shows (A9); 'progress'
 writes a progress file (A8); 'fields' echoes record rows and number tuples
 (A10); 'check' runs like 'run' after the engine's own check, whose
-'preflight' and 'import' commands are here too (A11). Stdlib only: this file
+'preflight' and 'import' commands are here too (A11); 'ask' asks four
+questions a driven run answers in the studio (A6). Stdlib only: this file
 must run under any Python the studio hands it.
 
 Called by the studio as (see engine.yaml):
@@ -69,21 +70,61 @@ def action_run(run_dir: Path, params: dict, previous: str) -> int:
     return 0
 
 
-def action_ask(run_dir: Path, params: dict, previous: str) -> int:
-    """Interactive: a real input() prompt, as the wrapped pipelines have."""
-    print("demo (interactive): {0}".format(params.get("message", "")), flush=True)
+#: the demo's questions, in the order 'ask' asks them (prompts_ask.json names
+#: the first three; the fourth is one no entry knows)
+ASK_GRID = "Proceed with the default grid (2.0 m)? [Y/n] "
+ASK_MAPPING = "Accept the proposed column mapping x, y, z -> E, N, Z? [y/n] "
+ASK_FACE = "Which set is the face? [1/2/3] "
+ASK_NOTE = "Type a short note and press Enter: "
+ASK_REFUSAL = (
+    "demo: refused - mode 'refuse' stops before the first question:\n"
+    "    nothing is written and the run ends with exit code 1.\n"
+    "    Choose mode 'normal' to answer the questions."
+)
+
+
+def _ask(question: str) -> str:
     try:
-        answer = input("Type a short note and press Enter: ")
+        return input(question)
     except EOFError:
         # No console attached (e.g. launched non-interactively in a test):
         # behave deterministically instead of hanging.
-        answer = "(no console attached)"
+        return "(no console attached)"
 
-    note_path = run_dir / "note.txt"
-    with open(note_path, "w", encoding="utf-8") as handle:
-        handle.write(answer + "\n")
 
-    write_outputs(run_dir, {"note": ["note.txt"]})
+def action_ask(run_dir: Path, params: dict, previous: str) -> int:
+    """Interactive: real input() questions, as the wrapped pipelines have.
+
+    Run driven (A6, prompts_ask.json), the studio answers the first question
+    by itself, the second by itself when 'accept_mapping' is ticked, shows
+    the third (a decision) and the fourth (no entry knows it) in its Question
+    tab. In a console window (Settings) all four are typed there. It also
+    prints a non-ASCII line, writes a line to stderr and redraws a counter
+    with "\r" (as a real engine does: print(..., end="\r")); mode 'refuse'
+    stops before the questions with a message on stderr and exit code 1.
+    """
+    print("demo (interactive): {0}".format(params.get("message", "")), flush=True)
+    print("demo: caf\u00e9 \u2014 a non-ASCII line (\u00b0, \u0394)", flush=True)
+    print("demo: a note on stderr - not an error", file=sys.stderr, flush=True)
+    if params.get("mode") == "refuse":
+        print(ASK_REFUSAL, file=sys.stderr, flush=True)
+        return 1
+    for step in range(1, 6):
+        print("  counting {0}/5".format(step), end="\r", flush=True)
+        time.sleep(0.05)
+    print(flush=True)
+
+    grid = _ask(ASK_GRID)
+    mapping = _ask(ASK_MAPPING)
+    face = _ask(ASK_FACE)
+    note = _ask(ASK_NOTE)
+
+    with open(run_dir / "note.txt", "w", encoding="utf-8") as handle:
+        handle.write(note + "\n")
+    with open(run_dir / "answers.txt", "w", encoding="utf-8") as handle:
+        handle.write("grid: {0}\nmapping: {1}\nface: {2}\nnote: {3}\n".format(grid, mapping, face, note))
+
+    write_outputs(run_dir, {"note": ["note.txt"], "answers": ["answers.txt"]})
     print("demo: note saved", flush=True)
     return 0
 

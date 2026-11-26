@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "fields": [
+    {
+      "key": "message",
+      "label": "Message",
+      "type": "str",
+      "default": "hello from demo",
+      "help": "Echoed into the log before the questions."
+    },
+    {
+      "key": "accept_mapping",
+      "label": "Accept input proposals",
+      "type": "bool",
+      "default": false,
+      "help": "Driven mode (A6): answer the column-mapping check with 'y' by itself (its auto_if in prompts_ask.json). Off: the check waits for you in the Question tab."
+    },
+    {
+      "key": "mode",
+      "label": "Mode",
+      "type": "choice",
+      "default": "normal",
+      "choices": [
+        "normal",
+        "refuse"
+      ],
+      "help": "'refuse' stops before the first question with a message on stderr and exit code 1 - for the failure text of a driven run."
+    }
+  ]
+}

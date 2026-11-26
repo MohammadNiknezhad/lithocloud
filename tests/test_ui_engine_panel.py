@@ -60,11 +60,14 @@ def test_the_demo_crash_mode_shows_only_under_the_crash_preset(panel: EnginePane
     assert "exit" in panel._preset_warning.text().lower()
     assert panel.current_preset() == ("slow_crash", False)
 
-    # 'ask' shares the params file but declares no presets: no row, 'mode' stays hidden
+    # 'ask' declares no presets: no preset row; since A6 it has its own params
+    # file (params_ask.json), whose 'mode' has no preset gate - the form opens
+    # at its defaults
     panel._action_combo.setCurrentIndex(1)
     assert panel.current_preset() is None
-    assert not panel.form.widget("mode").isVisibleTo(panel.form)
+    assert set(panel.form.spec.keys) == {"message", "accept_mapping", "mode"}
     assert panel.form.values() == panel.form.spec.defaults()
+    assert panel.form.values()["mode"] == "normal"
 
 
 def test_pickers_offer_only_type_compatible_artifacts(panel: EnginePanel) -> None:

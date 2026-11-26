@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "settle_ms": 800,
+  "unknown_ms": 3000,
+  "prompts": [
+    {
+      "id": "grid",
+      "anchor": "default grid",
+      "mode": "auto",
+      "answer": "",
+      "title": "Default grid",
+      "help": "Routine: answered with Enter (the engine's default)."
+    },
+    {
+      "id": "mapping",
+      "anchor": "column mapping",
+      "mode": "check",
+      "auto_if": {
+        "param": "accept_mapping",
+        "answer": "y"
+      },
+      "title": "Column mapping",
+      "help": "Check the proposed columns, then answer y or n. With 'Accept input proposals' ticked for the run, it is answered y by itself."
+    },
+    {
+      "id": "face",
+      "anchor": "Which set is the face?",
+      "mode": "decision",
+      "title": "Face set",
+      "help": "Your decision: type the number of the set that is the face (1, 2 or 3)."
+    }
+  ]
+}

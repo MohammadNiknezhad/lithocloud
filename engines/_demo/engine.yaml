@@ -6,7 +6,8 @@
 # output labels, captions, key results, an optional output, and one file of
 # each kind a viewer handles; (A8) a progress file with a composed sub text;
 # (A10, 2026-11-25) record rows and number tuples; (A11, 2026-11-25) the
-# engine's own check before a run, the config view and an import - with zero
+# engine's own check before a run, the config view and an import; (A6,
+# 2026-11-26) driven mode - questions answered in the studio - with zero
 # science logic.
 id: demo
 name: Demo Engine (dev only)
@@ -40,15 +41,19 @@ actions:
     # presets row, record and folder suffix are exercised through this action.
     presets: presets_run.json
   - id: ask
-    label: Ask a question in a console (interactive)
+    label: Ask questions (interactive)
     interactive: true
+    # A6 (2026-11-26): driven - the studio answers the routine question, shows
+    # the others in its Question tab (Settings can put it back in a console)
+    prompts: prompts_ask.json
     inputs:
       - {key: previous, type: table, optional: true}
     outputs:
       - {key: note, type: report, label: Operator's note}
-    # Shares the run params (the shared command template passes {params_file},
-    # so every action of this engine must declare a params file).
-    params: params_run.json
+      - {key: answers, type: report, label: Answers given}
+    # its own params (the shared command template passes {params_file}, so
+    # every action of this engine must declare a params file)
+    params: params_ask.json
   - id: results
     label: Write sample results (figure, table, record)
     description: >
