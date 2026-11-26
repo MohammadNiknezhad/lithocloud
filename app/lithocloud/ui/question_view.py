@@ -169,6 +169,7 @@ class QuestionView(QWidget):
         self._panel_row = QVBoxLayout()
         self._panel_row.setContentsMargins(0, 0, 0, 0)
         self._panel: AnswerPanel | None = None
+        self._panel_kept = False
 
         self.cancel_button = QPushButton("Cancel run", self)
         self.cancel_button.clicked.connect(self.cancel_requested)
@@ -244,7 +245,10 @@ class QuestionView(QWidget):
         if spec is not None and spec.has_panel:
             offered = tuple(item.label for item in spec.offered(question.line))
             current = self._panel
-            if not (keep and current is not None and current.spec is spec and current.offered_labels() == offered):
+            self._panel_kept = bool(
+                keep and current is not None and current.spec is spec and current.offered_labels() == offered
+            )
+            if not self._panel_kept:
                 self._drop_panel()
                 current = AnswerPanel(spec, question.line, self)
                 current.submitted.connect(self._on_submitted)
@@ -254,6 +258,7 @@ class QuestionView(QWidget):
             if self._answer_area is not None:
                 self._answer_area.setVisible(False)
         else:
+            self._panel_kept = False
             self._drop_panel()
             if self._answer_area is not None:
                 self._answer_area.setVisible(True)
@@ -321,11 +326,14 @@ class QuestionView(QWidget):
         """The answer was sent: the next question starts empty."""
         self._reset_answer()
         self._draft_key = None
+        self.evidence.cancel_command()     # A7: its result would describe the question before the answer
 
     def discard_draft(self) -> None:
-        """The job ended: forget what was typed."""
+        """The job ended: forget what was typed; the evidence goes (A7)."""
         self._reset_answer()
         self._draft_key = None
+        self.evidence.clear()
+        self._shown_entry = None
 
     def show_message(self, text: str | None) -> None:
         """A line under the answer (why it was not sent); None hides it."""
@@ -333,13 +341,19 @@ class QuestionView(QWidget):
         self.message_label.setVisible(bool(text))
 
     def focus_answer(self) -> None:
-        focus = getattr(self._panel if self._panel is not None else self._answer_area, "focus", None)
+        if self._panel is not None:
+            # A7: a panel kept for the same question come back gives the focus
+            # back to where the operator was typing
+            self._panel.focus(restore=self._panel_kept)
+            return
+        focus = getattr(self._answer_area, "focus", None)
         if callable(focus):
             focus()
 
     def clear(self) -> None:
         """No question waits: empty texts (the window removes the tab). What
-        was typed stays for the same question coming back."""
+        was typed - and A7's evidence - stays for the same question coming
+        back (the next question, or the job's end, decides)."""
         self._question = None
         self.title_label.setText("")
         self.help_label.setText("")
@@ -347,8 +361,6 @@ class QuestionView(QWidget):
         self.header_label.setText("")
         self.header_label.setVisible(False)
         self.show_message(None)
-        self.evidence.clear()
-        self._shown_entry = None
         self.context_view.clear()
         self.context_view.setExtraSelections([])
 

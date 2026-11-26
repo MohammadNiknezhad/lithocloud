@@ -250,14 +250,59 @@ def test_a_new_question_opens_on_the_context(qtbot, view: QuestionView, lab) -> 
     assert view.evidence_tabs.currentIndex() == 0
 
 
-def test_clear_removes_the_tabs_and_stops_the_command(qtbot, view: QuestionView, lab) -> None:
+def test_the_jobs_end_removes_the_tabs_and_stops_the_command(qtbot, view: QuestionView, lab) -> None:
     run, _ = lab
     (run / "mode.txt").write_text("slow", encoding="utf-8")
     view.show_question(q(entry()))
     qtbot.waitUntil(lambda: view.evidence.command_running(), timeout=TIMEOUT_MS)
     view.clear()
+    view.discard_draft()                                                  # the job ended
     assert labels(view) == [] and not view.evidence.command_running()
     assert view.evidence_status.isHidden()
+
+
+def test_a_question_withdrawn_and_back_keeps_its_evidence(qtbot, view: QuestionView, lab) -> None:
+    run, _ = lab
+    view.show_question(q(entry(), line="Model review (K = 3): action?"))
+    wait_command(qtbot, view)
+    before = labels(view)
+    view.clear()                                                          # withdrawn: the engine went on
+    view.show_question(q(entry(), serial=2))                             # the rest of the line
+    assert labels(view) == before and calls(run) == ["start ok", "end"]    # same tabs, no rerun
+    assert view.panel is not None
+
+
+def test_the_command_tabs_never_rebuild_the_tab_the_operator_is_on(qtbot, view: QuestionView, lab) -> None:
+    run, _ = lab
+    (run / "extra.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    item = entry(evidence={"tables": ["*.csv", "model/*.csv"]})
+    view.show_question(q(item))
+    glob_tab = tab(view, "run 1/extra.csv")
+    view.evidence_tabs.setCurrentWidget(glob_tab)
+    wait_command(qtbot, view)
+    assert tab(view, "run 1/extra.csv") is glob_tab and view.evidence_tabs.currentWidget() is glob_tab
+    assert labels(view)[:3] == ["Model figures", "K table", "R&D / round 1"]
+
+
+def test_a_new_question_stays_on_context_when_the_command_ends(qtbot, view: QuestionView, lab) -> None:
+    view.show_question(q(entry()))
+    wait_command(qtbot, view)
+    view.evidence_tabs.setCurrentWidget(tab(view, "K table"))
+    view.show_waiting_for_engine()
+    view.show_question(q(entry(id="other"), serial=2))                   # another entry
+    wait_command(qtbot, view)
+    assert view.evidence_tabs.currentIndex() == 0
+
+
+def test_every_row_fill_problem_is_shown(qtbot, view: QuestionView) -> None:
+    item = entry(row_fill=[{"file": "k_table.csv", "answer": "Adopt", "map": {"Kmax": "k"}},
+                           {"file": "k_table.csv", "answer": "Adopt", "map": {"method": "method"}}])
+    view.show_question(q(item))
+    wait_command(qtbot, view)
+    table = k_table(qtbot, view)
+    select_row(table, 0)
+    assert "row_fill: column 'Kmax' not in k_table.csv" in view.evidence_status.text()
+    assert view.panel.editor("Adopt", "method").currentText() == "ward"
 
 
 # --------------------------------------------------------------------------- #

@@ -57,8 +57,9 @@
       "id": "radius",
       "anchor": "Point radius in m",
       "mode": "check",
+      "layout": "decision",
       "title": "Point radius",
-      "help": "The engine reads this as a number and stops with an error on anything else: only a number greater than 0 (at most 100) can be sent.",
+      "help": "The engine reads this as a number and stops with an error on anything else: only a number greater than 0 (at most 100) can be sent, and only with the button (no default: the decision layout).",
       "free_text": false,
       "answers": [
         {

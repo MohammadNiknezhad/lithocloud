@@ -695,7 +695,8 @@ class JobRunner(QObject):
                 engine.prompts_path(action),
                 params=load_params(params_path) if params_path is not None else None,
                 no_params=params_path is None,
-                inputs=[slot.key for slot in action.inputs],   # A7: an evidence command's {input:<key>}
+                # A7: an evidence command's {input:<key>} (a multiple one alone)
+                inputs={slot.key: slot.multiple for slot in action.inputs},
             )
 
         run_dir = create_run_dir(self.workspace, engine.id, action.id, preset=request.preset)

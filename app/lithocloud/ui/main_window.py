@@ -286,6 +286,10 @@ class MainWindow(QMainWindow):
             inputs=job.request.input_paths(),
         ))
         self._question_new_style = question.entry is not None and question.entry.panel.is_new_style
+        index = self.center_tabs.indexOf(self.question_view)
+        if index >= 0 and index == self.center_tabs.currentIndex() and self._size_key(index) != self._shown_key:
+            # the tab stays but the kind of question changed: its own sizes
+            self._on_center_tab_changed(index)
         self.question_view.show_question(question)
         index = self.center_tabs.indexOf(self.question_view)
         if index < 0:

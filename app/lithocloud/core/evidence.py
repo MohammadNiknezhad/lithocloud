@@ -98,7 +98,7 @@ def prepare_evidence_dir(run_dir: PathLike, prompt_id: str) -> Path:
 def _key(path: Path) -> str:
     try:
         return str(path.resolve()).casefold()
-    except OSError:
+    except (OSError, ValueError):     # e.g. a NUL in the path
         return str(path).casefold()
 
 
@@ -180,6 +180,8 @@ def parse_evidence(path: PathLike) -> EvidenceAnswer:
         for item in files:
             if not isinstance(item, str) or not item.strip():
                 raise ContractError("{0} ({1!r}): every file is a non-blank path, not {2!r}".format(where, label, item))
+            if "\x00" in item:
+                raise ContractError("{0} ({1!r}): a path holds a NUL character".format(where, label))
             candidate = Path(item)
             paths.append(candidate if candidate.is_absolute() else base / candidate)
         tabs.append(EvidenceTab(label=label, files=tuple(paths), source="command"))

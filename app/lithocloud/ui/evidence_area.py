@@ -321,8 +321,7 @@ class EvidenceArea(QObject):
         self._generation += 1
         self._lines = {}
         self._rebuild(command_tabs=[], keep=keep)
-        if keep is not None and keep[0] == "command":
-            self._wanted = keep
+        self._wanted = keep if keep is not None and keep[0] == "command" else None
         if spec is not None and spec.evidence_command and context is not None and prompt_id:
             self._request_command()
         else:
@@ -409,11 +408,8 @@ class EvidenceArea(QObject):
             return
         self._set_line("command", "")
         self._lines["notes"] = "\n".join(outcome.answer.notes)
-        current = self.tabs.currentWidget()
-        keep = current.key if isinstance(current, EvidenceTabWidget) else None
-        on_context = current is not None and not isinstance(current, EvidenceTabWidget)
-        self._rebuild(command_tabs=list(outcome.answer.tabs), keep=keep)
-        if self._wanted is not None and on_context:
+        self._insert_command_tabs(list(outcome.answer.tabs))
+        if self._wanted is not None:
             self._select(self._wanted)
         self._wanted = None
         self._show_status()
@@ -448,6 +444,28 @@ class EvidenceArea(QObject):
         if keep is not None and not self._select(keep):
             self.tabs.setCurrentIndex(0)
 
+    def _insert_command_tabs(self, command_tabs: list[EvidenceTab]) -> None:
+        """The command's tabs go first; a glob tab showing one of their files
+        goes; every other tab stays as it is (its sort, selection, zoom)."""
+        from lithocloud.core.evidence import _key
+        shown = {_key(path) for tab in command_tabs for path in tab.files}
+        current = self.tabs.currentWidget()
+        self._rebuilding = True
+        try:
+            for widget in self.evidence_widgets():
+                if widget.tab.source != "command" and any(_key(path) in shown for path in widget.tab.files):
+                    widget.release()
+                    self.tabs.removeTab(self.tabs.indexOf(widget))
+                    widget.deleteLater()
+            for offset, tab in enumerate(command_tabs, start=1):
+                widget = EvidenceTabWidget(tab)
+                widget.row_selected.connect(self._on_row_selected)
+                self.tabs.insertTab(offset, widget, button_text(tab.label))
+        finally:
+            self._rebuilding = False
+        if current is not None and self.tabs.indexOf(current) < 0:
+            self.tabs.setCurrentIndex(0)           # its file is a command tab's now
+
     def _select(self, key: tuple) -> bool:
         for widget in self.evidence_widgets():
             if widget.key == key:
@@ -467,6 +485,7 @@ class EvidenceArea(QObject):
     def _on_row_selected(self, file_name: str, header: list, values: list) -> None:
         if self.spec is None:
             return
+        problems: list[str] = []
         for fill in self.spec.row_fill:
             if fill.file != file_name:
                 continue
@@ -478,12 +497,11 @@ class EvidenceArea(QObject):
                 else:
                     missing.append(column)
             if missing:
-                self._set_line("fill", "row_fill: column {0} not in {1}".format(
+                problems.append("row_fill: column {0} not in {1}".format(
                     ", ".join(repr(m) for m in missing), file_name))
-            else:
-                self._set_line("fill", "")
             if texts:
                 self.row_selected.emit(fill.answer, texts)
+        self._set_line("fill", "; ".join(problems))
 
     # -- status ----------------------------------------------------------------- #
 

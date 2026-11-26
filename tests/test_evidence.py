@@ -138,6 +138,13 @@ def test_answer_refusals(tmp_path: Path, data, expected) -> None:
     assert expected in str(info.value)
 
 
+def test_a_nul_in_a_path_is_refused_and_never_breaks_the_listing(tmp_path: Path, run_dir: Path) -> None:
+    with pytest.raises(ContractError, match="a path holds a NUL character"):
+        parse_evidence(write_answer(tmp_path, {"tabs": [{"label": "A", "files": ["a\x00b.png"]}]}))
+    tabs, _ = glob_tabs(run_dir, EvidenceSpec(figures=("model/*.png",)), exclude=[Path("a\x00b.png")])
+    assert [t.label for t in tabs] == ["model/a.png", "model/b.png"]
+
+
 def test_no_answer_file(tmp_path: Path) -> None:
     with pytest.raises(ContractError, match="the command wrote no evidence.json"):
         parse_evidence(tmp_path / EVIDENCE_FILE)

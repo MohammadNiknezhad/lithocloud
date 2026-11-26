@@ -471,3 +471,31 @@ def test_an_invalid_field_is_marked_without_a_stylesheet(qtbot) -> None:
     assert editor.palette().color(editor.backgroundRole()) != base
     edit(panel, "Refit with N", "n", "3")
     assert editor.palette().color(editor.backgroundRole()) == base
+
+
+def test_enter_on_the_other_answer_toggle_opens_it_and_sends_nothing(qtbot) -> None:
+    panel = make(qtbot, SPACING, SPACING_LINE)                           # check layout
+    out = collect(panel)
+    enter(panel.other_toggle)
+    assert out == [] and not panel.other_box.isHidden()
+
+
+def test_a_kept_panel_gives_the_focus_back_where_the_operator_typed(qtbot) -> None:
+    view = QuestionView()
+    qtbot.addWidget(view)
+    view.resize(900, 600)
+    view.show()
+    qtbot.waitExposed(view)
+    view.show_question(q(SPACING, "Set 2: use the proposed spacing 0.25 m?", 1))
+    panel = view.panel
+    editor = panel.editor("Another value", "spacing")
+    editor.setFocus(Qt.FocusReason.MouseFocusReason)
+    QTest.keyClicks(editor, "0.4")                                       # the operator types
+    view.clear()                                                         # withdrawn: the engine went on
+    view.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)          # (the window moves it out of the panel)
+    view.show_question(q(SPACING, SPACING_LINE, 2))
+    view.focus_answer()
+    assert view.panel is panel and view.window().focusWidget() is editor
+    out = collect(panel)
+    enter(editor)                                                         # not the proposal
+    assert out == []

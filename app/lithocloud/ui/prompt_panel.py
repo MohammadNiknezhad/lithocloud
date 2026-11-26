@@ -171,6 +171,7 @@ class AnswerPanel(QWidget):
         self._chosen: Any = None            # an _AnswerRow, _FREE or None
         self._info: dict[str, Any] | None = None
         self._waiting = False
+        self._last_focus: QWidget | None = None
         self._guard = _WheelGuard(self)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -290,10 +291,15 @@ class AnswerPanel(QWidget):
             self.other_edit.clear()
             self.other_toggle.setChecked(False)
 
-    def focus(self) -> None:
+    def focus(self, restore: bool = False) -> None:
         """Check layout: the proposal's button takes the focus (Enter sends
         it). Decision layout: the panel itself - no button, field or row is
-        selected for the operator."""
+        selected for the operator. *restore* (the same question come back):
+        the widget the operator last focused gets it back."""
+        last = self._last_focus
+        if restore and last is not None and last.isEnabled() and last.isVisibleTo(self):
+            last.setFocus(Qt.FocusReason.OtherFocusReason)
+            return
         proposal = self._proposal_row()
         if self.layout_name == "check" and proposal is not None and proposal.button.isEnabled():
             proposal.button.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -375,6 +381,9 @@ class AnswerPanel(QWidget):
         was sent. *origin* is the widget that had the focus."""
         if self._waiting:
             return False
+        if origin is not None and origin is self.other_toggle:
+            self.other_toggle.setChecked(True)  # Enter on "Other answer..." opens it
+            return False
         if origin is not None and origin in (self.other_edit, self.other_choose):
             if self._chosen is _FREE:
                 return self._send_free()
@@ -399,6 +408,7 @@ class AnswerPanel(QWidget):
 
     def _on_edit(self, row: _AnswerRow, key: str) -> None:
         row.edited.add(key)
+        self._last_focus = row.editors[key]       # where the operator was typing
         self._refresh(row)
 
     def _refresh(self, row: _AnswerRow) -> None:
@@ -510,6 +520,8 @@ class AnswerPanel(QWidget):
         if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.press_enter(watched)
             return True                       # never a button press, a list popup or a parent's Enter
+        if event.type() == QEvent.Type.FocusIn and isinstance(watched, QWidget):
+            self._last_focus = watched
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override

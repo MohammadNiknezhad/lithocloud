@@ -89,6 +89,9 @@ _ROW_FILL_KEYS: tuple[str, ...] = ("file", "answer", "map")
 _INT_RE = re.compile(r"[+-]?[0-9]+\Z")
 _FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+#: a typed whole number longer than this is refused (Python refuses to read
+#: more than 4300 digits; no engine needs that many)
+_MAX_DIGITS = 100
 #: an entry whose evidence_command names a folder after its id needs an id
 #: that is a safe Windows folder name
 _SAFE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -147,6 +150,8 @@ class AnswerField:
         if self.type == "int":
             if not _INT_RE.match(stripped):
                 return None, "a whole number"
+            if len(stripped) > _MAX_DIGITS:
+                return None, "a whole number of at most {0} digits".format(_MAX_DIGITS)
             value: float | int = int(stripped)
         else:
             if not _FLOAT_RE.match(stripped):
@@ -197,6 +202,8 @@ class AnswerField:
         for item in items:
             if not _INT_RE.match(item):
                 return None, "whole numbers separated by {0!r}".format(self.separator)
+            if len(item) > _MAX_DIGITS:
+                return None, "whole numbers of at most {0} digits".format(_MAX_DIGITS)
             number = int(item)
             problem = self._bounds(number)
             if problem:
@@ -339,7 +346,12 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return (_is_int(value) or isinstance(value, float)) and math.isfinite(value)
+    if not (_is_int(value) or isinstance(value, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:                  # an integer too large for a float
+        return False
 
 
 def _one_line_text(raw: Any, where: str, *, blank_ok: bool) -> str:
@@ -440,6 +452,10 @@ def _parse_field(raw: Any, where: str) -> AnswerField:
                 _fail(where, "'separator' must be a one-line text, not {0!r}".format(separator))
             if any(ch.isdigit() or ch in "+-" for ch in separator):
                 _fail(where, "'separator' {0!r} may not hold a digit, '+' or '-'".format(separator))
+        if bounds["min"] is not None and bounds["max"] is not None and \
+                min_items > bounds["max"] - bounds["min"] + 1:
+            _fail(where, "no list of {0} distinct values fits between 'min' ({1}) and 'max' ({2})".format(
+                min_items, bounds["min"], bounds["max"]))
     return AnswerField(
         key=key, label=label, type=kind, min=bounds["min"], max=bounds["max"],
         choices=choices, min_items=min_items, separator=separator,
@@ -512,7 +528,11 @@ def _parse_evidence(raw: Any, where: str) -> EvidenceSpec:
 
 
 def _check_command(
-    template: Any, where: str, *, input_keys: Sequence[str] | None, no_params: bool
+    template: Any,
+    where: str,
+    *,
+    input_keys: "Sequence[str] | Mapping[str, bool] | None",
+    no_params: bool,
 ) -> str:
     where = where + "evidence_command: "
     text = _one_line_text(template, where + "the template ", blank_ok=False)
@@ -529,6 +549,14 @@ def _check_command(
             if name == JSON_FILE_PLACEHOLDER:
                 _fail(where, "'{json_file}' belongs to import_config only")
             _fail(where, "unknown placeholder {0!r} (allowed: {1})".format(match.group(0), allowed))
+    multiple = {key for key, many in input_keys.items() if many} if isinstance(input_keys, Mapping) else set()
+    for token in text.split():
+        if PLACEHOLDER_RE.fullmatch(token):
+            continue
+        for match in PLACEHOLDER_RE.finditer(token):
+            if match.group(1) == "input" and match.group(2) in multiple:
+                _fail(where, "{{input:{0}}} is a multiple input - give it its own token, not {1!r}".format(
+                    match.group(2), token))
     used = template_placeholders(text)
     if "run_dir" not in used and "evidence_dir" not in used:
         _fail(where, "uses neither {evidence_dir} nor {run_dir} - the command must be told where to "
@@ -588,14 +616,15 @@ def parse_panel_keys(
     *,
     entry_id: str,
     mode: str,
-    input_keys: Sequence[str] | None = None,
+    input_keys: "Sequence[str] | Mapping[str, bool] | None" = None,
     no_params: bool = False,
 ) -> PanelSpec:
     """Validate the panel keys of one prompts entry *raw*; *where* is the
     entry's prefix ("<file>: prompts[i] (id 'x'): "). Raises
-    :class:`PanelError`. *input_keys* - the action's inputs - checks an
-    ``{input:<key>}`` of the evidence command when given; *no_params* refuses
-    its ``{params_file}``."""
+    :class:`PanelError`. *input_keys* - the action's inputs, as keys or as
+    {key: multiple} - checks an ``{input:<key>}`` of the evidence command
+    when given (a multiple input must be its own token, as in A11);
+    *no_params* refuses its ``{params_file}``."""
     present = [key for key in PANEL_KEYS if key in raw]
     if not present:
         return PanelSpec()
@@ -628,7 +657,7 @@ def parse_panel_keys(
             _fail(where, "'header_regex' must be a non-empty text")
         try:
             header_regex = re.compile(pattern)
-        except re.error as exc:
+        except (re.error, OverflowError, RecursionError) as exc:
             _fail(where, "'header_regex' {0!r} is not a valid regular expression - {1}".format(pattern, exc))
         groups = set(header_regex.groupindex)
         for name in _format_fields(header, where + "'header' "):

@@ -431,3 +431,33 @@ def test_the_header_from_the_question_line() -> None:
     assert panel.header_text("Model review: action? ") is None              # no match: no header
     optional = load(review(header="K={k} {note}", header_regex=r"\(K = (?P<k>\d+)\)(?P<note> !)?")).entries[0].panel
     assert optional.header_text("(K = 4) action") == "K=4 "                  # a group that took no part
+
+
+# --------------------------------------------------------------------------- #
+# review V11: edges the validation and the parsing must hold
+# --------------------------------------------------------------------------- #
+
+
+def test_a_huge_whole_number_is_refused_not_raised() -> None:
+    assert field("int", max=9).parse("5" * 5000) == (None, "a whole number of at most 100 digits")
+    assert field("int_list").parse("1," + "5" * 5000)[1] == "whole numbers of at most 100 digits"
+
+
+def test_overflowing_regexes_and_numbers_are_refusals() -> None:
+    refused(review(header="h", header_regex="x{4294967296}"), "'header_regex'", "is not a valid regular expression")
+    refused(review(header="h", header_regex="(" * 2000 + "x" + ")" * 2000), "is not a valid regular expression")
+    refused(with_field({"key": "f", "label": "F", "type": "float", "min": 10 ** 400}), "'min' must be a finite number")
+
+
+def test_a_multiple_input_must_be_its_own_token() -> None:
+    command = "{python} x.py {evidence_dir} --clouds={input:clouds}"
+    refused(review(evidence_command=command), "{input:clouds} is a multiple input - give it its own token",
+            inputs={"clouds": True})
+    assert load(review(evidence_command="{python} x.py {evidence_dir} {input:clouds}"), inputs={"clouds": True})
+    assert load(review(evidence_command=command), inputs={"clouds": False})
+
+
+def test_an_int_list_no_value_can_satisfy_is_refused() -> None:
+    refused(with_field({"key": "f", "label": "F", "type": "int_list", "min": 1, "max": 2, "min_items": 3}),
+            "no list of 3 distinct values fits between 'min' (1) and 'max' (2)")
+    assert load(with_field({"key": "f", "label": "F", "type": "int_list", "min": 1, "max": 3, "min_items": 3}))

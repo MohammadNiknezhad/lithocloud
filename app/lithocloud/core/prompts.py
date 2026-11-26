@@ -49,6 +49,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Sequence, Union
 
+#: the action's inputs: their keys, or {key: multiple}
+InputKeys = Union[Sequence[str], Mapping[str, bool]]
+
 from ._util import read_json
 from .prompt_panel import PANEL_KEYS, PanelError, PanelSpec, parse_panel_keys
 
@@ -237,7 +240,7 @@ def _parse_entry(
     source: str,
     params: "ParamSpec | None",
     no_params: bool,
-    inputs: Sequence[str] | None = None,
+    inputs: "InputKeys | None" = None,
 ) -> PromptEntry:
     where = "{0}: prompts[{1}]".format(source, index)
     if not isinstance(raw, dict):
@@ -313,7 +316,7 @@ def parse_prompts(
     path: Path | None = None,
     params: "ParamSpec | None" = None,
     no_params: bool = False,
-    inputs: Sequence[str] | None = None,
+    inputs: "InputKeys | None" = None,
 ) -> PromptSpec:
     """Validate a parsed prompts file. *source* names it in every message;
     *params*, when given, is the action's params spec: an ``auto_if`` must
@@ -404,7 +407,7 @@ def load_prompts(
     *,
     params: "ParamSpec | None" = None,
     no_params: bool = False,
-    inputs: Sequence[str] | None = None,
+    inputs: "InputKeys | None" = None,
 ) -> PromptSpec:
     """Load and validate one prompts file (see the module docstring and
     :func:`parse_prompts` for *params*, *no_params* and *inputs*)."""

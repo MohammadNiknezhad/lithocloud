@@ -299,6 +299,51 @@ def test_closing_the_window_stops_the_evidence_command(qtbot, tmp_path: Path) ->
     choose_and_send(win.question_view.panel, "Refit with N", n="4")    # back: the command runs again, slowly
     wait_question(qtbot, win, "review", after=first.serial)
     qtbot.waitUntil(lambda: win.question_view.evidence.command_running(), timeout=TIMEOUT_MS)
+    pid = int(win.question_view.evidence._command._proc.processId())
+    assert pid and _running(pid)
     win.close()
     assert not win.question_view.evidence.command_running()
+    qtbot.waitUntil(lambda: not _running(pid), timeout=TIMEOUT_MS)       # the process itself is gone
     assert read_run_manifest(job.run_dir).get("cancelled") is True
+
+
+
+def _running(pid: int) -> bool:
+    out = subprocess.run(["tasklist", "/FI", "PID eq {0}".format(pid), "/NH"], capture_output=True, text=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    return str(pid) in out
+
+
+def test_a_panel_and_a_v10_question_keep_their_own_room_while_the_tab_stays(qtbot, tmp_path: Path) -> None:
+    """Review V11: the kind of question changes while the Question tab stays
+    current - each kind gets its own sizes back."""
+    from lithocloud.core import load_prompts
+    from lithocloud.core.prompt_reader import Question
+
+    win = shown_window(qtbot, tmp_path, PANEL_PROMPTS)
+    engine = next(e for e in win.engines if e.id == "fake")
+    spec = load_prompts(engine.prompts_path("ask"))
+    review, plain = spec.entries[1], spec.entries[0]
+
+    class Request:
+        def __init__(self) -> None:
+            self.engine, self.action = engine, engine.action("ask")
+
+        def input_paths(self) -> dict:
+            return {}
+
+    class Job:
+        run_dir = tmp_path / "run"
+        request = Request()
+
+    Job.run_dir.mkdir()
+    win._on_question_asked(Job(), Question(entry=review, line="Model review (K = 3): action? ", context=(), serial=1))
+    panel_sizes = win.splitter.sizes()
+    win._on_question_asked(Job(), Question(entry=None, line="Note: ", context=(), serial=2))
+    win.splitter.setSizes([400, 700, 692])                                # dragged for the V10-style question
+    qtbot.wait(10)
+    v10_sizes = win.splitter.sizes()
+    win._on_question_asked(Job(), Question(entry=review, line="Model review (K = 4): action? ", context=(), serial=3))
+    assert win.splitter.sizes() == panel_sizes
+    win._on_question_asked(Job(), Question(entry=plain, line="Proceed with the default grid? ", context=(), serial=4))
+    assert win.splitter.sizes() == v10_sizes

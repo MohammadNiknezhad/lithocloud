@@ -174,6 +174,7 @@ def test_the_demo_ask_action_is_driven_by_a_valid_prompts_file() -> None:
     # the V10-style entries keep their V10 line; the others use the panel
     assert [e.id for e in spec.entries if e.panel.has_panel] == ["spacing", "radius", "review", "confirm"]
     assert spec.entries[3].panel.free_text is False
+    assert spec.entries[3].panel.layout == "decision" and spec.entries[3].mode == "check"   # layout used
     review = spec.entries[5].panel
     assert review.evidence.tables == ("model/*.csv",) and review.row_fill[0].file == "k_table.csv"
     # each question of the demo is found by its entry, the note by none
