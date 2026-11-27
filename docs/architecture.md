@@ -1449,7 +1449,9 @@ the key looks and loads as before.
   bold button; in a check it reads "proposed — Enter sends it" exactly while
   Enter would send it (the same decision as `press_enter`, from where the
   focus is: nothing chosen, its fields valid, the focus in the panel and not
-  in another answer, on "Other answer..." or in the free line). *Asks again*
+  in another answer, on "Other answer..." or in the free line); the tag
+  keeps the width of its longer text, so the change never moves the cards
+  under a click on another title. *Asks again*
   (`"terminal": false`): a small grey note on the title line, "the engine
   asks again after this answer". *Stop* (`"role": "stop"`): listed last
   (`PanelSpec.offered`: the file's order, the stop answers after the
@@ -1460,7 +1462,9 @@ the key looks and loads as before.
   field is not valid)" and "(one line only)" in a plain grey face), and a
   large Send button, filled in the chosen colour while it can be pressed.
   The cards scroll when they do not fit; the bar does not. "Other answer..."
-  stays under the bar, lighter than the cards (a flat button, grey text).
+  stays under the bar, lighter than the cards: an arrow and grey text drawn
+  by the button itself, never on a style's fill (Windows 11 fills a checked
+  tool button with its accent colour).
   The plain answer line of a question without `answers` (A6) gets the same
   bar - with what is typed - and the label "Your answer" above its box.
 * **Colours** (`ui/palette.py`, apart from the brand's five, which BRAND.md
@@ -1475,11 +1479,19 @@ the key looks and loads as before.
   light theme the start values themselves, on a dark one lighter tones.
   Send keeps `#1F5FA8` with white text (6 : 1) on both. An invalid field's
   box is its own background with 18 % of the brand red (A7 had a fixed light
-  pink, unreadable on a dark theme). A theme change while a question shows
-  repaints the panel. `QuestionColours.text_pairs()` lists every text and
-  its background; a test computes each pair on six light and dark palettes.
+  pink, unreadable on a dark theme). A box's hint ("whole number at least
+  2", "choose...") is made readable on its box, on an invalid box, on the
+  field area and on the see-through fill Windows 11 draws a box with (Qt
+  draws a hint half transparent - about 4 : 1). A theme change while a
+  question shows repaints the panel. `QuestionColours.text_pairs()` lists
+  every text and its background; a test computes each pair on six light and
+  dark palettes.
 * **Keyboard**: from top to bottom - each card's title and fields, the stop
-  answers last, then Send, then "Other answer..." and the free line.
+  answers last, then Send, then "Other answer..." and the free line. A
+  widget of a card that takes the focus - by Tab from outside the cards, by
+  the panel's own focus - is scrolled into view, its whole card when it
+  fits; the scroll area leaves room for its bar, so no card's border goes
+  under it.
 
 Decided in session L2 where the spec is silent: a title (and its tags and
 note) keeps its colour while its answer cannot be chosen yet - the style
