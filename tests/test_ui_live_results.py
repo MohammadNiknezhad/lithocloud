@@ -203,29 +203,40 @@ def test_an_update_keeps_expansion_selection_and_scroll(qtbot, tmp_path) -> None
     win.show()
     qtbot.waitUntil(lambda: win.tree.tree_widget().isVisible(), timeout=TIMEOUT_MS)
     tree = win.tree.tree_widget()
-    job = live_job(win)
-    win.live.start(job)
-    name = job.run_dir.name
-    assert rows(win)[0] == name + RUNNING_SUFFIX
-    # the operator opens a run far down, selects its result, scrolls
+    # the operator opens a run far down, selects its result, scrolls - then
+    # the job starts: its rows come in ABOVE what the operator is looking at
     target = win.tree.run_item("2026-11-20_0820_demo_run")
     target.setExpanded(True)
     result = win.tree.item_for("2026-11-20_0820_demo_run__stats")
     tree.setCurrentItem(result)
     assert tree.verticalScrollBar().maximum() > 4
     tree.verticalScrollBar().setValue(tree.verticalScrollBar().maximum() // 2)
-    scroll = tree.verticalScrollBar().value()
-    assert scroll > 0
+    assert tree.verticalScrollBar().value() > 0
+
+    def top_row() -> tuple:
+        """The row at the top of the view and where its top edge sits."""
+        item = tree.itemAt(0, 0)
+        run = item
+        while run.parent() is not None:
+            run = run.parent()
+        return run.data(0, _ROLE + 1), item.text(0), tree.visualItemRect(item).top()
+
+    seen = top_row()
+    job = live_job(win)
+    win.live.start(job)
+    name = job.run_dir.name
+    assert rows(win)[0] == name + RUNNING_SUFFIX
     expanded = {tree.topLevelItem(i).data(0, _ROLE + 1): tree.topLevelItem(i).isExpanded()
                 for i in range(tree.topLevelItemCount())}
 
     def unchanged() -> None:
         assert tree.currentItem() is not None and tree.currentItem().data(0, _ROLE).artifact_id == \
             "2026-11-20_0820_demo_run__stats"
-        assert tree.verticalScrollBar().value() == scroll
+        assert top_row() == seen                                         # the content did not move
         assert {tree.topLevelItem(i).data(0, _ROLE + 1): tree.topLevelItem(i).isExpanded()
                 for i in range(tree.topLevelItemCount())} == expanded
 
+    unchanged()                                                          # the running run came in above
     png(job.run_dir / "figure.png", "red")
     publish(job.run_dir, {"figure": ["figure.png"]})
     win.live.poll_now()

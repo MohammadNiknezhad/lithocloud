@@ -26,6 +26,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QPalette
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -194,10 +195,6 @@ class ArtifactTree(QWidget):
     def live_runs(self) -> list[LiveRun]:
         return list(self._live_runs)
 
-    def set_live_runs(self, runs: list[LiveRun]) -> None:
-        self._live_runs = list(runs)
-        self._rebuild()
-
     def update_live_run(self, run: LiveRun) -> None:
         """A14: one live run's new reading. Only its row changes - in place
         when its results are the same ones, else its children are laid out
@@ -210,7 +207,7 @@ class ArtifactTree(QWidget):
             self._live_runs.insert(0, run)
         item = self.run_item(run.run_name)
         if item is None or item.data(0, _LIVE_ROLE) is None:
-            self._rebuild()
+            self._rebuild(keep_scroll=True)
             return
         self._rebuilding = True
         try:
@@ -294,11 +291,14 @@ class ArtifactTree(QWidget):
         others.sort(key=lambda row: (row[0], row[1]), reverse=True)
         return running + [row[2] for row in others]
 
-    def _rebuild(self) -> None:
+    def _rebuild(self, *, keep_scroll: bool = False) -> None:
+        """Fill the list again. *keep_scroll* (A14: a live update - the
+        running run's first row) keeps the operator's place in the list; a
+        scan (start, Refresh, after a job) fills it as before A14."""
         selected = self.selected_artifact()
         rows = self._rows()
         known = self._known_runs if self._known_runs is not None else set()
-        scroll = self._scroll_position()
+        scroll = self._scroll_position() if keep_scroll else None
         self._rebuilding = True
         try:
             self._tree.clear()
@@ -337,7 +337,8 @@ class ArtifactTree(QWidget):
                 item = self.item_for(selected.artifact_id)
                 if item is not None and self._shown(item):
                     self._tree.setCurrentItem(item)
-            self._restore_scroll(scroll)
+            if scroll is not None:
+                self._restore_scroll(scroll)
         finally:
             self._rebuilding = False
         self._known_runs = known | {row.run_name for row in rows}
@@ -405,15 +406,57 @@ class ArtifactTree(QWidget):
     def _grey(self) -> QBrush:
         return QBrush(self.palette().color(QPalette.ColorRole.PlaceholderText))
 
-    def _scroll_position(self) -> tuple[int, int]:
-        return self._tree.verticalScrollBar().value(), self._tree.horizontalScrollBar().value()
+    def _scroll_position(self) -> tuple:
+        """The operator's place in the list: the row at the top of the view
+        (its key and how far its top sits above the view's edge; none when the
+        list is at its top) and the two scroll bars."""
+        bar = self._tree.verticalScrollBar()
+        top = self._tree.itemAt(0, 0) if bar.value() > bar.minimum() else None
+        anchor = (self._item_key(top), self._tree.visualItemRect(top).top()) if top is not None else None
+        return anchor, bar.value(), self._tree.horizontalScrollBar().value()
 
-    def _restore_scroll(self, position: tuple[int, int]) -> None:
-        """A14: an update never scrolls the list - the layout is brought up
-        to date first, so the old position is not clamped to a stale range."""
+    def _restore_scroll(self, position: tuple) -> None:
+        """A14: an update never scrolls the list - the row that was at the top
+        of the view is there again, whatever was added or removed above it
+        (the running run's rows); a list at its top stays at its top. The
+        layout is brought up to date first, so nothing is clamped to a stale
+        range."""
+        anchor, value, horizontal = position
         self._tree.doItemsLayout()
-        self._tree.verticalScrollBar().setValue(position[0])
-        self._tree.horizontalScrollBar().setValue(position[1])
+        bar = self._tree.verticalScrollBar()
+        item = self._item_by_key(anchor[0]) if anchor is not None else None
+        if item is not None and self._shown(item):
+            self._tree.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtTop)
+            if self._tree.verticalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerPixel:
+                bar.setValue(bar.value() - anchor[1])
+        else:
+            bar.setValue(value)
+        self._tree.horizontalScrollBar().setValue(horizontal)
+
+    @staticmethod
+    def _item_key(item: QTreeWidgetItem) -> tuple:
+        """What finds a row again after its run's rows were laid out anew: a
+        result by its id, any other row by its run's folder and its texts."""
+        data = item.data(0, _ROLE)
+        if isinstance(data, Artifact):
+            return ("result", data.artifact_id)
+        path: list[str] = []
+        while item.parent() is not None:
+            path.append(item.text(0))
+            item = item.parent()
+        path.append(item.data(0, _RUN_ROLE) or item.text(0))
+        return ("row",) + tuple(reversed(path))
+
+    def _item_by_key(self, key: tuple) -> QTreeWidgetItem | None:
+        if key[0] == "result":
+            return self.item_for(key[1])
+        item = self.run_item(key[1])
+        for text in key[2:]:
+            if item is None:
+                return None
+            item = next((item.child(index) for index in range(item.childCount())
+                         if item.child(index).text(0) == text), None)
+        return item
 
     def _add_heading(self, run_item: QTreeWidgetItem, text: str, entries, run: LiveRun | None = None) -> None:
         heading = QTreeWidgetItem([text])

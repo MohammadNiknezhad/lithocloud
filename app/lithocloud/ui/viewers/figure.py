@@ -266,11 +266,11 @@ class FigureViewer(QWidget):
     # -- internals ---------------------------------------------------------- #
 
     def _on_read(self, result) -> None:
+        kept, self._kept = self._kept, None
         if isinstance(result, ReadFailed):
             self._state = "failed"
             self._show_message("Cannot show {0}: {1}".format(self._path.name, result.reason))
         else:
-            kept, self._kept = self._kept, None
             self._state = "ready"
             self.size_label.setText("{0} x {1} px".format(result.width(), result.height()))
             self._stack.setCurrentWidget(self.view)
