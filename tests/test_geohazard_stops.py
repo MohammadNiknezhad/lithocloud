@@ -101,12 +101,14 @@ def test_the_shell_lists_them_last_under_stop_the_run() -> None:
     action = engine.action("run")
     spec = load_prompts(engine.prompts_path("run"), params=load_params(engine.params_path("run")),
                         inputs={slot.key: slot.multiple for slot in action.inputs})
+    listed = set()
     for entry in spec.entries:
         offered = entry.panel.offered(" ".join(answer.enabled_when for answer in entry.panel.answers
                                                if answer.enabled_when))
         stops = [answer.label for answer in offered if answer.stops]
         assert stops == [answer.label for answer in offered[len(offered) - len(stops):]], entry.id
-        assert {(entry.id, label) for label in stops} <= EXPECTED
+        listed |= {(entry.id, label) for label in stops}
+    assert listed == EXPECTED                                          # all four, each last in its question
 
 
 #: sha256 of engines/geohazard/prompts_run.json of version 1.9.1 (commit b37364a), as json.dumps(indent=2)

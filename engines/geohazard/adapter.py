@@ -3058,28 +3058,27 @@ def methods_run(native: Path) -> list[str]:
     expands over (EI outputs.rules[5]: 03_facets/_DONE.json
     stats.joint_sets.method_outputs.methods_run) - never the edge_free/
     folder. Empty when the record is absent (a K1 path, a legacy single start)."""
+    return _reported_methods(native) or []
+
+
+def _reported_methods(native: Path) -> "list[str] | None":
+    """The methods the stage report names (see :func:`methods_run`), read
+    once: None while the report is not on disk whole - not written yet, or
+    the engine is writing it - and [] when it names none."""
     source = LAUNCH.get("method_source") or {}
     try:
         with open(native / source["file"], "r", encoding="utf-8") as handle:
             node = json.load(handle)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    try:
         for part in source["path"]:
             node = node[part]
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
+    except (KeyError, TypeError, IndexError):
         return []
     if not isinstance(node, list):
         return []
     return [name for name in node if isinstance(name, str) and _METHOD_NAME.match(name)]
-
-
-def _stage_report_whole(native: Path) -> bool:
-    """The stage report that names the methods (LAUNCH method_source) is on
-    disk and whole - it parses; the engine may be writing it."""
-    try:
-        with open(native / LAUNCH["method_source"]["file"], "r", encoding="utf-8") as handle:
-            json.load(handle)
-    except (OSError, ValueError):
-        return False
-    return True
 
 
 def method_folders(paths: "list[str]", resolve, order) -> "list[str]":
@@ -3101,6 +3100,21 @@ def method_folders(paths: "list[str]", resolve, order) -> "list[str]":
              and any(path is not None and path.is_file() for path in (resolve(name, child.name) for name in paths))]
     order = list(order)
     return sorted(found, key=lambda name: (order.index(name) if name in order else len(order), name))
+
+
+def _live_methods(native: Path) -> "list[str]":
+    """While the stage that writes the method record (LAUNCH method_source)
+    has not written it whole: the methods exactly as the evidence command
+    finds them at that stage's question - _evidence_methods on the evidence
+    plan's point of that stage, its files in this run's own folder (the
+    stage runs here) - never the edge_free/ folder."""
+    plan = PROMPTS_TABLE.get("evidence") or {}
+    stage = LAUNCH["method_source"]["file"].split("/")[0]
+    point = next((item for item in (plan.get("points") or {}).values() if item.get("stage") == stage), None)
+    if point is None:
+        return []
+    return _evidence_methods(point, plan,
+                             lambda path, method="": native / (path.replace("<method>", method) if method else path))
 
 
 def _expand(native: Path, pattern: str, methods: "list[str]") -> "list[Path]":
@@ -3136,22 +3150,20 @@ def collect_outputs(run_dir: Path, params: "dict | None" = None, *, resumed: "Pa
     *live* (A14, session L3: the live file, while the engine runs): the same,
     except that while the stage report naming the methods (LAUNCH
     method_source, 03_facets/_DONE.json) is not on disk whole - not written
-    yet, or being written - <method> expands over the method folders on
-    disk, as the evidence command finds them: the per-method results can be
-    opened while the joint-set question waits, and never drop out of the file
-    while the engine writes its report.
+    yet, or being written; one reading decides - <method> expands over the
+    methods the evidence command finds on disk (:func:`_live_methods`): the
+    per-method results can be opened while the joint-set question waits, and
+    never drop out of the file while the engine writes its report.
     """
     run_dir = Path(run_dir)
     params = params or {}
     native = find_native_run_dir(run_dir)
     if native is None:
         return {}
-    methods = methods_run(native)
-    if live and not _stage_report_whole(native):
-        methods = method_folders(
-            [pattern for spec in OUTPUTS for pattern in spec["files"] if "<method>" in pattern],
-            lambda path, method="": native / (path.replace("<method>", method) if method else path),
-            (PROMPTS_TABLE.get("evidence") or {}).get("methods", []))
+    reported = _reported_methods(native)
+    methods = reported or []
+    if live and reported is None:
+        methods = _live_methods(native)
     outputs: dict[str, list[str]] = {}
     for spec in OUTPUTS:
         field = spec.get("only_when")

@@ -189,6 +189,7 @@ def test_the_live_file_lists_the_per_method_results_while_the_review_waits(drive
     named = {method for key in METHOD_KEYS for path in listed[key] for method in methods
              if "/{0}/".format(method) in path}
     assert named == {"watson"}                                          # Audited: Watson only
+    assert not any("/edge_free/" in path for key in METHOD_KEYS for path in listed[key])   # never a method
     assert all((review["run_dir"] / path).is_file() for files in listed.values() for path in files)
 
 

@@ -21,12 +21,15 @@ import pytest
 from geohazard_support import (
     CLOUD,
     ENGINE_DIR,
+    REFERENCE,
     RUN_ACTIONS,
     adapter,
     fake_engine,
     fake_native,
     params_with_reference,
     pin_interface,
+    preset_params,
+    previous_studio_run,
 )
 from lithocloud.core import LiveOutputsSpec, load_manifest, render_argv
 from lithocloud.core.live_outputs import LIVE_POLL_MS_MAX, LIVE_POLL_MS_MIN
@@ -140,6 +143,45 @@ def test_a_report_the_engine_is_still_writing_keeps_the_folders(tmp_path: Path, 
     assert METHOD_KEYS <= set(adapter.collect_outputs(run_dir, {}, live=True))
     report.write_text("{}", encoding="utf-8")                         # whole, and naming no method (K1 path)
     assert adapter.collect_outputs(run_dir, {}, live=True) == adapter.collect_outputs(run_dir, {})
+
+
+def edge_free_files(native: Path) -> None:
+    """The edge-free evidence of stage 03 (written before the joint-set review under fit_on clean)."""
+    spec = next(spec for spec in adapter.OUTPUTS if spec["key"] == "joint_set_edge_free")
+    for pattern in spec["files"]:
+        path = native / pattern
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+
+
+def test_the_edge_free_folder_is_never_a_method(tmp_path: Path) -> None:
+    """Review L3: edge_free/ holds a manifest.json like a method folder - the
+    evidence command never counts it, nor does the live file (EI outputs.rules[5])."""
+    run_dir = tmp_path / "job"
+    native = fake_native(run_dir, stages=("01_ingest", "02_orientation"), name=NATIVE)
+    edge_free_files(native)
+    method_files(native, ["watson"])
+    live = adapter.collect_outputs(run_dir, {}, live=True)
+    assert "joint_set_edge_free" in live and METHOD_KEYS <= set(live)
+    assert not any("/edge_free/" in path for key in METHOD_KEYS for path in live[key]), live
+    k1 = tmp_path / "k1"                                               # no method folder at all
+    edge_free_files(fake_native(k1, stages=("01_ingest", "02_orientation"), name=NATIVE))
+    assert not METHOD_KEYS & set(adapter.collect_outputs(k1, {}, live=True))
+
+
+@pytest.mark.parametrize("text,methods", [(None, None), ("", None), ('{"stats": {"joint', None), ("{}", []),
+                                          ('{"stats": {"joint_sets": {"method_outputs": {"methods_run": ["watson"]}}}}',
+                                           ["watson"])], ids=["absent", "empty", "half", "no record", "record"])
+def test_one_reading_of_the_stage_report_decides(tmp_path: Path, text, methods) -> None:
+    """Review L3: the report is read once - whether it is whole and what it
+    names cannot disagree (a replace between two reads dropped the methods)."""
+    native = tmp_path / NATIVE
+    report = native / adapter.LAUNCH["method_source"]["file"]
+    report.parent.mkdir(parents=True)
+    if text is not None:
+        report.write_text(text, encoding="utf-8")
+    assert adapter._reported_methods(native) == methods
+    assert adapter.methods_run(native) == (methods or [])
 
 
 def test_the_evidence_command_and_the_live_file_find_the_same_methods(tmp_path: Path) -> None:
@@ -313,6 +355,17 @@ def drive(report: Path, plan: dict, checks, folder: Path, params: "dict | None" 
     (report / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
     result, thread, run_dir = run_in_thread(folder, params or params_with_reference())
     seen = []
+    try:
+        _steps(report, run_dir, checks, seen)
+    finally:                                                           # a failed wait still lets the child end
+        for index in range(len(plan["steps"])):
+            (report / "go{0}".format(index)).write_text("", encoding="utf-8")
+        thread.join(timeout=60)
+    assert not thread.is_alive()
+    return result["rc"], run_dir, seen
+
+
+def _steps(report: Path, run_dir: Path, checks, seen: list) -> None:
     for index, check in enumerate(checks):
         wait_for(lambda: (report / "wrote{0}".format(index)).exists())
         box: dict = {}
@@ -327,9 +380,6 @@ def drive(report: Path, plan: dict, checks, folder: Path, params: "dict | None" 
         wait_for(holds)
         seen.append(box["live"])
         (report / "go{0}".format(index)).write_text("", encoding="utf-8")
-    thread.join(timeout=60)
-    assert not thread.is_alive()
-    return result["rc"], run_dir, seen
 
 
 def test_the_live_file_grows_as_the_engine_writes_and_ends_equal_to_outputs_json(stepping, tmp_path: Path) -> None:
@@ -388,7 +438,7 @@ def test_ctrl_c_writes_the_live_file_once_more_and_cancels(tmp_path: Path, monke
     assert "orientation" in read_live(run_dir)                         # the last write, after the engine ended
 
 
-@pytest.mark.parametrize("ending", ["done", "refused"])
+@pytest.mark.parametrize("ending", ["done", "refused", "cancelled"])
 def test_a_live_file_that_cannot_be_written_never_changes_the_outcome(tmp_path: Path, monkeypatch, ending) -> None:
     def outcome(break_it: bool):
         folder = tmp_path / ("broken" if break_it else "fine")
@@ -399,6 +449,8 @@ def test_a_live_file_that_cannot_be_written_never_changes_the_outcome(tmp_path: 
             fake.leaves = lambda run_dir: fake_native(run_dir, name=NATIVE)
             if ending == "refused":
                 fake.code, fake.lines = 1, ["01_ingest: the cloud has no X column"]
+            elif ending == "cancelled":
+                fake.code, fake.interrupted = 1, True
             if break_it:
                 def broken(path, outputs):
                     raise RuntimeError("disk gone")
@@ -412,3 +464,29 @@ def test_a_live_file_that_cannot_be_written_never_changes_the_outcome(tmp_path: 
     fine, broken = outcome(False), outcome(True)
     assert fine[:2] == broken[:2]                                      # exit code and outcome files the same
     assert fine[2] is True and broken[2] is False
+
+
+# --------------------------------------------------------------------------- #
+# review round: the redo action through main
+# --------------------------------------------------------------------------- #
+
+
+def test_a_redo_hands_its_params_and_resumed_run_to_the_live_file(tmp_path: Path, monkeypatch) -> None:
+    """main() of redo_stage: the live file gets the job's params (the labeled
+    cloud ticked) and its resumed run (with 06: no edge clouds, no labeled
+    cloud) - its last write equals outputs.json."""
+    pin_interface(monkeypatch, tmp_path)
+    fake = fake_engine(monkeypatch)
+    fake.leaves = lambda run_dir: fake_native(run_dir, name=NATIVE)
+    previous = previous_studio_run(tmp_path, preset_params("audited", reference_xyz=REFERENCE), done=adapter.STAGES)
+    params = preset_params("audited", "redo_stage", reference_xyz=REFERENCE, register_labeled_cloud=True,
+                           redo="05_stereonet")
+    (tmp_path / "params.json").write_text(json.dumps(params), encoding="utf-8")
+    run_dir = tmp_path / "redo_run"
+    run_dir.mkdir()
+    code = adapter.main(["redo_stage", "--params", str(tmp_path / "params.json"), "--out", str(run_dir),
+                         "--cloud=", "--previous=" + str(previous / "resolved_run.json")])
+    assert code == 0
+    outputs = json.loads((run_dir / "outputs.json").read_text(encoding="utf-8"))
+    assert read_live(run_dir) == outputs
+    assert "edge_clouds" not in outputs and "labeled_cloud" not in outputs and "stereonet_figures" in outputs
