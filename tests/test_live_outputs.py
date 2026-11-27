@@ -9,6 +9,7 @@ tests write the files the reader reads.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -85,7 +86,11 @@ def test_the_block_is_read_with_its_default_poll_interval(tmp_path: Path) -> Non
     ("    live_outputs:\n      file: 'live?.json'", "must name one file, not a pattern"),
     ("    live_outputs:\n      file: outputs.json", "may not be outputs.json"),
     ("    live_outputs:\n      file: ./OUTPUTS.JSON", "may not be outputs.json"),
+    ("    live_outputs:\n      file: 'outputs.json.'", "may not be outputs.json"),       # Windows opens outputs.json
+    ("    live_outputs:\n      file: 'Outputs.Json . '", "may not be outputs.json"),
     ("    live_outputs:\n      file: sub/", "names a folder"),
+    ("    live_outputs:\n      file: sub/.", "names a folder"),
+    ("    live_outputs:\n      file: '.'", "names a folder"),
     ("    live_outputs:\n      file: x.json\n      poll_ms: 999", "'poll_ms' must be a whole number from 1000 to 10000"),
     ("    live_outputs:\n      file: x.json\n      poll_ms: 10001", "from 1000 to 10000"),
     ("    live_outputs:\n      file: x.json\n      poll_ms: 1500.0", "from 1000 to 10000"),
@@ -219,7 +224,8 @@ BAD_FILES = {
     "partial": b'{"figure": ["a.png"], "table": [',        # written while read
     "not an object": b'["a.png"]',
     "not text": b"\xff\xfe not text",
-    "over 1 MB": b'{"figure": "a.png"}' + b" " * MAX_LIVE_BYTES,
+    # valid JSON that WOULD list the table too, were the size not checked
+    "over 1 MB": b'{"figure": ["a.png"], "table": ["t.csv"]}' + b" " * MAX_LIVE_BYTES,
 }
 
 
@@ -227,13 +233,14 @@ BAD_FILES = {
 def test_a_bad_live_file_keeps_the_last_good_reading(run_dir: Path, name: str) -> None:
     raw = BAD_FILES[name]
     (run_dir / "a.png").write_bytes(b"x")
+    (run_dir / "t.csv").write_bytes(b"a\n1\n")
     live(run_dir, {"figure": ["a.png"]})
     reader = LiveOutputsReader(run_dir, SPEC, OUTPUTS)
     reader.poll()
     reader.poll()
     before = reader.results
     live(run_dir, None, raw)
-    assert reader.poll() is False and reader.results == before
+    assert reader.poll() is False and reader.poll() is False and reader.results == before   # 2: a file is stable
     (run_dir / SPEC.file).unlink()                                         # gone: the last reading stays too
     assert reader.poll() is False and reader.results == before
 
@@ -362,3 +369,32 @@ def test_the_scan_writes_nothing(tmp_path: Path) -> None:
     before = sorted((p.name, p.stat().st_mtime_ns) for p in folder.iterdir())
     assert incomplete_runs(workspace, [engine])
     assert sorted((p.name, p.stat().st_mtime_ns) for p in folder.iterdir()) == before
+
+
+# --------------------------------------------------------------------------- #
+# The demo engine's writer (review: the studio's read makes a replace fail)
+# --------------------------------------------------------------------------- #
+
+
+def test_the_demo_live_write_retries_while_the_studio_reads_the_file(tmp_path: Path, monkeypatch) -> None:
+    """On Windows the studio's read of the live file makes os.replace fail
+    for a moment (no FILE_SHARE_DELETE): the demo retries instead of failing
+    the run."""
+    spec = importlib.util.spec_from_file_location(
+        "demo_engine_l1", Path(__file__).resolve().parents[1] / "engines" / "_demo" / "demo_engine.py")
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    real_replace = os.replace
+    calls: list = []
+
+    def busy(source, target):
+        calls.append(Path(target).name)
+        if len(calls) < 3:
+            raise PermissionError(13, "Access is denied: the studio is reading it")
+        real_replace(source, target)
+
+    monkeypatch.setattr(demo.os, "replace", busy)
+    demo.write_live(tmp_path, {"figure": ["figure.png"]})
+    assert calls == ["outputs.live.json"] * 3
+    assert json.loads((tmp_path / "outputs.live.json").read_text(encoding="utf-8")) == {"figure": ["figure.png"]}
+    assert not (tmp_path / "outputs.live.json.tmp").exists()

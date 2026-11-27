@@ -104,10 +104,12 @@ class LiveOutputsSpec:
             )
         if _PATTERN_CHARS & set(text):
             raise LiveOutputsError("'file' {0!r} must name one file, not a pattern".format(text))
-        parts = [part for part in text.replace("\\", "/").split("/") if part not in ("", ".")]
-        if not parts or text.replace("\\", "/").endswith("/"):
+        pieces = text.replace("\\", "/").split("/")
+        parts = [part for part in pieces if part not in ("", ".")]
+        if not parts or pieces[-1] in ("", "."):                # 'sub/', '.', 'sub/.'
             raise LiveOutputsError("'file' {0!r} must end in a file name - it names a folder".format(text))
-        if [part.lower() for part in parts] == [_OUTPUTS_JSON]:
+        # Windows drops a name's trailing dots and spaces: 'outputs.json.' opens outputs.json
+        if [part.rstrip(". ").lower() for part in parts] == [_OUTPUTS_JSON]:
             raise LiveOutputsError(
                 "'file' may not be {0} - that file is what a finished run registers; name the live "
                 "file otherwise, e.g. \"outputs.live.json\"".format(_OUTPUTS_JSON)

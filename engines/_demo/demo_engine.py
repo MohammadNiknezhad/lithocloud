@@ -463,11 +463,10 @@ LIVE_FILE = "outputs.live.json"
 
 def write_live(run_dir: Path, mapping: dict) -> None:
     """A14: the live file - the results written so far, in outputs.json's
-    shape - written whole and replaced in one step."""
-    temporary = run_dir / (LIVE_FILE + ".tmp")
-    with open(temporary, "w", encoding="utf-8") as handle:
-        json.dump(mapping, handle, indent=2)
-    os.replace(temporary, run_dir / LIVE_FILE)
+    shape - written whole and replaced in one step. The studio reads it while
+    the run goes on: on Windows its read makes os.replace fail for a moment,
+    so the write retries as the status file's does (write_status)."""
+    write_status(run_dir / LIVE_FILE, mapping)
 
 
 def action_live(run_dir: Path, params: dict, previous: str) -> int:
