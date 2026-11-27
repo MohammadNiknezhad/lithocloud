@@ -299,6 +299,11 @@ actions:
         updated: updated
       terminal: [finished, failed]
       stages: [01_ingest, 02_orientation, 03_facets, 04_edges, 05_stereonet, 06_hazard]
+    # A14 (session L3): the adapter's live file of the results written so far, rewritten while the engine
+    # runs - what the generator composed into form_table.json 'live' (tests/test_geohazard_results.py compares)
+    live_outputs: &live_outputs
+      file: outputs.live.json
+      poll_ms: 3000
     params: params_run.json
     presets: presets_run.json
     # the pre-flight and the import (A11, session V9): what the generator composed into form_table.json
@@ -371,6 +376,7 @@ actions:
         optional: true
       - *orientation
     progress: *progress
+    live_outputs: *live_outputs
     params: params_redo.json
     presets: presets_run.json
     preflight: "{python} adapter.py preflight --action {action} --params {params_file} --out {run_dir} --previous={input:previous_run}"

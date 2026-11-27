@@ -140,6 +140,18 @@ is read once, by 'Same as the continued run'. A run whose longest result file
 would reach Windows' path limit is refused before launch unless long paths are
 enabled for this process (ntdll RtlAreLongPathsEnabled).
 
+L3 (2026-11-27; architecture section 26, A14): while the engine runs, run and
+redo_stage keep the shell's live file (form_table.json 'live':
+outputs.live.json in the job folder) - every few seconds what collect_outputs
+would register at that moment, written only when it changed, and once more
+when the engine has ended, however it ended; whole, to a temporary file
+replaced in one step, retried while the shell's read holds it. One switch
+(collect_outputs live=True): while 03_facets has no whole _DONE.json, <method>
+expands over the method folders on disk (as the evidence command finds them),
+so each method's results can be opened while the joint-set question waits.
+Writing it never fails the run: the exit code, the outcome files and
+outputs.json do not depend on it. Nothing the engine is launched with changes.
+
 Stdlib only.
 """
 
@@ -3059,6 +3071,38 @@ def methods_run(native: Path) -> list[str]:
     return [name for name in node if isinstance(name, str) and _METHOD_NAME.match(name)]
 
 
+def _stage_report_whole(native: Path) -> bool:
+    """The stage report that names the methods (LAUNCH method_source) is on
+    disk and whole - it parses; the engine may be writing it."""
+    try:
+        with open(native / LAUNCH["method_source"]["file"], "r", encoding="utf-8") as handle:
+            json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def method_folders(paths: "list[str]", resolve, order) -> "list[str]":
+    """The methods whose folders are on disk - while stage 03 runs or waits,
+    its report (methods_run) does not exist yet: each folder beside the
+    <method> folders of *paths* that holds one of their files, in *order*
+    (the interface's method order). *resolve(path, method="")* gives the file
+    or folder of a path (None: not found)."""
+    if not paths:
+        return []
+    parents = {name.split("<method>")[0] for name in paths}
+    if len(parents) != 1:
+        raise AdapterError("<method> files in more than one folder: {0}".format(sorted(parents)))
+    folder = resolve(parents.pop().rstrip("/"))
+    if folder is None or not folder.is_dir():
+        return []
+    found = [child.name for child in folder.iterdir()
+             if child.is_dir() and _METHOD_NAME.match(child.name)
+             and any(path is not None and path.is_file() for path in (resolve(name, child.name) for name in paths))]
+    order = list(order)
+    return sorted(found, key=lambda name: (order.index(name) if name in order else len(order), name))
+
+
 def _expand(native: Path, pattern: str, methods: "list[str]") -> "list[Path]":
     """The files of one interface output path: <method> over the methods that
     ran, any other placeholder (<mode>, <name>, <n>) by globbing; a missing
@@ -3075,7 +3119,8 @@ def _expand(native: Path, pattern: str, methods: "list[str]") -> "list[Path]":
     return [path] if path.is_file() else []
 
 
-def collect_outputs(run_dir: Path, params: "dict | None" = None, *, resumed: "Path | None" = None) -> dict:
+def collect_outputs(run_dir: Path, params: "dict | None" = None, *, resumed: "Path | None" = None,
+                    live: bool = False) -> dict:
     """``{output_key: [files relative to run_dir]}`` from the native folder,
     by the table's outputs (spec section 1.10). Missing files are skipped
     silently (a --to 04_edges run has no 05/06; a 0-byte CSV is a file); a key
@@ -3087,6 +3132,14 @@ def collect_outputs(run_dir: Path, params: "dict | None" = None, *, resumed: "Pa
     this job's engine_version.json. Never registered: the .pdf twins, the
     arrays, the 03-05 labeled clouds, progress.json (the table has no such
     file).
+
+    *live* (A14, session L3: the live file, while the engine runs): the same,
+    except that while the stage report naming the methods (LAUNCH
+    method_source, 03_facets/_DONE.json) is not on disk whole - not written
+    yet, or being written - <method> expands over the method folders on
+    disk, as the evidence command finds them: the per-method results can be
+    opened while the joint-set question waits, and never drop out of the file
+    while the engine writes its report.
     """
     run_dir = Path(run_dir)
     params = params or {}
@@ -3094,6 +3147,11 @@ def collect_outputs(run_dir: Path, params: "dict | None" = None, *, resumed: "Pa
     if native is None:
         return {}
     methods = methods_run(native)
+    if live and not _stage_report_whole(native):
+        methods = method_folders(
+            [pattern for spec in OUTPUTS for pattern in spec["files"] if "<method>" in pattern],
+            lambda path, method="": native / (path.replace("<method>", method) if method else path),
+            (PROMPTS_TABLE.get("evidence") or {}).get("methods", []))
     outputs: dict[str, list[str]] = {}
     for spec in OUTPUTS:
         field = spec.get("only_when")
@@ -3265,6 +3323,88 @@ def _adapter_error(run_dir: Path, exc: Exception) -> int:
     print("ERROR: {0}".format(exc), file=sys.stderr)
     _write_error_file(run_dir, exc)
     return 2
+
+
+#: form_table.json 'live' (A14, session L3): the live file of the run actions, its manifest block and
+#: how often it is rewritten - the overlay's live_block
+LIVE = dict(TABLE.get("live", {}))
+#: a replace the shell's read holds up (Windows, no FILE_SHARE_DELETE) is tried this many times, this far apart
+LIVE_REPLACE_TRIES = 10
+LIVE_REPLACE_WAIT_S = 0.05
+
+
+def write_live_file(path: Path, outputs: dict) -> bool:
+    """*outputs* into the live file *path*, whole: a temporary file beside it,
+    then one replace - tried again while the shell's read holds the file
+    (A14: architecture section 26). False when it could not be written; the
+    temporary file is then removed. Never raises."""
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(outputs, handle, indent=2)
+        for attempt in range(LIVE_REPLACE_TRIES):
+            try:
+                os.replace(temporary, path)
+                return True
+            except PermissionError:
+                if attempt + 1 < LIVE_REPLACE_TRIES:
+                    time.sleep(LIVE_REPLACE_WAIT_S)
+    except OSError:
+        pass
+    try:
+        os.unlink(temporary)
+    except OSError:
+        pass
+    return False
+
+
+class LiveOutputs:
+    """The live file of a run action while the engine runs (A14, session L3):
+    every LIVE['every_s'] seconds the outputs as :func:`collect_outputs`
+    finds them at that moment (*live*: the methods from their folders while
+    stage 03 is not finished), written only when they changed, and once more
+    when the engine has ended (:meth:`finish`), however it ended. It never
+    fails the run: a reading or a write that does not work is skipped, and
+    the exit code, the outcome files and outputs.json are none of its
+    business."""
+
+    def __init__(self, run_dir: Path, params: dict, resumed: "Path | None", *, every: "float | None" = None):
+        self.run_dir = Path(run_dir)
+        self.path = self.run_dir / LIVE["block"]["file"]   # the manifest's live_outputs.file
+        self.params = params
+        self.resumed = resumed
+        self.every = float(LIVE["every_s"] if every is None else every)
+        self.written: "dict | None" = None       # the content of the last write
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: "threading.Thread | None" = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, name="geohazard-live-outputs", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.every):
+            self.write()
+
+    def write(self) -> bool:
+        """One reading; written when it differs from the last write."""
+        with self._lock:
+            try:
+                outputs = collect_outputs(self.run_dir, self.params, resumed=self.resumed, live=True)
+                if outputs == self.written or not write_live_file(self.path, outputs):
+                    return False
+            except Exception:                    # noqa: BLE001 - a file the engine is writing, a folder half made
+                return False
+            self.written = outputs
+            return True
+
+    def finish(self) -> None:
+        """The engine has ended: no more ticks, one last reading."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(30.0, 3 * self.every))
+        self.write()
 
 
 def _write_outputs(run_dir: Path, outputs: dict) -> None:
@@ -3598,19 +3738,10 @@ def _evidence_methods(point: dict, plan: dict, resolve) -> "list[str]":
     for tab in point["tabs"]:
         if "k_table" in tab:
             paths += [tab["k_table"][key] for key in ("per_k", "criteria", "selected")]
-    if not paths:
-        return []
-    parents = {name.split("<method>")[0] for name in paths}
-    if len(parents) != 1:
-        raise AdapterError("the evidence plan names <method> files in more than one folder: {0}".format(sorted(parents)))
-    folder = resolve(parents.pop().rstrip("/"))
-    if folder is None or not folder.is_dir():
-        return []
-    found = [child.name for child in folder.iterdir()
-             if child.is_dir() and _METHOD_NAME.match(child.name)
-             and any(path is not None and path.is_file() for path in (resolve(name, child.name) for name in paths))]
-    order = list(plan.get("methods", []))
-    return sorted(found, key=lambda name: (order.index(name) if name in order else len(order), name))
+    try:
+        return method_folders(paths, resolve, plan.get("methods", []))
+    except AdapterError as exc:
+        raise AdapterError("the evidence plan names {0}".format(exc)) from exc
 
 
 def _record_value(data, keys):
@@ -3751,12 +3882,20 @@ def main(argv: "list[str] | None" = None) -> int:
     for line in job["launch_notes"]:
         print(line, flush=True)
     print("engine: " + subprocess.list2cmdline(command), flush=True)
+    # A14 (session L3): the live file while the engine runs, and once more when it has ended
+    live = LiveOutputs(run_dir, used, job["resumed"]) if args.action in LIVE.get("actions", ()) else None
+    if live is not None:
+        live.start()
     try:
         code, lines, interrupted = run_engine(command)
     except OSError as exc:
         write_engine_version(run_dir, interface)
+        if live is not None:
+            live.finish()
         return _adapter_error(run_dir, AdapterError("could not start the engine - {0}".format(exc)))
     write_engine_version(run_dir, interface)   # provenance, whatever the outcome
+    if live is not None:
+        live.finish()                          # after engine_version.json: run_manifest lists it, as outputs.json does
     if plan is not None:
         for line in not_reused_lines(find_native_run_dir(run_dir)):
             print(line, flush=True)                         # A6: the engine's NOT reusing notices
