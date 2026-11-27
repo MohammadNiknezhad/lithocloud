@@ -1338,10 +1338,12 @@ live_outputs:
   tooltips start "run in progress — not registered yet", then the caption.
   A new result simply appears. An update touches only its run's row: in
   place when the results are the same ones, else its children laid out again
-  with the selection and the scroll position kept; it never opens or closes
-  a run and never moves the selection; nothing is redrawn when nothing
-  changed. The context menu is the usual one. **Never an input:** the
-  engine panel is given the registered results only.
+  with the selection kept; it never opens or closes a run, never moves the
+  selection and never scrolls the list - the row at the top of the view stays
+  there whatever comes in above it (a list at its top stays at its top);
+  nothing is redrawn when nothing changed. A scan (start, Refresh, after a
+  job) fills the list as before. The context menu is the usual one. **Never
+  an input:** the engine panel is given the registered results only.
 * **The Results tab.** Under the run line: "Run in progress — this result
   can still change. Updated HH:MM:SS." (the local time of the last change
   seen). When the result gains a file the file list grows and the file shown
@@ -1376,10 +1378,12 @@ is polled too (the spec names the console and driven paths); the last
 reading of an ended job takes the files as they are; after a failure the
 incomplete row is the scan's, so it is the same row a restart would show; a
 result open when its run ends with exit code 0 but that the run did not
-register gives way to the placeholder; the scroll position is kept by
-value; a run found by a scan logs no ignored key (the line was given while
-it ran); an exit code 0 without `_DONE.json` that was not cancelled reads
-"failed".
+register gives way to the placeholder; a file once shown stays listed while
+it changes again (1.5's "being written"), so "its stable files" of 1.3 are
+the files that were stable once; the place in the list is kept by the row at
+the top of the view; a run found by a scan logs no ignored key (the line was
+given while it ran); an exit code 0 without `_DONE.json` that was not
+cancelled reads "failed".
 
 Code: `core/live_outputs.py`, `core/manifest.py`, `ui/live_results.py`,
 `ui/artifact_tree.py`, `ui/results_view.py`, `ui/viewers/figure.py`,
