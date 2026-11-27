@@ -67,7 +67,7 @@ from lithocloud.core.prompt_reader import Question
 from .evidence_area import EvidenceArea, EvidenceContext
 from .job_runner import one_line_answer
 from .prompt_panel import AnswerPanel, shown_text
-from .question_look import YOUR_ANSWER, SendBar, paint_text
+from .question_look import YOUR_ANSWER, SendBar, paint_text, question_colours
 
 __all__ = ["CONTEXT_TAB", "LineAnswerArea", "QuestionView"]
 
@@ -122,11 +122,12 @@ class LineAnswerArea(QWidget):
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
         if event.type() == QEvent.Type.PaletteChange:
-            paint_text(self.label, self.send_bar.colours().text)
+            # its own palette: the bar, a child, hears of the change after it
+            paint_text(self.label, question_colours(self.palette()).text)
         super().changeEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt override
-        paint_text(self.label, self.send_bar.colours().text)
+        paint_text(self.label, question_colours(self.palette()).text)
         super().showEvent(event)
 
     def _show_preview(self) -> None:
