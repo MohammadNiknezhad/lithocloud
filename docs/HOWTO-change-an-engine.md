@@ -435,6 +435,16 @@ then shows a fresh copy): use it only when the engine always asks again,
 asks another known question, or stops. `enabled_when` offers the answer
 only when the question line contains that text.
 
+**`role`** (amendment A15) - `"role": "stop"` on an answer that ends the run
+(a quit, an abort): the panel lists it last, under a thin line and the
+heading "Stop the run", its title in red. It is chosen and sent like any
+other answer. `"stop"` is the only value; a file without the key looks and
+loads as before.
+
+```json
+{"label": "Quit — nothing is saved", "template": "q", "terminal": true, "role": "stop"}
+```
+
 **`header` / `header_regex`** - which item the question is about, from the
 question line:
 

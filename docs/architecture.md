@@ -1398,3 +1398,108 @@ Code: `core/live_outputs.py`, `core/manifest.py`, `ui/live_results.py`,
 `live` action writes a figure, a table and the figure again, with pauses,
 keeping its live file up to date; "How it ends" = Failure leaves an
 incomplete run.
+
+## 27. Amendment A15 (2026-11-27) — the look of the question panel
+
+**Problem found in use.** In the panel (A7, §25) every answer was one grid
+row: a button, then its field labels and boxes on the same line. The title
+of a choice and the boxes to type in read as one strip; nothing showed at a
+glance which answer was chosen, which one the engine proposed, or which one
+ended the run.
+
+**Decision (Mohammad, 2026-11-27; spec
+`docs/specs/shell-live-results-question-look.md` §2, session L2).** Each
+answer is a card, and the panel ends with a send bar that stays in view.
+Behaviour is A6's and A7's, unchanged: fields start empty; nothing is chosen
+for the operator in a decision; in a check the proposal is the default and
+Enter sends it under the same conditions; an answer can be chosen only when
+all its fields are valid; nothing reaches the engine before Send (or Enter
+with an answer chosen); the free line, the waiting state, `row_fill`,
+`prompt_log.jsonl` and the text sent are as they were; the public names on
+`AnswerPanel` stay.
+
+**Schema: one new optional answer key** (the prompts schema stays `1`):
+
+```json
+{"label": "Quit — nothing is saved", "template": "q", "terminal": true, "role": "stop"}
+```
+
+`role` may only be `"stop"`; any other value is refused, naming the file,
+the entry and the answer (`answers[i] ('<label>'): 'role' must be "stop",
+not ...`). A stop answer is chosen and sent like any answer. A file without
+the key looks and loads as before.
+
+**Rules.**
+
+* **The card** (one per offered answer, one under the other, a visible
+  border, a little space between). **Title line:** a round mark (empty /
+  filled), the answer's label in bold, then its tags; clicking anywhere on
+  the line chooses the answer, as the button did - it is that button
+  (`button(label)`, a flat checkable push button whose text is the label).
+  **Field area** (an answer with fields): a block with its own background,
+  set apart under the title, each field's label directly above its box; the
+  box keeps its border and its hint ("whole number at least 1",
+  "choose..."). A field holding a value it cannot send keeps A7's mark (its
+  tint, the reason as tooltip) and the reasons are also written in one small
+  line under the field area: "<field label>: <reason>", "; " between two.
+* **States**, never by colour alone. *Chosen*: a thicker border in the
+  chosen colour, a light tint of it behind the title line, the mark filled,
+  the tag "chosen" - one card at most. *Proposed* (`"proposal": true`): the
+  tag "proposed" in the proposed colour, in place of A7's "(proposal)" and
+  bold button; in a check it reads "proposed — Enter sends it" exactly while
+  Enter would send it (the same decision as `press_enter`, from where the
+  focus is: nothing chosen, its fields valid, the focus in the panel and not
+  in another answer, on "Other answer..." or in the free line). *Asks again*
+  (`"terminal": false`): a small grey note on the title line, "the engine
+  asks again after this answer". *Stop* (`"role": "stop"`): listed last
+  (`PanelSpec.offered`: the file's order, the stop answers after the
+  others), under a thin line and the heading "Stop the run", the title and
+  the card's border in the stop colour.
+* **The send bar**: a framed bar under the cards - "Will send:", then the
+  text in a monospace bold face ("(Enter)" for an empty one, as before; "(a
+  field is not valid)" and "(one line only)" in a plain grey face), and a
+  large Send button, filled in the chosen colour while it can be pressed.
+  The cards scroll when they do not fit; the bar does not. "Other answer..."
+  stays under the bar, lighter than the cards (a flat button, grey text).
+  The plain answer line of a question without `answers` (A6) gets the same
+  bar - with what is typed - and the label "Your answer" above its box.
+* **Colours** (`ui/palette.py`, apart from the brand's five, which BRAND.md
+  still lists alone): `CHOSEN` `#1F5FA8`, `PROPOSED` `#2E7D32`, `STOP` = the
+  brand's `RED_SHADE`. Every colour the panel paints comes from the window's
+  own palette (`ui/question_look.question_colours`): a card is the window
+  mixed with the box colour, the chosen tint is the card with 14 % of the
+  chosen colour, the field area and the bar a few percent of the text
+  colour - so they are light on a light theme and dark on a dark one. Each
+  text colour is the start value mixed toward white or black until it
+  reaches 4.5 : 1 on everything it is drawn on (`palette.readable`): on a
+  light theme the start values themselves, on a dark one lighter tones.
+  Send keeps `#1F5FA8` with white text (6 : 1) on both. An invalid field's
+  box is its own background with 18 % of the brand red (A7 had a fixed light
+  pink, unreadable on a dark theme). A theme change while a question shows
+  repaints the panel. `QuestionColours.text_pairs()` lists every text and
+  its background; a test computes each pair on six light and dark palettes.
+* **Keyboard**: from top to bottom - each card's title and fields, the stop
+  answers last, then Send, then "Other answer..." and the free line.
+
+Decided in session L2 where the spec is silent: a title (and its tags and
+note) keeps its colour while its answer cannot be chosen yet - the style
+would grey a disabled label below 4.5 : 1 - and its round mark is dimmed
+instead; the cards ask for at most 36 % of the window's height (at least
+200 px) and scroll beyond it, so the evidence above keeps its room; up to
+three fields stand side by side, each a third of the card; the reason line
+lists only the fields A7 marks (one holding text, or edited once); a passing
+mouse wheel over a list that does not have the focus scrolls the cards (the
+list still never changes); "Other answer..." keeps A7's text; the V10 line
+shows "(one line only)" for a pasted line break while its Send stays
+pressable (the runner refuses it, as before); the Context is now scrolled
+exactly to its end - `ensureCursorVisible` stopped one line short when the
+last line was cut by the edge, which the taller answer area made visible.
+The decision pictures use the demo's model review with spec 2.3's own
+example stop answer added (the demo's one stop answer, "Quit", belongs to a
+question without fields).
+
+Code: `core/prompt_panel.py` (`role`, `ROLES`, `PromptAnswer.stops`,
+`PanelSpec.offered`), `ui/palette.py`, `ui/question_look.py` (new: the
+colours, `Card`, `TitleButton`, `Text`, `Tag`, `FieldArea`, `Rule`,
+`SendBar`), `ui/prompt_panel.py`, `ui/question_view.py`. The `_demo`
+engine's `confirm` question lists its "Quit" under "Stop the run".
