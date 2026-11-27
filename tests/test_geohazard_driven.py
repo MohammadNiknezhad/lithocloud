@@ -149,3 +149,137 @@ def test_the_evidence_command_on_the_real_review(driven) -> None:
     assert len(rows) > 2 and all(row.startswith("watson,") for row in rows[1:])
     assert sum(row.endswith(",True") for row in rows[1:]) == 1         # Watson's selected valid K, copied
     assert answer.notes and answer.notes[0].startswith("Edge-free fit: CLEAN ")
+
+
+# --------------------------------------------------------------------------- #
+# V12 follow-up: a K-table row adopts another Watson K under Audited (Watson only)
+# --------------------------------------------------------------------------- #
+
+ADOPT = "Adopt a method's fit at K"
+
+
+@pytest.fixture(scope="module")
+def adopted_at_k(qapp, tmp_path_factory):
+    """wall75 under Audited (Watson only) driven in LithoCloud's own window: at the review a
+    K-table row of another valid Watson K is selected, 'Adopt a method's fit at K' sent, then
+    Save; the face and the role by their buttons, the input checks by themselves. Settings in
+    a temporary INI, never the registry."""
+    if not (SIBLING_CONFIG.is_file() and INTERFACE_FILE.is_file()):
+        pytest.skip("../geohazard-pipeline (with docs/engine_interface.json) is not checked out beside this repo")
+    from PySide6.QtCore import QEventLoop, QItemSelectionModel, QSettings, Qt
+
+    from lithocloud.core import create_project
+    from lithocloud.ui import settings
+    from lithocloud.ui.input_files import ExternalFile
+    from lithocloud.ui.job_runner import JobRequest
+    from lithocloud.ui.main_window import MainWindow
+
+    root = tmp_path_factory.mktemp("v12k")          # short: the engine's deepest file stays under Windows' 260
+    cloud = root / "wall75.txt"
+    subprocess.run([sys.executable, "-B", "-c", BUILD_WALL75, str(PIPELINE_DIR), str(cloud)], cwd=str(root),
+                   check=True, capture_output=True, text=True)
+
+    def pump_until(condition, timeout, what):
+        started = time.monotonic()
+        while not condition():
+            assert time.monotonic() - started < timeout, "waited {0} s for {1}".format(timeout, what)
+            qapp.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+            time.sleep(0.02)
+
+    found = {"asked": []}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+        ini = str(root / "lithocloud.ini")
+        patch.setattr(settings, "_store", lambda: QSettings(ini, QSettings.Format.IniFormat))
+        patch.setattr(settings, "_legacy_store", lambda: QSettings(ini + ".old", QSettings.Format.IniFormat))
+        window = MainWindow(create_project("Site", root / "project"), engines_root=ENGINE_DIR.parents[1])
+        window.resize(1600, 900)
+        window.show()
+        window.runner.python = sys.executable
+        engine = next(item for item in window.engines if item.id == "geohazard")
+        finished = []
+        window.runner.job_finished.connect(lambda job, code, ok: finished.append((job, code, ok)))
+        params = preset_params("audited", accept_input_proposals=True, **WALL75)
+        params.pop("preset")
+        window.runner.submit(JobRequest(engine=engine, action=engine.action("run"), params=params,
+                                        inputs={"cloud": ExternalFile(cloud)}, preset="audited"))
+        view = window.question_view
+        serial = 0
+        try:
+            while True:
+                pump_until(lambda: finished or (view.question() is not None and view.question().serial > serial),
+                           RUN_TIMEOUT_S, "a question")
+                question = view.question()
+                if question is None or question.serial <= serial:
+                    break
+                serial = question.serial
+                found["asked"].append(question.id)
+                panel = view.panel
+                if question.id == "03.joint_set_review":
+                    pump_until(lambda: not view.evidence.command_running() and "K table" in view.evidence.tab_labels(),
+                               120, "the evidence")
+                    found["offered"] = panel.offered_labels()
+                    widget = next(item for item in view.evidence.evidence_widgets() if item.tab.label == "K table")
+                    view.evidence_tabs.setCurrentWidget(widget)
+                    pump_until(lambda: widget.table_viewer() is not None and widget.table_viewer().state() == "ready",
+                               60, "the K table")
+                    table = widget.table_viewer()
+                    model = table.view.model()
+                    header = [model.headerData(column, Qt.Orientation.Horizontal) for column in range(model.columnCount())]
+                    rows = [{header[column]: model.index(row, column).data() for column in range(model.columnCount())}
+                            for row in range(model.rowCount())]
+                    others = [index for index, row in enumerate(rows) if row["valid"] == "True" and row["selected"] == "False"]
+                    pick = next((index for index in others if rows[index]["K"] != "1"), others[0])
+                    table.view.selectionModel().select(model.index(pick, 0),
+                                                       QItemSelectionModel.SelectionFlag.ClearAndSelect
+                                                       | QItemSelectionModel.SelectionFlag.Rows)
+                    pump_until(lambda: panel.editor(ADOPT, "K").text() != "", 10, "the row fill")
+                    found["row"] = rows[pick]
+                    found["selected"] = next(row["K"] for row in rows if row["selected"] == "True")
+                    found["filled"] = (panel.editor(ADOPT, "method").currentText(), panel.editor(ADOPT, "K").text(),
+                                       panel.chosen())
+                    panel.button(ADOPT).click()
+                    panel.send_button.click()
+                elif question.id in ("03.adoption_confirmation", "05.face_adopt", "05.candidate_role"):
+                    label = {"03.adoption_confirmation": "Save and continue", "05.face_adopt": "Adopt the proposed face",
+                             "05.candidate_role": "Leave unresolved"}[question.id]
+                    panel.button(label).click()
+                    panel.send_button.click()
+                else:
+                    window.runner.cancel_current()              # an unexpected question: the test fails on 'asked'
+                    break
+            pump_until(lambda: bool(finished), RUN_TIMEOUT_S, "the end of the run")
+        finally:
+            job = window.runner.current
+            if job is not None and not job.done and job.pid():
+                subprocess.run(["taskkill", "/PID", str(job.pid()), "/T", "/F"], capture_output=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            window.close()
+    job, code, ok = finished[0]
+    native = [path for path in sorted(job.run_dir.iterdir()) if path.is_dir() and (path / "manifest.json").is_file()][-1]
+    found["record"] = json.loads((native / "03_facets" / "_DONE.json").read_text(encoding="utf-8"))["stats"]["joint_sets"]
+    found["log"] = [json.loads(line) for line in (job.run_dir / "prompt_log.jsonl").read_text(encoding="utf-8").splitlines()]
+    found.update(ok=ok, code=code)
+    return found
+
+
+def test_a_k_table_row_adopts_another_watson_k_under_audited(adopted_at_k) -> None:
+    """V12 follow-up: in a Watson-only review (Audited) the panel offers 'Adopt a method's fit
+    at K' and 'Accept the selected valid K'; selecting a K-table row of another valid K fills
+    method and K without choosing or sending; sent and saved, the stage-03 record says
+    operator_adopted with that K."""
+    found = adopted_at_k
+    assert found["ok"] and found["code"] == 0
+    assert found["asked"] == ["03.joint_set_review", "03.adoption_confirmation", "05.face_adopt", "05.candidate_role"]
+    assert {ADOPT, "Accept the selected valid K"} <= set(found["offered"])
+    row = found["row"]
+    assert row["method"] == "watson" and row["valid"] == "True" and row["K"] != found["selected"]
+    assert found["filled"] == ("watson", row["K"], None)                  # filled, nothing chosen, nothing sent
+    review = next(record for record in found["log"] if record["id"] == "03.joint_set_review")
+    assert (review["by"], review["label"], review["answer"]) == ("operator", ADOPT, "watson " + row["K"])
+    assert review["fields"] == {"method": "watson", "K": int(row["K"])}
+    record = found["record"]
+    assert record["adoption"] == "operator_adopted"
+    assert record["adoption_details"]["method"] == "watson"
+    assert record["adoption_details"]["K"] == int(row["K"])
+    assert record["adoption_confirmation"]["answer"] == "s"

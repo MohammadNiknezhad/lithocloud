@@ -202,7 +202,7 @@ def test_engine_yaml_states_the_generator_rule(engine) -> None:
     assert "edit the overlay (form_overlay.json), never the generated JSON" in head
     assert all(name in head for name in generator.GENERATED)
     assert "engine_interface.json" in head and generator.INTERFACE_SCHEMA in head
-    assert engine.version == "1.9.0"
+    assert engine.version == "1.9.1"
     source = [line for line in text.splitlines() if line.startswith("# source:")]
     assert len(source) == 1 and "../geohazard-pipeline at 53e43ff" in source[0]
     assert "dd806ff" not in text                                              # the pin of plug 1.3.2 is gone

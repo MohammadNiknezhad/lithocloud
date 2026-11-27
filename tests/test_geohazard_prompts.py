@@ -169,7 +169,7 @@ def test_engine_yaml_declares_the_prompts_the_generator_composed() -> None:
         assert engine.action(action).interactive is True
         assert engine.action(action).prompts == block["file"]
     assert engine.action("stereonets").prompts is None
-    assert engine.version == "1.9.0"
+    assert engine.version == "1.9.1"
 
 
 def test_the_classes_are_the_briefs() -> None:
@@ -223,14 +223,15 @@ def test_every_button_its_template_and_whether_it_is_terminal() -> None:
 
 
 def test_the_review_and_its_evidence() -> None:
-    """Items 2c, 3: the review's answers the Watson-only line does not show are tied to the
-    line; a K-table row fills method and K of 'Adopt a method's fit at K'; the review, the
-    confirmation and the two role questions run the evidence command."""
+    """Items 2c, 3 and the V12 follow-up: every review answer is offered on every review line
+    (the engine reads '<method> K' and accept in a Watson-only review too); only 'Exclude' of
+    the set role is tied to its question line; a K-table row fills method and K of 'Adopt a
+    method's fit at K'; the review, the confirmation and the two role questions run the
+    evidence command."""
     review = ENTRIES["03.joint_set_review"]
-    when = {answer["label"]: answer.get("enabled_when") for answer in review["answers"]}
-    assert when["Adopt a method's fit at K"] == "<method> K = adopt that method's search fit at K"
-    assert when["Accept the selected valid K"] == "accept = adopt the selected valid K"
-    assert sum(1 for value in when.values() if value) == 2
+    tied = [(pid, answer["label"], answer["enabled_when"]) for pid, entry in ENTRIES.items()
+            for answer in entry.get("answers", []) if "enabled_when" in answer]
+    assert tied == [("05.candidate_role", "Exclude", "x = exclude")]
     assert review["row_fill"] == [{"file": "k_table.csv", "answer": "Adopt a method's fit at K",
                                    "map": {"method": "method", "K": "K"}}]
     command = TABLE["prompts"]["evidence"]["command"]
@@ -395,10 +396,10 @@ def test_every_template_sends_an_ei_answer_and_every_ei_answer_is_offered() -> N
 
 
 @sibling
-def test_the_watson_only_line_hides_two_answers_the_engine_still_reads() -> None:
-    """Item 2c and the EI disagreement it brings: a Watson-only review line does not show
-    '<method> K' and 'accept', so the panel does not offer them (enabled_when), although EI
-    says the engine reads them there too - typed under 'Other answer...'."""
+def test_the_watson_only_line_offers_every_review_answer() -> None:
+    """V12 follow-up: a Watson-only review line does not show '<method> K' and 'accept', but
+    EI says the engine reads them there too (pipeline s2_facets.py: '<method> K' and accept
+    are parsed whenever the run is multi_start), so the panel offers them on both lines."""
     prompt = ei_prompts()["03.joint_set_review"]
     expansion = re.search(r"\{method_commands\} is '(.+?)' in multi_start", prompt["condition"]).group(1)
     short = prompt["template"].replace("{method_commands}", "")
@@ -407,8 +408,8 @@ def test_the_watson_only_line_hides_two_answers_the_engine_still_reads() -> None
     assert entry.anchor in short and entry.anchor in full
     offered_short = [answer.label for answer in entry.panel.offered(short)]
     offered_full = [answer.label for answer in entry.panel.offered(full)]
-    assert offered_full == [answer.label for answer in entry.panel.answers]
-    assert set(offered_full) - set(offered_short) == {"Adopt a method's fit at K", "Accept the selected valid K"}
+    assert offered_full == offered_short == [answer.label for answer in entry.panel.answers]
+    assert "<method> K = adopt" not in short and "accept = adopt" not in short
     assert "also parsed in the watson-only form" in " ".join(
         answer["effect"] for answer in prompt["answers"] if answer["answer"] in ("<method> K", "accept"))
     assert entry.panel.free_text is True
