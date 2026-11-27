@@ -1269,3 +1269,121 @@ Code: `core/prompt_panel.py`, `core/prompts.py`, `core/evidence.py`,
 rules), `ui/prompt_panel.py`, `ui/evidence_area.py`,
 `ui/evidence_command.py`, `ui/question_view.py`, `ui/main_window.py`,
 `ui/job_runner.py`. The `_demo` engine's `ask` action shows every key.
+
+## 26. Amendment A14 (2026-11-27) — live results
+
+**Problem found in use.** A run's results were listed only after it had
+ended with exit code 0. During a long run - and above all while the engine
+waits for an answer, such as the number of sets K - the files it had
+already written could only be found in Explorer (Mohammad's first real
+driven run, 2026-11-27: "when the pipeline run and some result generated we
+can see it in left panel ... live").
+
+**Decision (Mohammad, 2026-11-27; spec
+`docs/specs/shell-live-results-question-look.md` §1, session L1).** An
+engine side may keep a small file in its run folder that lists the results
+written so far. The shell lists them under the running run in *Results by
+run*, and they open in the *Results* tab like any result. It reads that file
+and shows the files as they are: it never looks inside a result to decide
+anything and never names an engine. A live result is a view of files that
+exist, never an artifact: `outputs.json`, `_DONE.json`, provenance,
+`finish_run`, `scan_project` and the exit-code rule are exactly as before,
+and an action without the block behaves as before.
+
+**Schema.** Per action, beside `progress`:
+
+```yaml
+live_outputs:
+  file: outputs.live.json   # a path inside the run folder: relative, no '..', no glob
+  poll_ms: 3000             # whole number 1000..10000, default 3000
+```
+
+**Rules.**
+
+* A refusal names the manifest, the action and the key: any other key; a
+  `file` that is not a text, is absolute (a drive or a leading separator
+  included), holds `..`, is a pattern (`*`, `?`, `[`, `]`), names a folder,
+  or is `outputs.json` (in any case, `./` or not); a `poll_ms` that is not a
+  whole number from 1000 to 10000; the block on an action without outputs.
+* **The file** has the shape of `outputs.json`: one object, `{output_key:
+  [files]}` (a single path is a one-file list), paths relative to the run
+  folder. The engine side rewrites it whenever it likes; it should write it
+  whole and replace it in one step, but the shell does not rely on that.
+* **Reading** (`core/live_outputs.py`, no Qt): on each tick the file is read
+  whole and closed at once. A missing, partial, unreadable or too large (over
+  1 MB) file, or one that is not an object, keeps the last good reading;
+  nothing ever raises. A key counts only when the action declares that
+  output (an indexed output by its `<key><n>` form); any other key is
+  ignored, one log line per key per run ("live results: <file> names <key>,
+  which the action does not declare - ignored"). A path counts only when it
+  is a text, relative, still inside the run folder once resolved, and a
+  regular file. **Stable files only:** a file is shown once its size and
+  modification time were the same in two readings in a row (a half-written
+  figure is never opened; a 0-byte file that is stable is a file); once
+  shown it stays listed, and while it changes again it is "being written". A
+  result is listed when at least one of its files is shown; it lists them in
+  the live file's order.
+* **Polling** (`ui/live_results.py`) starts when the job starts - on every
+  launch path: console window, background process, driven - and stops when
+  the job ends, after one last reading in which every listed file that
+  exists is taken as it is (the process has ended, nothing writes any more).
+  It stops when the window closes. A job whose action has no block starts
+  nothing.
+* **The list.** The running run is the first row from the moment its job
+  starts: `<run folder>  ·  running`, with one grey line "no result yet"
+  until a result is shown. Its results are grouped as every run's (A9: *Key
+  results*, *Other results*, manifest order, the manifest's labels); each
+  carries an in-memory artifact built from the live file - the id
+  registration would give it (`<run folder>__<key>`), never written. Their
+  tooltips start "run in progress — not registered yet", then the caption.
+  A new result simply appears. An update touches only its run's row: in
+  place when the results are the same ones, else its children laid out again
+  with the selection and the scroll position kept; it never opens or closes
+  a run and never moves the selection; nothing is redrawn when nothing
+  changed. The context menu is the usual one. **Never an input:** the
+  engine panel is given the registered results only.
+* **The Results tab.** Under the run line: "Run in progress — this result
+  can still change. Updated HH:MM:SS." (the local time of the last change
+  seen). When the result gains a file the file list grows and the file shown
+  stays selected. A file shown that changes on disk is read again once it is
+  stable; meanwhile a line reads "being written — it opens when the engine
+  has finished writing it" and the old content stays (a file chosen while it
+  is being written is not read until it is stable). A figure read again at
+  the same size keeps its zoom and position (`FileViewer.reload`); any other
+  viewer shows the file again from the start.
+* **When the job ends.** Exit code 0: registration runs as before; the row
+  loses "· running" and lists the registered results; a result that was open
+  stays open (same id), loses its line, and its file is read again only if
+  it changed on disk. Failed or cancelled: the row becomes `<run folder>  ·
+  incomplete` with its results in the list's "missing" grey; its tooltip,
+  its results' tooltips and the Results tab say "This run did not finish
+  (failed | cancelled | interrupted). The result is incomplete and is not
+  registered: it cannot be used as an input." This row comes from the scan
+  below, run right after the job as after a restart.
+* **After a restart.** At each scan (start, Refresh, after a job) a run
+  folder without `_DONE.json` is listed as incomplete when the manifest *as
+  it is now* still declares `live_outputs` for its recorded engine and action
+  and its live file lists at least one file that exists (no stability check).
+  The word comes from the run record: cancelled -> "cancelled"; any other
+  exit code -> "failed"; no exit code -> "interrupted" (the running job's
+  folder is left out: it is listed live). The shell writes nothing for this;
+  a run that left no live file is not listed, as before. An incomplete run
+  takes its place among the others by its start time (a registered run by
+  its latest registration, as in A9).
+
+Decided in session L1 where the spec is silent: the background launch path
+is polled too (the spec names the console and driven paths); the last
+reading of an ended job takes the files as they are; after a failure the
+incomplete row is the scan's, so it is the same row a restart would show; a
+result open when its run ends with exit code 0 but that the run did not
+register gives way to the placeholder; the scroll position is kept by
+value; a run found by a scan logs no ignored key (the line was given while
+it ran); an exit code 0 without `_DONE.json` that was not cancelled reads
+"failed".
+
+Code: `core/live_outputs.py`, `core/manifest.py`, `ui/live_results.py`,
+`ui/artifact_tree.py`, `ui/results_view.py`, `ui/viewers/figure.py`,
+`ui/viewers/file_viewer.py`, `ui/main_window.py`. The `_demo` engine's
+`live` action writes a figure, a table and the figure again, with pauses,
+keeping its live file up to date; "How it ends" = Failure leaves an
+incomplete run.
