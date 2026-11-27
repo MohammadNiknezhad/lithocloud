@@ -16,6 +16,16 @@ tab stays, its panel waiting for the engine, until the question comes back
 (a fresh panel, the context and evidence refreshed) or another arrives; the
 job ending removes it. A question of an entry that uses the panel's keys
 gets the Results tab's room (two thirds of the width) the first time.
+
+Amendment A14 (2026-11-27): live results. While a job whose action declares
+``live_outputs`` runs (any launch path), its live file is polled
+(ui/live_results.LivePoller): its run is the list's first row and its
+results open in *Results*, updated as they change. When the job ends the
+poller stops after one last reading; exit code 0 lists the registered
+results (an open result stays open, same id, without its "in progress"
+line), a failed or cancelled run is listed as incomplete - by the scan that
+also finds such runs after a restart (``core.incomplete_runs``). Only the
+registered results go to the engine panel's inputs.
 """
 
 from __future__ import annotations
@@ -35,11 +45,14 @@ from PySide6.QtWidgets import (
 from lithocloud.core import (
     Artifact,
     FormStateStore,
+    LiveRun,
     Project,
     discover_engines,
+    incomplete_runs,
     result_entry,
     scan_project,
 )
+from lithocloud.core.results import output_key, run_name
 
 from . import settings
 from .about_dialog import AboutDialog
@@ -48,6 +61,7 @@ from .engine_panel import EnginePanel
 from .job_panel import JobPanel
 from .evidence_area import EvidenceContext
 from .job_runner import PARAMS_NAME, JobRequest, JobRunner
+from .live_results import LivePoller
 from .question_view import QuestionView
 from .results_view import ResultsView
 from .settings_dialog import SettingsDialog
@@ -80,6 +94,10 @@ class MainWindow(QMainWindow):
         self.job_panel = JobPanel(self)
         self.runner = JobRunner(project.workspace_path, self)
         self.engines: list = []
+        # A14: the running job's live results and the runs that did not finish
+        self.live = LivePoller(self)
+        self._live_run: LiveRun | None = None
+        self._incomplete: list[LiveRun] = []
 
         # A9: the engine panel and the Results view share the middle zone
         self.center_tabs = QTabWidget(self)
@@ -129,6 +147,9 @@ class MainWindow(QMainWindow):
         self.runner.question_closed.connect(self._on_question_closed)
         self.question_view.answer_sent.connect(self._on_answer_sent)
         self.question_view.cancel_requested.connect(self.runner.cancel_current)
+        # A14: live results
+        self.live.changed.connect(self._on_live_changed)
+        self.live.note.connect(self.job_panel.append_log)
 
         # amendment A5: the form remembers - one state file inside the
         # workspace, bound before the engines are shown so the first action
@@ -184,9 +205,36 @@ class MainWindow(QMainWindow):
             self.engine_panel.refresh_action_labels()
 
     def refresh_artifacts(self) -> None:
+        """The scan (start, Refresh, after a job): the registered results
+        and (A14) the runs that did not finish but left results - the running
+        job's run is listed live instead. Only the registered results are
+        offered as inputs."""
         artifacts = scan_project(self.project.workspace_path)
-        self.tree.set_artifacts(artifacts)
+        current = self.runner.current
+        self._incomplete = incomplete_runs(
+            self.project.workspace_path, self.engines,
+            running=current.run_dir if current is not None else None,
+        )
+        self.tree.set_artifacts(artifacts, live_runs=self._live_runs())
         self.engine_panel.set_artifacts(artifacts)
+
+    def _live_runs(self) -> list[LiveRun]:
+        return ([self._live_run] if self._live_run is not None else []) + list(self._incomplete)
+
+    def _live_run_named(self, name: str) -> LiveRun | None:
+        return next((run for run in self._live_runs() if run.run_name == name), None)
+
+    def _on_live_changed(self, run: LiveRun) -> None:
+        """A14: a new reading of the running job's live file: its row, and
+        the Results tab when it shows one of its results."""
+        self._live_run = run
+        self.tree.update_live_run(run)
+        entry = self.results_view.entry()
+        if entry is None or run_name(entry.artifact) != run.run_name:
+            return
+        result = run.result(output_key(entry.artifact))
+        if result is not None:
+            self.results_view.update_live(result_entry(run.artifact(result), self.engines), run, result)
 
     #: the Results tab's first share of the splitter width (fix B)
     RESULTS_SHARE = 2 / 3
@@ -229,8 +277,13 @@ class MainWindow(QMainWindow):
     def open_result(self, artifact: Artifact) -> None:
         """Show one result in the Results tab (A9), with the label and caption
         of the engine's manifest as it is now - none when it no longer
-        declares that output."""
-        self.results_view.show_entry(result_entry(artifact, self.engines))
+        declares that output. A14: a live result opens with its run's state."""
+        run = self._live_run_named(run_name(artifact)) if self._live_runs() else None
+        result = run.result(output_key(artifact)) if run is not None else None
+        if run is not None and result is not None:
+            self.results_view.show_entry(result_entry(run.artifact(result), self.engines), live=(run, result))
+        else:
+            self.results_view.show_entry(result_entry(artifact, self.engines))
         self.center_tabs.setCurrentWidget(self.results_view)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
@@ -238,6 +291,7 @@ class MainWindow(QMainWindow):
         unsaved edits are not lost (amendment A5), stop an engine command
         still running (A11) and a result file still being read. A driven run
         is stopped and recorded CANCELLED (A6): nothing could answer it."""
+        self.live.shutdown()                # A14: no more readings
         self.runner.shutdown()
         self.question_view.shutdown()       # A7: an evidence command
         self.engine_panel.shutdown()
@@ -262,6 +316,10 @@ class MainWindow(QMainWindow):
             run_dir=job.run_dir,
             progress=job.request.action.progress,
         )
+        # A14: the action's live_outputs block, if any, starts polling (any
+        # launch path); its first reading lists the run as the first row
+        self._live_run = None
+        self.live.start(job)
 
     def _on_job_finished(self, job, _exit_code: int, _ok: bool) -> None:
         self.job_panel.job_finished()
@@ -273,7 +331,32 @@ class MainWindow(QMainWindow):
         if failure:
             self.job_panel.show_failure(failure, job.run_dir.name)
         self.job_panel.refresh_history(self.project.workspace_path)
+        # A14: one last reading, then the scan decides: the registered results
+        # after exit code 0, else an incomplete run (as after a restart)
+        self.live.finish()
+        self._live_run = None
         self.refresh_artifacts()
+        self._follow_open_result(job.run_dir.name)
+
+    def _follow_open_result(self, name: str) -> None:
+        """A14: a result of the run that just ended stays open - registered
+        (same id, without its "in progress" line), or incomplete; one that is
+        listed no more gives way to the placeholder."""
+        entry = self.results_view.entry()
+        if entry is None or run_name(entry.artifact) != name or self.results_view.live() is None:
+            return
+        registered = next((item for item in self.tree.artifacts()
+                           if item.artifact_id == entry.artifact.artifact_id), None)
+        if registered is not None:
+            self.results_view.show_entry(result_entry(registered, self.engines), keep=True)
+            return
+        run = self._live_run_named(name)
+        result = run.result(output_key(entry.artifact)) if run is not None else None
+        if result is not None:
+            self.results_view.show_entry(result_entry(run.artifact(result), self.engines), live=(run, result),
+                                         keep=True)
+        else:
+            self.results_view.clear()
 
     # -- A6: questions of a driven run ---------------------------------------- #
 

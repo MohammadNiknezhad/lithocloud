@@ -79,6 +79,9 @@ class _ZoomView(QGraphicsView):
     def has_image(self) -> bool:
         return not self._item.pixmap().isNull()
 
+    def image_size(self):
+        return self._item.pixmap().size()
+
     # -- actions ------------------------------------------------------------ #
 
     def set_image(self, pixmap: QPixmap) -> None:
@@ -89,6 +92,20 @@ class _ZoomView(QGraphicsView):
     def clear_image(self) -> None:
         self._item.setPixmap(QPixmap())
         self.resetTransform()
+
+    def replace_image(self, pixmap: QPixmap, *, fit: bool, transform: QTransform, scroll: tuple[int, int]) -> None:
+        """A14: the same picture read again (same size): its fit, zoom and
+        position stay as the operator left them."""
+        self._item.setPixmap(pixmap)
+        self.scene().setSceneRect(self._item.boundingRect())
+        self._fit = fit
+        if fit:
+            self._apply_fit()
+        else:
+            self.setTransform(transform)
+        self.horizontalScrollBar().setValue(scroll[0])
+        self.verticalScrollBar().setValue(scroll[1])
+        self.zoom_changed.emit()
 
     def set_fit(self, on: bool) -> None:
         """Fit the whole picture in the window - shrinking a large one, never
@@ -147,6 +164,8 @@ class FigureViewer(QWidget):
         super().__init__(parent)
         self._path: Path | None = None
         self._state = "empty"
+        #: A14: the view kept while the same picture is read again
+        self._kept: tuple | None = None
         self._read = BackgroundRead(self)
         self._read.finished.connect(self._on_read)
 
@@ -198,12 +217,22 @@ class FigureViewer(QWidget):
 
     # -- public ------------------------------------------------------------- #
 
-    def load(self, path: Path) -> None:
-        self._path = Path(path)
+    def load(self, path: Path, *, keep_view: bool = False) -> None:
+        """Read *path*. *keep_view* (A14: the picture shown changed on
+        disk): the old picture stays on screen while the new one is read, and
+        one of the same size keeps the zoom and the position."""
+        path = Path(path)
+        keep = keep_view and self._state == "ready" and self._path == path and self.view.has_image()
+        self._kept = (
+            self.view.image_size(), self.view.fit_mode(), self.view.transform(),
+            (self.view.horizontalScrollBar().value(), self.view.verticalScrollBar().value()),
+        ) if keep else None
+        self._path = path
         self._state = "loading"
-        self.view.clear_image()
-        self.size_label.setText("")
-        self._show_message("Reading {0}...".format(self._path.name))
+        if not keep:
+            self.view.clear_image()
+            self.size_label.setText("")
+            self._show_message("Reading {0}...".format(self._path.name))
         self.open_button.setEnabled(True)
         path_now = self._path
         self._read.start(lambda cancelled: read_image(path_now, cancelled))
@@ -211,6 +240,7 @@ class FigureViewer(QWidget):
     def clear(self) -> None:
         self._read.cancel()
         self._path = None
+        self._kept = None
         self._state = "empty"
         self.view.clear_image()
         self.size_label.setText("")
@@ -240,12 +270,17 @@ class FigureViewer(QWidget):
             self._state = "failed"
             self._show_message("Cannot show {0}: {1}".format(self._path.name, result.reason))
         else:
+            kept, self._kept = self._kept, None
             self._state = "ready"
             self.size_label.setText("{0} x {1} px".format(result.width(), result.height()))
             self._stack.setCurrentWidget(self.view)
             self._set_controls(True)
-            self.view.set_image(QPixmap.fromImage(result))
-            self.fit_button.setChecked(True)
+            if kept is not None and kept[0] == result.size():
+                self.view.replace_image(QPixmap.fromImage(result), fit=kept[1], transform=kept[2], scroll=kept[3])
+                self._update_zoom()
+            else:
+                self.view.set_image(QPixmap.fromImage(result))
+                self.fit_button.setChecked(True)
         self.loaded.emit()
 
     def _show_message(self, text: str) -> None:

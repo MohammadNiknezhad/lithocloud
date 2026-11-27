@@ -31,6 +31,7 @@ class FileViewer(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._path: Path | None = None
+        self._artifact_type: str | None = None
         self._kind = "none"
         self._viewers: dict[str, QWidget] = {}
 
@@ -48,6 +49,7 @@ class FileViewer(QWidget):
     def show_file(self, path: Path, artifact_type: str | None = None) -> None:
         self._stop_reads()
         self._path = Path(path)
+        self._artifact_type = artifact_type
         kind = file_kind(self._path, artifact_type)
         if not self._path.is_file():
             self._kind = "missing"
@@ -68,6 +70,20 @@ class FileViewer(QWidget):
             view = self._viewer(kind)
             view.load(self._path)
         self._stack.setCurrentWidget(view)
+
+    def reload(self) -> None:
+        """A14: the file shown changed on disk - show it again, the viewer
+        keeping its place where it can: a figure stays on screen while it is
+        read again and, at the same size, keeps its zoom and position; any
+        other file is shown again from the start."""
+        if self._path is None:
+            return
+        view = self._viewers.get("figure")
+        if self._kind == "figure" and view is not None and self._path.is_file():
+            view.load(self._path, keep_view=True)
+            self._stack.setCurrentWidget(view)
+            return
+        self.show_file(self._path, self._artifact_type)
 
     def clear(self) -> None:
         self._stop_reads()
