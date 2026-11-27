@@ -125,6 +125,16 @@ evidence plan (form_table.json prompts.evidence, read by adapter.py's evidence
 command) names only EI decision_points[*].evidence_before files, checks the K
 table's source columns against EI's outputs and the adopted method's record
 against the decision point that records it.
+
+Session L3 (2026-11-27): form_table.json 'live' - the manifest live_outputs block
+of the run actions (A14) and how often the adapter rewrites the live file, from
+the overlay's live_block (a file name in the job folder that is not
+outputs.json, a poll_ms in the shell's range, a rewrite at least once per poll;
+engine.yaml declares the block, a test compares) - and the stop answers of the
+questions (A15): an answer carries "role": "stop" exactly when every EI answer it
+sends ends the run - its effect (or, for Enter, the prompt's enter) is "stop:
+SystemExit '...'" - and the overlay must say so (a role the interface does not
+back, or a stop answer without it, is refused).
 """
 import argparse
 import importlib.util
@@ -188,6 +198,17 @@ FIELD_ATTRS = {"field", "label", "help", "required", "required_note", "labels", 
 #: never an artifact, whatever the overlay says (spec 1.10)
 NEVER_REGISTERED_SUFFIXES = (".pdf", ".npz", ".npy")
 NEVER_REGISTERED_PATHS = ("progress.json",)
+#: the shell's live file (A14, session L3): the registration file it may never be, the range of its
+#: poll_ms (lithocloud.core.live_outputs LIVE_POLL_MS_MIN / LIVE_POLL_MS_MAX - a test compares) and what
+#: the overlay's live_block may carry
+REGISTRATION_FILE = "outputs.json"
+LIVE_POLL_MS = (1000, 10000)
+LIVE_ATTRS = {"source", "actions", "file", "file_reason", "poll_ms", "every_s", "every_reason"}
+#: an EI answer - or a prompt's Enter - whose meaning is to end the run: its effect (its enter) starts
+#: so - "stop: SystemExit '...'" in answers[*].effect, "stops: SystemExit '...'" in enter
+STOP_EFFECT = re.compile(r"stops?: SystemExit '")
+#: A15: the one value of an answer's 'role' (lithocloud.core.prompt_panel.ROLES - a test compares)
+STOP_ROLE = "stop"
 #: the questions file of the run actions (session V12) and the shell's prompts-file schema
 #: (lithocloud.core.prompts.PROMPTS_SCHEMA_VERSION - a test compares)
 PROMPTS_FILE = "prompts_run.json"
@@ -205,7 +226,7 @@ UNUSABLE_ENTER = ("unusable", "unguarded", "stops", "not confirmed")
 #: what an overlay prompts entry, one of its answers and one of their fields may carry
 PROMPT_ENTRY_ATTRS = {"class", "title", "help", "also", "auto_if", "layout", "header", "header_regex", "evidence",
                       "row_fill", "answers", "left"}
-ANSWER_ATTRS = {"label", "ei", "template", "fields", "terminal", "proposal", "enabled_when"}
+ANSWER_ATTRS = {"label", "ei", "template", "fields", "terminal", "proposal", "enabled_when", "role"}
 PANEL_FIELD_ATTRS = {"key", "label", "type", "min", "max", "min_exclusive", "max_exclusive", "choices_from",
                      "min_items", "separator"}
 
@@ -243,7 +264,7 @@ KEY_ATTRS = {
 OVERLAY_SECTIONS = {
     "schema", "interface_schema", "about", "defaults", "groups", "stage_of_block", "stage_rules",
     "presets", "run_options", "controls", "keys", "launch", "outputs", "preflight", "progress_block",
-    "record_columns", "commands", "import_config", "prompts",
+    "live_block", "record_columns", "commands", "import_config", "prompts",
 }
 #: the attributes an overlay entry cannot do without (a missing one is a named refusal)
 REQUIRED = {
@@ -268,6 +289,7 @@ REQUIRED = {
     "outputs.keys.*": ("type", "files", "label"),
     "outputs.adapter_keys.*": ("type", "action", "label", "reason"),
     "progress_block": ("actions", "file", "file_reason", "fields", "terminal", "terminal_reason"),
+    "live_block": ("actions", "file", "file_reason", "poll_ms", "every_s", "every_reason"),
     "preflight": ("refusals", "unreachable", "warnings", "path_limit"),
     "preflight.path_limit": ("limit", "error_at", "reason"),
     "record_columns": ("source", "columns"),
@@ -647,6 +669,7 @@ class Builder:
         each(overlay["outputs"]["computed_by_every_run"], "outputs.computed_by_every_run")
         each(overlay["outputs"]["not_registered"], "outputs.not_registered")
         need(overlay["progress_block"], "progress_block", "progress_block")
+        need(overlay["live_block"], "live_block", "live_block")
 
     def _know(self, path, where):
         if not isinstance(path, str):
@@ -1792,6 +1815,39 @@ class Builder:
                  "terminal": list(terminal), "stages": list(self.stages)}
         self.progress = {"actions": list(actions), "block": block}
 
+    def build_live(self):
+        """form_table.json 'live': the manifest live_outputs block (A14) of the
+        actions that declare it and how often the adapter rewrites the file
+        (session L3) - the overlay's live_block checked against the shell's
+        rules: a file name in the job's run folder that is not outputs.json, a
+        poll_ms in the shell's range, a rewrite at least once per poll."""
+        spec = self.overlay["live_block"]
+        where = "live_block"
+        if set(spec) - LIVE_ATTRS:
+            raise GeneratorError("{0} has unknown attribute(s) {1}".format(where, sorted(set(spec) - LIVE_ATTRS)))
+        actions = spec["actions"]
+        if not isinstance(actions, list) or not actions or any(not isinstance(a, str) for a in actions) \
+                or len(set(actions)) != len(actions) or any(action not in RUN_ACTIONS for action in actions):
+            raise GeneratorError("{0}.actions must list actions of {1}, each once".format(where, RUN_ACTIONS))
+        name = spec["file"]
+        if not isinstance(name, str) or not name.strip() or name != name.strip() or name in (".", "..") \
+                or any(char in name for char in "/\\*?[]") or name.rstrip(". ").lower() == REGISTRATION_FILE \
+                or not self.has_text(spec["file_reason"]):
+            raise GeneratorError(
+                "{0}.file must be the name of a file in the job's run folder - not {1}, no folder, no pattern - "
+                "with its file_reason".format(where, REGISTRATION_FILE))
+        poll = spec["poll_ms"]
+        if isinstance(poll, bool) or not isinstance(poll, int) or not LIVE_POLL_MS[0] <= poll <= LIVE_POLL_MS[1]:
+            raise GeneratorError("{0}.poll_ms must be a whole number from {1} to {2} (the shell's range)".format(
+                where, *LIVE_POLL_MS))
+        every = spec["every_s"]
+        if isinstance(every, bool) or not isinstance(every, (int, float)) or not math.isfinite(every) \
+                or every <= 0 or every * 1000 > poll or not self.has_text(spec["every_reason"]):
+            raise GeneratorError(
+                "{0}.every_s must be a number of seconds above 0 and at most poll_ms ({1} ms) - a rewrite at least "
+                "once per poll - with its every_reason".format(where, poll))
+        self.live = {"actions": list(actions), "block": {"file": name, "poll_ms": poll}, "every_s": every}
+
     @staticmethod
     def _template_keys(template, where):
         """The progress keys a composed template names in braces - the shell's rule (lithocloud.core.progress
@@ -2279,6 +2335,7 @@ class Builder:
             "outputs": self.outputs,
             "adapter_outputs": self.adapter_outputs,
             "progress": self.progress,
+            "live": self.live,
             "preflight": self.build_preflight(),
             "commands": self.commands,
             "import": {"legacy_switches": self.legacy_switches, "unattended_key": self.unattended_key},
@@ -2742,6 +2799,20 @@ class Builder:
                 if answer["proposal"] is not True or any(other.get("proposal") for other in built):
                     raise GeneratorError("{0}.proposal: true on at most one answer".format(here))
                 item["proposal"] = True
+            stops = [self._ends_run(prompt, link) for link in links]
+            role = answer.get("role")
+            if role is not None and role != STOP_ROLE:
+                raise GeneratorError("{0}.role must be {1!r}".format(here, STOP_ROLE))
+            if any(stops) and not all(stops):
+                raise GeneratorError("{0}.ei: {1!r} mixes EI answers that end the run with others".format(here, links))
+            if all(stops) and role != STOP_ROLE:
+                raise GeneratorError(
+                    "{0}: the engine interface says {1} ends the run ({2!r}) - give the answer \"role\": \"{3}\"".format(
+                        here, links, self._effect(prompt, links[0]), STOP_ROLE))
+            if role == STOP_ROLE and not all(stops):
+                raise GeneratorError(
+                    "{0}.role: the engine interface does not say {1} ends the run ({2!r})".format(
+                        here, links, self._effect(prompt, links[0])))
             if "enabled_when" in answer:
                 text = answer["enabled_when"]
                 if not self.has_text(text) or "\n" in text or not (
@@ -2750,8 +2821,23 @@ class Builder:
                         "{0}.enabled_when {1!r} is not text of {2}'s question line (EI template or the expansions "
                         "its condition quotes)".format(here, text, pid))
                 item["enabled_when"] = text
+            if role == STOP_ROLE:
+                item["role"] = STOP_ROLE
             built.append(item)
         return built, used
+
+    @staticmethod
+    def _effect(prompt, link):
+        """What an EI answer does: its effect, or - Enter that is no EI answer
+        of its own - the prompt's enter."""
+        answer = next((item for item in prompt.get("answers", []) if item.get("answer") == link), None)
+        if answer is not None:
+            return str(answer.get("effect", ""))
+        return str(prompt.get("enter", "")) if link == "" else ""
+
+    def _ends_run(self, prompt, link):
+        """The EI answer *link* ends the run: its effect starts 'stop(s): SystemExit'."""
+        return STOP_EFFECT.match(self._effect(prompt, link)) is not None
 
     def _panel_label(self, label, where):
         if not isinstance(label, str) or not label.strip() or "\n" in label or label != label.strip():
@@ -3031,6 +3117,7 @@ class Builder:
         self.layout()
         self.build_outputs()
         self.build_progress()
+        self.build_live()
         self.build_commands()
         self.build_import()
         self.build_table()

@@ -954,8 +954,8 @@ def test_an_overlay_entry_that_is_not_an_object_is_refused(inputs: Inputs) -> No
 def test_an_unknown_or_missing_overlay_section_is_refused(inputs: Inputs) -> None:
     required = generator.OVERLAY_SECTIONS - {"schema", "interface_schema", "about"}
     assert required == {"defaults", "groups", "stage_of_block", "stage_rules", "presets", "run_options", "controls",
-                        "keys", "launch", "outputs", "preflight", "progress_block",
-                        "record_columns", "commands", "import_config", "prompts"}          # V9, V12
+                        "keys", "launch", "outputs", "preflight", "progress_block", "live_block",
+                        "record_columns", "commands", "import_config", "prompts"}          # V9, V12, L3
     assert set(OVERLAY) == generator.OVERLAY_SECTIONS
     inputs.overlay["extras"] = {}
     inputs.refused("unknown section(s) ['extras']")
@@ -1493,7 +1493,9 @@ def test_the_only_numbers_typed_in_the_overlay() -> None:
     thresholds of the pre-flight warnings (V3 item C); session V9: the record
     columns' bounds (the loader's - EI gives none; Mohammad, 2026-11-26: typed
     once, tests/test_geohazard_fields.py runs the loader on both sides of each)
-    and the path limit of the pre-flight (the brief's 260 / 250)."""
+    and the path limit of the pre-flight (the brief's 260 / 250); session L3:
+    the live block's poll_ms and rewrite interval (the generator checks both
+    against the shell's range, each with its reason)."""
     stray = []
     for trail, value in leaves(OVERLAY):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -1519,6 +1521,8 @@ def test_the_only_numbers_typed_in_the_overlay() -> None:
         if trail[:2] == ("prompts", "entries") and trail[3] == "answers" and trail[5] == "fields" \
                 and trail[7] in ("min", "max", "min_items"):
             continue                                     # V12: a typed field's static bounds (EI: 'two or more ids')
+        if trail == ("live_block", "poll_ms") or trail == ("live_block", "every_s"):
+            continue                                     # L3: the shell's poll and the rewrite (checked, with reasons)
         stray.append((trail, value))
     assert stray == []
 
@@ -2064,6 +2068,8 @@ REQUIRED_EXAMPLES = {
     "prompts.entries.*.answers[*]": lambda o: o["prompts"]["entries"]["01.mapping_accept"]["answers"][0],
     "prompts.evidence": lambda o: o["prompts"]["evidence"],
     "prompts.evidence.points.*": lambda o: o["prompts"]["evidence"]["points"]["joint_set_review"],
+    # session L3
+    "live_block": lambda o: o["live_block"],
 }
 REQUIRED_CASES = [(pattern, attribute) for pattern, attributes in generator.REQUIRED.items()
                   for attribute in attributes]

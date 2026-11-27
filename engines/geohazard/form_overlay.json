@@ -290,6 +290,18 @@
     ],
     "terminal_reason": "EI marks no state as terminal: progress.events[6] (finish: state finished) and [7] (fail: state failed) are the last writes of an invocation (cli.exit[0], [4]); running and stage_done are followed by more writes (events[1]-[5])"
   },
+  "live_block": {
+    "source": "docs/architecture.md section 26 (A14); docs/specs/shell-live-results-question-look.md section 3 (session L3)",
+    "actions": [
+      "run",
+      "redo_stage"
+    ],
+    "file": "outputs.live.json",
+    "file_reason": "the adapter - the engine's parent process - writes it in the job's run folder, beside outputs.json, while the engine runs: the outputs as outputs.json would list them at that moment (the methods from their folders on disk while 03_facets has no _DONE.json yet). The engine never writes it, so no interface output is concerned.",
+    "poll_ms": 3000,
+    "every_s": 2,
+    "every_reason": "the adapter rewrites the file every 2 s, only when its content changed, and once more when the engine has ended; the shell reads it every poll_ms and opens a file once it was the same in two readings in a row, so a result shows within about 6 s of being written"
+  },
   "outputs": {
     "source": "docs/specs/engine-geohazard-v2.md sections 1.10 and 1.11; GA1 9.2 (the order); session V2 item 5; session V6 item 2; EI outputs.folders",
     "wording": {
@@ -844,7 +856,7 @@
         "answers": [
           {"label": "Accept the mapping", "ei": "y", "terminal": true, "proposal": true},
           {"label": "Edit the mapping", "ei": "e", "terminal": false},
-          {"label": "Quit", "ei": "q", "terminal": true}
+          {"label": "Quit", "ei": "q", "terminal": true, "role": "stop"}
         ]
       },
       "01.mapping_index": {
@@ -918,7 +930,7 @@
         "answers": [
           {"label": "+Y is north (I am sure)", "ei": "1", "terminal": true},
           {"label": "Give a rotation", "ei": "2", "terminal": false},
-          {"label": "Stop", "ei": "3", "terminal": true}
+          {"label": "Stop", "ei": "3", "terminal": true, "role": "stop"}
         ]
       },
       "02.rotation_angle": {
@@ -972,7 +984,7 @@
         "answers": [
           {"label": "Save and continue", "ei": "s", "terminal": true},
           {"label": "Back to the review", "ei": "b", "terminal": false},
-          {"label": "Quit — nothing is saved", "ei": "q", "terminal": true}
+          {"label": "Quit — nothing is saved", "ei": "q", "terminal": true, "role": "stop"}
         ]
       },
       "04.legacy_normal_radius": {
@@ -982,7 +994,7 @@
         "answers": [
           {"label": "Use this radius (m)", "ei": "<number in metres, finite and > 0>", "template": "{radius}", "terminal": true,
            "fields": [{"key": "radius", "label": "Radius (m)", "type": "float", "min": 0, "min_exclusive": true}]},
-          {"label": "Stop", "ei": "", "terminal": true}
+          {"label": "Stop", "ei": "", "terminal": true, "role": "stop"}
         ]
       },
       "05.face_adopt": {

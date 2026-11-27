@@ -26,7 +26,8 @@
         {
           "label": "Quit",
           "template": "q",
-          "terminal": true
+          "terminal": true,
+          "role": "stop"
         }
       ]
     },
@@ -187,7 +188,8 @@
         {
           "label": "Stop",
           "template": "3",
-          "terminal": true
+          "terminal": true,
+          "role": "stop"
         }
       ]
     },
@@ -342,7 +344,8 @@
         {
           "label": "Quit — nothing is saved",
           "template": "q",
-          "terminal": true
+          "terminal": true,
+          "role": "stop"
         }
       ],
       "evidence_command": "{python} adapter.py evidence --prompt {prompt_id} --params {params_file} --out {evidence_dir}"
@@ -371,7 +374,8 @@
         {
           "label": "Stop",
           "template": "",
-          "terminal": true
+          "terminal": true,
+          "role": "stop"
         }
       ],
       "free_text": false
