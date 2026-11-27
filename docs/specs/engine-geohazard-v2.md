@@ -440,6 +440,9 @@ UI.
 | **V10** | shell | A6 driven mode | — |
 | **V11** | shell | A7 prompt panel (check + decision layouts) | V4, V10 |
 | **V12** | plug | Generated `prompts_run.json`, the `evidence` command (K table), both actions switched to driven mode; smoke runs on the fixtures; console-vs-driven fingerprint equivalence | V10, V11 |
+| **L1** | shell | A14 live results (`live_outputs:`; the running run's results listed and opened before they are registered; incomplete runs) - spec `shell-live-results-question-look.md` §1 | V4 |
+| **L2** | shell | A15 the look of the question panel (cards, the send bar, `"role": "stop"`, the state colours) - same spec §2 | V11 |
+| **L3** | plug | Live results and stop answers on geohazard (1.10.0): `live_outputs` on run and redo_stage, the adapter's live file (the method folders while 03 waits), `"role": "stop"` from EI through the overlay - same spec §3 | L1, L2, V12 |
 | **V13** | shell | A12 user presets | — |
 
 Each session ends with the usual report, which Mohammad pastes into the design chat for review

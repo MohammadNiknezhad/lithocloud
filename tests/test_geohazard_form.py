@@ -162,7 +162,7 @@ def test_the_engine_is_discovered(engine) -> None:
 
 
 def test_actions_are_interactive_console_runs(engine) -> None:
-    assert engine.version == "1.9.1"                 # V9: rows and boxes, pre-flight, import (V6: 1.7.0)
+    assert engine.version == "1.10.0"                # L3: live file, stop answers (V9: 1.9.x, V6: 1.7.0)
     assert engine.name == "Geohazard (structure & hazard layers)"                       # spec 1.11
     assert engine.action_ids == ("run", "redo_stage", "stereonets")
     assert engine.action("run").interactive and engine.action("redo_stage").interactive  # prompts need a console

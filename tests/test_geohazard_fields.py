@@ -430,7 +430,7 @@ def test_the_shell_builds_the_run_form_with_the_new_widgets(qapp, monkeypatch, t
         assert math.isclose(back["reference_xyz"][0], 607760.0)
     finally:
         form.deleteLater()
-    assert load_manifest(ENGINE_DIR).version == "1.9.1"
+    assert load_manifest(ENGINE_DIR).version == "1.10.0"
 
 
 def test_the_checks_of_rows_and_boxes_are_the_shells() -> None:

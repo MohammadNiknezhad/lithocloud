@@ -169,7 +169,7 @@ def test_engine_yaml_declares_the_prompts_the_generator_composed() -> None:
         assert engine.action(action).interactive is True
         assert engine.action(action).prompts == block["file"]
     assert engine.action("stereonets").prompts is None
-    assert engine.version == "1.9.1"
+    assert engine.version == "1.10.0"
 
 
 def test_the_classes_are_the_briefs() -> None:
