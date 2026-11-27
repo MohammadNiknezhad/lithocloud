@@ -1302,13 +1302,18 @@ live_outputs:
 
 * A refusal names the manifest, the action and the key: any other key; a
   `file` that is not a text, is absolute (a drive or a leading separator
-  included), holds `..`, is a pattern (`*`, `?`, `[`, `]`), names a folder,
-  or is `outputs.json` (in any case, `./` or not); a `poll_ms` that is not a
-  whole number from 1000 to 10000; the block on an action without outputs.
+  included), holds `..`, is a pattern (`*`, `?`, `[`, `]`), names a folder
+  (ends in `/` or `.`), or is `outputs.json` (in any case, `./` or not, with
+  or without the trailing dots and spaces Windows drops); a `poll_ms` that is
+  not a whole number from 1000 to 10000; the block on an action without
+  outputs.
 * **The file** has the shape of `outputs.json`: one object, `{output_key:
   [files]}` (a single path is a one-file list), paths relative to the run
   folder. The engine side rewrites it whenever it likes; it should write it
-  whole and replace it in one step, but the shell does not rely on that.
+  whole and replace it in one step, but the shell does not rely on that. On
+  Windows the shell's read makes that replace fail for a moment
+  (`PermissionError`): the engine side retries a few times, as the `_demo`
+  engine does for its status and live files - never failing the run for it.
 * **Reading** (`core/live_outputs.py`, no Qt): on each tick the file is read
   whole and closed at once. A missing, partial, unreadable or too large (over
   1 MB) file, or one that is not an object, keeps the last good reading;
@@ -1336,9 +1341,11 @@ live_outputs:
   carries an in-memory artifact built from the live file - the id
   registration would give it (`<run folder>__<key>`), never written. Their
   tooltips start "run in progress — not registered yet", then the caption.
-  A new result simply appears. An update touches only its run's row: in
-  place when the results are the same ones, else its children laid out again
-  with the selection kept; it never opens or closes a run, never moves the
+  A new result simply appears. An update touches only its run's row - its
+  first reading puts the row in at the top, every other row untouched; then
+  in place when the results are the same ones, else its children laid out
+  again with a heading the operator closed kept closed and the current row
+  kept; it never opens or closes a run, never moves the
   selection and never scrolls the list - the row at the top of the view stays
   there whatever comes in above it (a list at its top stays at its top);
   nothing is redrawn when nothing changed. A scan (start, Refresh, after a
