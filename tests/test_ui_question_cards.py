@@ -397,7 +397,10 @@ def test_the_demo_shows_its_quit_under_stop_the_run(qtbot) -> None:
     assert panel.stop_heading is not None and panel.row("Quit").answer.stops
 
 
-def test_the_geohazard_questions_build_and_look_as_before_without_the_key(qtbot) -> None:
+def test_the_geohazard_questions_build_and_look_right(qtbot) -> None:
+    """Every geohazard question with answers builds; session L3 gave four of
+    their answers "role": "stop" - each such question shows "Stop the run"
+    with those answers last, no other question does."""
     engine = load_manifest(REPO / "engines" / "geohazard")
     action = engine.action("run")
     spec = load_prompts(engine.prompts_path("run"), params=load_params(engine.params_path("run")),
@@ -409,7 +412,9 @@ def test_the_geohazard_questions_build_and_look_as_before_without_the_key(qtbot)
         line = " ".join(answer.enabled_when for answer in entry.panel.answers if answer.enabled_when)
         panel = make(qtbot, entry, entry.anchor + " " + line)
         built += 1
-        assert panel.stop_heading is None, entry.id
+        stops = [answer.label for answer in entry.panel.offered(panel.line) if answer.stops]
+        assert (panel.stop_heading is not None) == bool(stops), entry.id
+        assert list(panel.offered_labels()[len(panel.offered_labels()) - len(stops):]) == stops, entry.id
         assert panel.offered_labels() == tuple(answer.label for answer in entry.panel.offered(panel.line))
         for row in panel.rows:
             tags = panel.tags(row.answer.label)

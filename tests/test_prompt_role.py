@@ -6,6 +6,7 @@ Python, no Qt."""
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -101,15 +102,30 @@ def test_the_demo_marks_one_answer_stop_its_quit() -> None:
     assert stops == [("confirm", "Quit")]
 
 
-def test_the_geohazard_prompts_file_loads_unchanged_without_the_key() -> None:
+def test_the_geohazard_prompts_file_loads_and_without_the_key_lists_as_before() -> None:
+    """Session L3 gave four geohazard answers "role": "stop" (from its engine
+    interface): the file loads, its only role is stop, its stop answers come
+    last; and the same file without the key - as it was at L2 - loads and
+    lists every answer in file order."""
     engine = load_manifest(REPO / "engines" / "geohazard")
     for action_id in ("run", "redo_stage"):
         action = engine.action(action_id)
         if action.prompts is None:
             continue
-        spec = load_prompts(engine.prompts_path(action_id), params=load_params(engine.params_path(action_id)),
-                            inputs={slot.key: slot.multiple for slot in action.inputs})
+        how = {"params": load_params(engine.params_path(action_id)),
+               "inputs": {slot.key: slot.multiple for slot in action.inputs}}
+        spec = load_prompts(engine.prompts_path(action_id), **how)
         for entry in spec.entries:
+            assert all(answer.role in (None, "stop") for answer in entry.panel.answers), entry.id
+            offered = entry.panel.offered("")
+            stops = [answer for answer in offered if answer.stops]
+            assert list(offered[len(offered) - len(stops):]) == stops, entry.id
+        data = json.loads(engine.prompts_path(action_id).read_text(encoding="utf-8"))
+        for item in data["prompts"]:
+            for answer in item.get("answers", []):
+                answer.pop("role", None)
+        without = parse_prompts(data, source="prompts_run.json without role", **how)
+        for entry in without.entries:
             assert all(answer.role is None for answer in entry.panel.answers), entry.id
             assert entry.panel.offered("") == tuple(
                 answer for answer in entry.panel.answers if answer.enabled_when is None), entry.id
