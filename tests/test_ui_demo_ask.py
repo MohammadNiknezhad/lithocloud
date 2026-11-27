@@ -22,6 +22,7 @@ from PySide6.QtTest import QTest
 
 from lithocloud.core import create_project, load_manifest, load_params, load_prompts, read_run_manifest
 from lithocloud.ui import settings
+from lithocloud.ui.evidence_area import RUNNING_TEXT
 from lithocloud.ui.job_runner import PROMPT_LOG_NAME, JobRequest, JobRunner
 from lithocloud.ui.main_window import QUESTION_TAB, WAITING_PREFIX, MainWindow
 
@@ -253,6 +254,27 @@ def wait_title(qtbot, window: MainWindow, title: str, after: int = 0):
     return view.question()
 
 
+def wait_evidence_round(qtbot, window: MainWindow, tab: str) -> None:
+    """Wait until the evidence round of the question shown has ENDED - no command running
+    AND its outcome handled - and its command tab *tab* is there. command_running() alone is
+    not enough: the evidence command reports its end on the next event-loop turn
+    (EvidenceCommand._finish, QTimer.singleShot 0), so for that turn it is already False while
+    the 'Running the evidence command...' line and the missing tabs still describe the round
+    in progress (proven in the V12 follow-up: the flaky StopIteration). A question's show
+    removes the previous round's command tabs, so *tab* is this round's."""
+    area = window.question_view.evidence
+
+    def ended() -> bool:
+        return not area.command_running() and RUNNING_TEXT not in area.status_lines() and tab in area.tab_labels()
+
+    try:
+        qtbot.waitUntil(ended, timeout=TIMEOUT_MS)
+    except qtbot.TimeoutError:
+        raise AssertionError("the evidence round did not end with its {0!r} tab within {1} ms (running: {2}, "
+                             "status: {3!r}, tabs: {4})".format(tab, TIMEOUT_MS, area.command_running(),
+                                                                area.status_lines(), area.tab_labels())) from None
+
+
 def send(panel, label: str, **texts) -> None:
     for key, text in texts.items():
         editor = panel.editor(label, key)
@@ -299,7 +321,7 @@ def test_the_demo_through_the_main_window(qtbot, tmp_path: Path) -> None:
 
     first = wait_title(qtbot, window, "Model review")
     assert view.header_label.text() == "The model shown has K = 3" and "Undo" not in view.panel.offered_labels()
-    qtbot.waitUntil(lambda: not view.evidence.command_running(), timeout=TIMEOUT_MS)
+    wait_evidence_round(qtbot, window, "K table")
     assert view.evidence.tab_labels() == ["Model figures", "K table", "model/summary.csv"]
     send(view.panel, "Refit with N", n="4")                            # non-terminal: the panel waits
     assert view.panel.is_waiting() and QUESTION_TAB in [window.center_tabs.tabText(i) for i in range(3)]
@@ -307,7 +329,7 @@ def test_the_demo_through_the_main_window(qtbot, tmp_path: Path) -> None:
     assert view.header_label.text() == "The model shown has K = 4" and "Undo" in view.panel.offered_labels()
     send(view.panel, "Undo")
     third = wait_title(qtbot, window, "Model review", after=second.serial)
-    qtbot.waitUntil(lambda: not view.evidence.command_running(), timeout=TIMEOUT_MS)
+    wait_evidence_round(qtbot, window, "K table")
     widget = next(w for w in view.evidence.evidence_widgets() if w.tab.label == "K table")
     view.evidence_tabs.setCurrentWidget(widget)
     qtbot.waitUntil(lambda: widget.table_viewer() is not None and widget.table_viewer().state() == "ready",

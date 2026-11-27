@@ -172,6 +172,7 @@ def adopted_at_k(qapp, tmp_path_factory):
     from lithocloud.ui import settings
     from lithocloud.ui.input_files import ExternalFile
     from lithocloud.ui.job_runner import JobRequest
+    from lithocloud.ui.evidence_area import RUNNING_TEXT
     from lithocloud.ui.main_window import MainWindow
 
     root = tmp_path_factory.mktemp("v12k")          # short: the engine's deepest file stays under Windows' 260
@@ -216,8 +217,11 @@ def adopted_at_k(qapp, tmp_path_factory):
                 found["asked"].append(question.id)
                 panel = view.panel
                 if question.id == "03.joint_set_review":
-                    pump_until(lambda: not view.evidence.command_running() and "K table" in view.evidence.tab_labels(),
-                               120, "the evidence")
+                    # the evidence round of THIS review ended (its outcome handled, not only the command
+                    # stopped - the end is reported on the next event-loop turn) and its K table is there
+                    pump_until(lambda: not view.evidence.command_running()
+                               and RUNNING_TEXT not in view.evidence.status_lines()
+                               and "K table" in view.evidence.tab_labels(), 120, "the review's evidence round")
                     found["offered"] = panel.offered_labels()
                     widget = next(item for item in view.evidence.evidence_widgets() if item.tab.label == "K table")
                     view.evidence_tabs.setCurrentWidget(widget)

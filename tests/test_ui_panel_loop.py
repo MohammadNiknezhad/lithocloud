@@ -19,6 +19,7 @@ from PySide6.QtTest import QTest
 from driven_fake import PANEL_PROMPTS, PROMPTS, defaults, write_driven_engine
 from lithocloud.core import create_project, read_run_manifest
 from lithocloud.ui import settings
+from lithocloud.ui.evidence_area import RUNNING_TEXT
 from lithocloud.ui.job_runner import PROMPT_LOG_NAME, JobRequest
 from lithocloud.ui.main_window import QUESTION_TAB, MainWindow
 from lithocloud.ui.prompt_panel import WAITING_TEXT
@@ -74,8 +75,22 @@ def wait_question(qtbot, win: MainWindow, entry_id: str, after: int = 0):
 
 
 def wait_evidence(qtbot, win: MainWindow) -> None:
-    qtbot.waitUntil(lambda: not win.question_view.evidence.command_running(), timeout=TIMEOUT_MS)
-    qtbot.wait(20)
+    """Wait until the evidence round of the question shown has ENDED - no command running AND
+    its outcome handled (the 'Running the evidence command...' line replaced). command_running()
+    alone is not enough: the command reports its end on the next event-loop turn
+    (EvidenceCommand._finish, QTimer.singleShot 0), so for that turn it is already False while
+    the round's tabs are missing (proven in the V12 follow-up; the 20 ms wait only hid it)."""
+    area = win.question_view.evidence
+
+    def ended() -> bool:
+        return not area.command_running() and RUNNING_TEXT not in area.status_lines()
+
+    try:
+        qtbot.waitUntil(ended, timeout=TIMEOUT_MS)
+    except qtbot.TimeoutError:
+        raise AssertionError("the evidence round did not end within {0} ms (running: {1}, status: {2!r}, "
+                             "tabs: {3})".format(TIMEOUT_MS, area.command_running(), area.status_lines(),
+                                                 area.tab_labels())) from None
 
 
 def records(job) -> list[dict]:

@@ -124,7 +124,23 @@ def labels(view: QuestionView) -> list[str]:
 
 
 def wait_command(qtbot, view: QuestionView) -> None:
-    qtbot.waitUntil(lambda: not view.evidence.command_running(), timeout=TIMEOUT_MS)
+    """Wait until the evidence round of the question shown has ENDED - no command running AND
+    its outcome handled (the 'Running the evidence command...' line replaced: cleared with the
+    command's tabs inserted, or a failure line). command_running() alone is not enough: the
+    command reports its end on the next event-loop turn (EvidenceCommand._finish,
+    QTimer.singleShot 0), so for that turn it is already False while the round still shows as
+    running and its tabs are missing (proven in the V12 follow-up)."""
+    area = view.evidence
+
+    def ended() -> bool:
+        return not area.command_running() and RUNNING_TEXT not in area.status_lines()
+
+    try:
+        qtbot.waitUntil(ended, timeout=TIMEOUT_MS)
+    except qtbot.TimeoutError:
+        raise AssertionError("the evidence round did not end within {0} ms (running: {1}, status: {2!r}, "
+                             "tabs: {3})".format(TIMEOUT_MS, area.command_running(), area.status_lines(),
+                                                 area.tab_labels())) from None
     qtbot.wait(20)
 
 
