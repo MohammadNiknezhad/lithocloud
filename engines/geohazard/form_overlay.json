@@ -948,16 +948,14 @@
       "03.joint_set_review": {
         "class": "decision",
         "title": "Joint-set review",
-        "help": "Your decision. The tabs hold the evidence: the edge-free comparison, each method's criteria plot and stereonet, the K table and the comparison of methods; the set table of the model shown is in Context. Adopt a method's fit at K (selecting a row of the K table fills method and K; only a row with valid = True is accepted), accept the selected valid K of the method the commands line names (not the row selected), keep the model shown, or refit, merge and undo (the question comes back). When Context says 'no model shown', only an adoption at K is accepted. Three refused answers in a row stop stage 03 and the run fails. A Watson-only review line does not offer the adoption at K or accept, although the engine reads them: type 'watson K' or 'accept' under 'Other answer...'. Nothing is sent before Send; who chose (the algorithm or you) is recorded in the stage-03 report (adoption).",
+        "help": "Your decision. The tabs hold the evidence: the edge-free comparison, each method's criteria plot and stereonet, the K table and the comparison of methods; the set table of the model shown is in Context. Adopt a method's fit at K (selecting a row of the K table fills method and K; only a row with valid = True is accepted), accept the selected valid K of the method the commands line names (not the row selected), keep the model shown, or refit, merge and undo (the question comes back). When Context says 'no model shown', only an adoption at K is accepted. Three refused answers in a row stop stage 03 and the run fails. The adoption at K and accept are offered in every review: the engine reads them in a Watson-only review too, although its question line does not show them; a Legacy single-start review (no K table) refuses both. Nothing is sent before Send; who chose (the algorithm or you) is recorded in the stage-03 report (adoption).",
         "evidence": "joint_set_review",
         "row_fill": {"answer": "Adopt a method's fit at K", "map": {"method": "method", "K": "K"}},
         "answers": [
           {"label": "Adopt a method's fit at K", "ei": "<method> K", "template": "{method} {K}", "terminal": true,
-           "enabled_when": "<method> K = adopt that method's search fit at K",
            "fields": [{"key": "method", "label": "Method", "type": "choice", "choices_from": "joint_sets.methods"},
                       {"key": "K", "label": "K", "type": "int", "min": 1}]},
-          {"label": "Accept the selected valid K", "ei": "accept", "terminal": true,
-           "enabled_when": "accept = adopt the selected valid K"},
+          {"label": "Accept the selected valid K", "ei": "accept", "terminal": true},
           {"label": "Keep the model shown", "ei": "", "terminal": true},
           {"label": "Refit with N sets", "ei": "k N", "template": "k {N}", "terminal": false,
            "fields": [{"key": "N", "label": "N", "type": "int", "min": 1}]},

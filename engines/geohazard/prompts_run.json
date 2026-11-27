@@ -242,7 +242,7 @@
       "anchor": "[enter = accept | k N = refit with N sets | ",
       "mode": "decision",
       "title": "Joint-set review",
-      "help": "Your decision. The tabs hold the evidence: the edge-free comparison, each method's criteria plot and stereonet, the K table and the comparison of methods; the set table of the model shown is in Context. Adopt a method's fit at K (selecting a row of the K table fills method and K; only a row with valid = True is accepted), accept the selected valid K of the method the commands line names (not the row selected), keep the model shown, or refit, merge and undo (the question comes back). When Context says 'no model shown', only an adoption at K is accepted. Three refused answers in a row stop stage 03 and the run fails. A Watson-only review line does not offer the adoption at K or accept, although the engine reads them: type 'watson K' or 'accept' under 'Other answer...'. Nothing is sent before Send; who chose (the algorithm or you) is recorded in the stage-03 report (adoption).",
+      "help": "Your decision. The tabs hold the evidence: the edge-free comparison, each method's criteria plot and stereonet, the K table and the comparison of methods; the set table of the model shown is in Context. Adopt a method's fit at K (selecting a row of the K table fills method and K; only a row with valid = True is accepted), accept the selected valid K of the method the commands line names (not the row selected), keep the model shown, or refit, merge and undo (the question comes back). When Context says 'no model shown', only an adoption at K is accepted. Three refused answers in a row stop stage 03 and the run fails. The adoption at K and accept are offered in every review: the engine reads them in a Watson-only review too, although its question line does not show them; a Legacy single-start review (no K table) refuses both. Nothing is sent before Send; who chose (the algorithm or you) is recorded in the stage-03 report (adoption).",
       "answers": [
         {
           "label": "Adopt a method's fit at K",
@@ -265,14 +265,12 @@
               "min": 1
             }
           ],
-          "terminal": true,
-          "enabled_when": "<method> K = adopt that method's search fit at K"
+          "terminal": true
         },
         {
           "label": "Accept the selected valid K",
           "template": "accept",
-          "terminal": true,
-          "enabled_when": "accept = adopt the selected valid K"
+          "terminal": true
         },
         {
           "label": "Keep the model shown",
