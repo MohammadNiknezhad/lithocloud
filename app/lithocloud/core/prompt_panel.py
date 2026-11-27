@@ -18,8 +18,10 @@ no engine word: every text comes from the file.
        "terminal": false,                # false: the same question comes back
        "enabled_when": "k N = refit",    # optional: offered only when the
                                          #   question line contains this text
-       "proposal": true}],               # optional, at most one: the engine's
+       "proposal": true,                 # optional, at most one: the engine's
                                          #   own proposal
+       "role": "stop"}],                 # optional (A15): only "stop" - listed
+                                         #   last, under "Stop the run"
     "free_text": false,                  # optional (default true): false = no
                                          #   "Other answer..." line (a question
                                          #   a bad answer would crash)
@@ -36,6 +38,10 @@ float may make either bound exclusive with ``min_exclusive`` /
 and ``int_list`` (distinct integers split by ``separator``, default ",";
 ``min_items``, default 1; ``min`` / ``max`` per item). No field has a
 default: the panel never fills one in.
+
+Amendment A15 (2026-11-27): an answer may say ``"role": "stop"`` - it ends
+the run (a quit). It is listed last, under "Stop the run", and is chosen and
+sent like any answer; ``role`` takes no other value (the schema stays 1).
 """
 
 from __future__ import annotations
@@ -55,6 +61,7 @@ __all__ = [
     "FIELD_TYPES",
     "LAYOUTS",
     "PANEL_KEYS",
+    "ROLES",
     "AnswerField",
     "EvidenceSpec",
     "PanelError",
@@ -72,7 +79,11 @@ PANEL_KEYS: tuple[str, ...] = (
 LAYOUTS: tuple[str, ...] = ("check", "decision")
 FIELD_TYPES: tuple[str, ...] = ("int", "float", "choice", "text", "int_list")
 EVIDENCE_KINDS: tuple[str, ...] = ("figures", "tables", "records")
-ANSWER_KEYS: tuple[str, ...] = ("label", "template", "fields", "terminal", "enabled_when", "proposal")
+ANSWER_KEYS: tuple[str, ...] = (
+    "label", "template", "fields", "terminal", "enabled_when", "proposal", "role",
+)
+#: A15: the values an answer's optional ``role`` may take
+ROLES: tuple[str, ...] = ("stop",)
 _FIELD_KEYS: tuple[str, ...] = (
     "key", "label", "type", "min", "max", "min_exclusive", "max_exclusive", "choices",
     "min_items", "separator",
@@ -226,6 +237,13 @@ class PromptAnswer:
     terminal: bool
     enabled_when: str | None = None
     proposal: bool = False
+    #: A15: "stop" (the answer ends the run) or None
+    role: str | None = None
+
+    @property
+    def stops(self) -> bool:
+        """A15: a stop answer - listed last, under "Stop the run"."""
+        return self.role == "stop"
 
     def field(self, key: str) -> AnswerField:
         for item in self.fields:
@@ -313,8 +331,10 @@ class PanelSpec:
         raise KeyError(label)
 
     def offered(self, line: str) -> tuple[PromptAnswer, ...]:
-        """The answers this question line offers, in file order."""
-        return tuple(item for item in self.answers if item.offered(line))
+        """The answers this question line offers, in the order they are
+        listed: file order, the stop answers last (A15)."""
+        offered = [item for item in self.answers if item.offered(line)]
+        return tuple([item for item in offered if not item.stops] + [item for item in offered if item.stops])
 
     def header_text(self, line: str) -> str | None:
         """The header for this question line: None when there is none or the
@@ -500,9 +520,15 @@ def _parse_answer(raw: Any, where: str) -> PromptAnswer:
     proposal = raw.get("proposal", False)
     if not isinstance(proposal, bool):
         _fail(where, "'proposal' must be true or false, not {0!r}".format(proposal))
+    role = None
+    if "role" in raw:
+        role = raw["role"]
+        if role not in ROLES:
+            _fail(where, "'role' must be {0}, not {1!r}".format(
+                " or ".join('"{0}"'.format(item) for item in ROLES), role))
     return PromptAnswer(
         label=label, template=template, fields=tuple(fields), terminal=terminal,
-        enabled_when=enabled_when, proposal=proposal,
+        enabled_when=enabled_when, proposal=proposal, role=role,
     )
 
 

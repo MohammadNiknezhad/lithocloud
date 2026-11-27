@@ -196,7 +196,8 @@
         {
           "label": "Quit",
           "template": "q",
-          "terminal": true
+          "terminal": true,
+          "role": "stop"
         }
       ]
     }
