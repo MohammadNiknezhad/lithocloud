@@ -2681,3 +2681,95 @@ def test_the_interface_decides_the_columns_and_the_boxes(inputs: Inputs) -> None
     tuples = Inputs()
     tuples.ei("stereonet.face_override_dip_dipdir")["examples"]["valid"].append({"value": [65.0, 120.0, 1.0]})
     tuples.refused("valid examples give the lengths [2, 3]; a number_tuple needs one length of 2 or 3")
+
+
+# --------------------------------------------------------------------------- #
+# session L3: the live block (A14) and the stop answers (A15)
+# --------------------------------------------------------------------------- #
+
+
+@sibling
+def test_the_live_block_reaches_the_table_as_given(inputs: Inputs) -> None:
+    table = inputs.build().table["live"]
+    spec = OVERLAY["live_block"]
+    assert table == {"actions": spec["actions"], "block": {"file": spec["file"], "poll_ms": spec["poll_ms"]},
+                     "every_s": spec["every_s"]}
+
+
+@sibling
+@pytest.mark.parametrize("attribute,value,fragment", [
+    ("file", "outputs.json", "not outputs.json"),
+    ("file", "OUTPUTS.JSON.", "not outputs.json"),
+    ("file", "sub/live.json", "no folder"),
+    ("file", "live*.json", "no pattern"),
+    ("file", "", "must be the name of a file"),
+    ("poll_ms", 999, "from 1000 to 10000"),
+    ("poll_ms", 10001, "from 1000 to 10000"),
+    ("poll_ms", True, "from 1000 to 10000"),
+    ("poll_ms", 2500.0, "from 1000 to 10000"),
+    ("every_s", 0, "above 0 and at most poll_ms"),
+    ("every_s", 4, "above 0 and at most poll_ms"),
+    ("every_s", "2", "above 0 and at most poll_ms"),
+    ("every_reason", "  ", "with its every_reason"),
+    ("file_reason", "", "with its file_reason"),
+    ("actions", ["run", "stereonets"], "must list actions of"),
+    ("actions", ["run", "run"], "must list actions of"),
+    ("actions", [], "must list actions of"),
+], ids=lambda value: repr(value))
+def test_a_live_block_the_shell_cannot_use_is_refused(attribute, value, fragment, inputs: Inputs) -> None:
+    inputs.overlay["live_block"][attribute] = value
+    inputs.refused("live_block", fragment)
+
+
+@sibling
+def test_a_live_block_attribute_the_generator_does_not_know_is_refused(inputs: Inputs) -> None:
+    inputs.overlay["live_block"]["poll"] = 1
+    inputs.refused("live_block has unknown attribute(s) ['poll']")
+
+
+def _answer(inputs: Inputs, pid: str, link: str) -> dict:
+    return next(item for item in inputs.overlay["prompts"]["entries"][pid]["answers"]
+                if link in (item["ei"] if isinstance(item["ei"], list) else [item["ei"]]))
+
+
+@sibling
+@pytest.mark.parametrize("pid,link", [("01.mapping_accept", "q"), ("02.local_frame_choice", "3"),
+                                      ("03.adoption_confirmation", "q"), ("04.legacy_normal_radius", "")])
+def test_an_answer_that_ends_the_run_without_its_role_is_refused(pid: str, link: str, inputs: Inputs) -> None:
+    del _answer(inputs, pid, link)["role"]
+    inputs.refused("prompts.entries.{0}.answers".format(pid), "ends the run", "give the answer \"role\": \"stop\"")
+
+
+@sibling
+@pytest.mark.parametrize("pid,link", [("01.mapping_accept", "y"), ("02.crs_las_trust", "n / no"),
+                                      ("02.crs_magnitude_confirm", "n / no"), ("05.face_adopt", "dip,dipdir")])
+def test_a_role_the_engine_interface_does_not_back_is_refused(pid: str, link: str, inputs: Inputs) -> None:
+    _answer(inputs, pid, link)["role"] = "stop"
+    inputs.refused("prompts.entries.{0}.answers".format(pid), ".role: the engine interface does not say")
+
+
+@sibling
+def test_a_role_other_than_stop_is_refused(inputs: Inputs) -> None:
+    _answer(inputs, "01.mapping_accept", "q")["role"] = "quit"
+    inputs.refused("prompts.entries.01.mapping_accept.answers[2].role must be 'stop'")
+
+
+@sibling
+def test_a_button_mixing_a_stop_with_an_answer_that_goes_on_is_refused(inputs: Inputs) -> None:
+    """The legacy 04 radius button also sending Enter - which stops the run."""
+    answers = inputs.overlay["prompts"]["entries"]["04.legacy_normal_radius"]["answers"]
+    answers.remove(_answer(inputs, "04.legacy_normal_radius", ""))
+    radius = answers[0]
+    radius["ei"] = [radius["ei"] if isinstance(radius["ei"], str) else radius["ei"][0], ""]
+    inputs.refused("prompts.entries.04.legacy_normal_radius.answers[0].ei",
+                   "mixes EI answers that end the run with others")
+
+
+@sibling
+def test_the_generated_stop_answers_are_the_overlays(inputs: Inputs) -> None:
+    built = inputs.build().prompts
+    roles = {(entry["id"], answer["label"]) for entry in built["prompts"] for answer in entry.get("answers", [])
+             if answer.get("role") == "stop"}
+    assert roles == {(pid, item["label"]) for pid, entry in OVERLAY["prompts"]["entries"].items()
+                     for item in entry.get("answers", []) if item.get("role") == "stop"}
+    assert len(roles) == 4

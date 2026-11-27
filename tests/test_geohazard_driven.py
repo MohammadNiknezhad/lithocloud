@@ -10,6 +10,10 @@ only in its own question line (the log shows each such line once, answered);
 the adapter's evidence command finds the joint-set evidence on disk while the
 review waits; the run ends OK with the driven manifest and a config without
 progress.console. Skipped, never failed, without ../geohazard-pipeline.
+
+Session L3: while the review waits, the adapter's live file (A14) lists the
+per-method results from their folders - 03_facets/_DONE.json is not written
+yet - and after exit code 0 its last write equals outputs.json.
 """
 
 from __future__ import annotations
@@ -39,6 +43,11 @@ ANSWERS = {"03.joint_set_review": "", "03.adoption_confirmation": "s", "05.face_
            "05.candidate_role": "u"}
 RUN_TIMEOUT_S = 900
 PROMPTS = json.loads((ENGINE_DIR / "prompts_run.json").read_text(encoding="utf-8"))
+#: session L3: the live file (form_table.json 'live') and the outputs that expand over the methods
+LIVE_NAME = adapter.LIVE["block"]["file"]
+METHOD_KEYS = {spec["key"] for spec in adapter.OUTPUTS if any("<method>" in pattern for pattern in spec["files"])}
+#: how long the review may wait for the live file's next write (it is rewritten every LIVE['every_s'] s)
+LIVE_WAIT_S = 60
 AUTO = {entry["id"]: entry["anchor"] for entry in PROMPTS["prompts"] if entry["mode"] == "auto"}
 AUTO_IF = {entry["id"] for entry in PROMPTS["prompts"] if "auto_if" in entry}
 
@@ -60,7 +69,7 @@ def driven(qapp, tmp_path_factory):
     runner = JobRunner(root / "ws")
     runner.python = sys.executable
     runner.console_for_prompts = lambda: False      # the safety switch off (driven), never the registry
-    lines, asked, finished, evidence = [], [], [], {}
+    lines, asked, finished, evidence, live = [], [], [], {}, {}
 
     def on_question(job, question):
         asked.append(question)
@@ -70,6 +79,8 @@ def driven(qapp, tmp_path_factory):
             code = adapter.main(["evidence", "--prompt", question.id, "--params", str(job.run_dir / "params.json"),
                                  "--out", str(out)])
             evidence["review"] = (code, out)
+            live["pending"] = (job, question, time.monotonic())      # L3: answered once the live file is read
+            return
         if question.id in ANSWERS:
             QTimer.singleShot(0, lambda: runner.answer(question, ANSWERS[question.id]))
         else:
@@ -87,12 +98,27 @@ def driven(qapp, tmp_path_factory):
         started = time.monotonic()
         while not finished and time.monotonic() - started < RUN_TIMEOUT_S:
             qapp.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 100)
+            pending = live.pop("pending", None)
+            if pending is not None:                  # L3: the review waits - what does the live file list?
+                job, question, since = pending
+                try:
+                    listed = json.loads((job.run_dir / LIVE_NAME).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    listed = None
+                if (listed is not None and METHOD_KEYS <= set(listed)) or time.monotonic() - since > LIVE_WAIT_S:
+                    native = adapter.find_native_run_dir(job.run_dir)
+                    live["review"] = {"listed": listed, "run_dir": job.run_dir,
+                                      "report": native is not None
+                                      and (native / adapter.LAUNCH["method_source"]["file"]).exists()}
+                    runner.answer(question, ANSWERS[question.id])
+                else:
+                    live["pending"] = pending
             time.sleep(0.02)
     assert finished, "the run did not end within {0} s".format(RUN_TIMEOUT_S)
     job, code, ok = finished[0]
     records = [json.loads(line) for line in (job.run_dir / "prompt_log.jsonl").read_text(encoding="utf-8").splitlines()]
     return {"job": job, "code": code, "ok": ok, "lines": lines, "asked": asked, "records": records,
-            "evidence": evidence}
+            "evidence": evidence, "live": live}
 
 
 def test_the_driven_run_ends_ok_with_only_known_questions(driven) -> None:
@@ -149,6 +175,28 @@ def test_the_evidence_command_on_the_real_review(driven) -> None:
     assert len(rows) > 2 and all(row.startswith("watson,") for row in rows[1:])
     assert sum(row.endswith(",True") for row in rows[1:]) == 1         # Watson's selected valid K, copied
     assert answer.notes and answer.notes[0].startswith("Edge-free fit: CLEAN ")
+
+
+def test_the_live_file_lists_the_per_method_results_while_the_review_waits(driven) -> None:
+    """Session L3 on real data: the criteria plot, the stereonet and the search
+    tables of each method that ran are listed - from their folders, the stage
+    report not written yet - so the shell can open them while the question waits."""
+    review = driven["live"]["review"]
+    listed = review["listed"]
+    assert listed is not None and METHOD_KEYS <= set(listed), listed
+    assert review["report"] is False                                    # 03_facets/_DONE.json: not yet
+    methods = adapter.PROMPTS_TABLE["evidence"]["methods"]
+    named = {method for key in METHOD_KEYS for path in listed[key] for method in methods
+             if "/{0}/".format(method) in path}
+    assert named == {"watson"}                                          # Audited: Watson only
+    assert all((review["run_dir"] / path).is_file() for files in listed.values() for path in files)
+
+
+def test_after_exit_0_the_live_file_equals_outputs_json(driven) -> None:
+    run_dir = driven["job"].run_dir
+    outputs = json.loads((run_dir / "outputs.json").read_text(encoding="utf-8"))
+    assert json.loads((run_dir / LIVE_NAME).read_text(encoding="utf-8")) == outputs
+    assert METHOD_KEYS <= set(outputs)
 
 
 # --------------------------------------------------------------------------- #
