@@ -1,22 +1,22 @@
 """The answer panel of the Question tab (amendment A7, 2026-11-26).
 
 For a question whose prompts entry declares ``answers`` the Question tab
-shows this panel: one row per answer the question line offers - its button
-and its typed fields - then "Will send: <text>" beside [Send], and, unless
-the entry says ``"free_text": false``, a collapsed "Other answer..." holding
-a free line.
+shows this panel: one card per answer the question line offers - its title
+line and its typed fields - then a send bar ("Will send: <text>" and
+[Send]), and, unless the entry says ``"free_text": false``, a collapsed
+"Other answer..." holding a free line.
 
 * Fields start empty: nothing is ever filled in for the operator. A field
-  that cannot be sent is marked (a tinted background, the reason as tooltip)
-  and its answer's button stays disabled until every field of it is valid.
-* Pressing an answer's button CHOOSES it: "Will send: <text>" appears and
-  Send is enabled. Nothing reaches the engine before Send, or Enter with an
-  answer chosen. The free line is chosen the same way (its button, or Enter
-  in it) and is sent exactly as typed - one line.
+  that cannot be sent is marked (a tinted background, the reason as tooltip
+  and, A15, in a small line under its answer's fields) and its answer's
+  title stays disabled until every field of it is valid.
+* Pressing an answer's title line CHOOSES it: "Will send: <text>" appears
+  and Send is enabled. Nothing reaches the engine before Send, or Enter with
+  an answer chosen. The free line is chosen the same way (its button, or
+  Enter in it) and is sent exactly as typed - one line.
 * The "check" layout is the one exception, for speed: its proposal answer is
-  the default (shown bold), and Enter with nothing chosen sends it - when its
-  fields are valid and the focus is not in another answer's field or the
-  free line.
+  the default, and Enter with nothing chosen sends it - when its fields are
+  valid and the focus is not in another answer's field or the free line.
 * The "decision" layout has no default and chooses nothing, ever: Enter does
   nothing until the operator has chosen an answer.
 * No button is a Qt default or auto-default button: one key handler decides
@@ -24,6 +24,20 @@ a free line.
 * After a non-terminal answer the window calls :meth:`set_waiting`: the
   controls are disabled as a whole and "Waiting for the engine..." shows
   until the same question comes back (a fresh panel) or another one arrives.
+
+Amendment A15 (2026-11-27): the look - behaviour unchanged. Each answer is a
+card (ui/question_look.py): a title line (a round mark, the label in bold,
+its tags), the field area set apart (each label above its box) and the
+reason line of an invalid field. The chosen card has a thicker border in the
+chosen colour, a tint behind its title, its mark filled and the tag
+"chosen"; the engine's proposal the tag "proposed" ("proposed — Enter sends
+it" while Enter would send it, in a check); an answer after which the
+engine asks again the note "the engine asks again after this answer"; the
+stop answers (``"role": "stop"``) come last, under a thin line and "Stop the
+run", their title in the stop colour. The cards scroll when they do not
+fit; the send bar under them always stays in view. The colours come from
+the window's own palette (ui/palette.py's state colours, every text at least
+4.5 : 1), so a light and a dark theme both read.
 
 The panel only emits ``submitted(text)``; :meth:`answer_info` tells the
 window which answer it was (label, typed values, terminal) - None for the
@@ -34,9 +48,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QApplication,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -44,7 +60,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QSizePolicy,
+    QScrollArea,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -53,21 +69,48 @@ from PySide6.QtWidgets import (
 from lithocloud.core.prompt_panel import AnswerField, PanelSpec, PromptAnswer
 
 from .job_runner import one_line_answer
+from .question_look import (
+    ASKS_AGAIN_NOTE,
+    CHOSEN_TAG,
+    PROPOSED_ENTER_TAG,
+    PROPOSED_TAG,
+    STOP_HEADING,
+    WILL_SEND,
+    Card,
+    FieldArea,
+    QuestionColours,
+    Rule,
+    SendBar,
+    TitleButton,
+    paint_text,
+    question_colours,
+)
 
-__all__ = ["AnswerPanel", "INVALID_PROPERTY", "OTHER_ANSWER", "WAITING_TEXT", "WILL_SEND", "button_text"]
+__all__ = [
+    "ASKS_AGAIN_NOTE",
+    "AnswerPanel",
+    "CHOSEN_TAG",
+    "INVALID_PROPERTY",
+    "OTHER_ANSWER",
+    "PROPOSED_ENTER_TAG",
+    "PROPOSED_TAG",
+    "STOP_HEADING",
+    "WAITING_TEXT",
+    "WILL_SEND",
+    "button_text",
+]
 
-WILL_SEND = "Will send: "
 #: the free line's section
 OTHER_ANSWER = "Other answer..."
 OTHER_NOTE = "Sent exactly as typed - not checked. For anything the buttons do not cover."
 OTHER_CHOOSE = "Use this text"
 WAITING_TEXT = "Waiting for the engine..."
-PROPOSAL_MARK = "  (proposal)"
 #: the dynamic property tests read: True while a field holds text it cannot send
 INVALID_PROPERTY = "invalid"
-_INVALID_BASE = QColor(248, 215, 218)
 #: the free line as the chosen "answer"
 _FREE = object()
+#: fields side by side in a card's field area before a new line starts
+_FIELDS_PER_LINE = 3
 
 
 def shown_text(text: str) -> str:
@@ -98,49 +141,160 @@ def _hint(item: AnswerField) -> str:
 
 
 class _WheelGuard(QObject):
-    """A list never changes under a passing mouse wheel: only when focused."""
+    """A list never changes under a passing mouse wheel: only when focused.
+    A15: the wheel scrolls the cards instead."""
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
         if event.type() == QEvent.Type.Wheel and not watched.hasFocus():
+            area = watched.parent()
+            while area is not None and not isinstance(area, QAbstractScrollArea):
+                area = area.parent()
+            if area is not None:
+                QApplication.sendEvent(area.verticalScrollBar(), event)
             event.ignore()
             return True
         return False
 
 
-class _AnswerRow:
-    """One answer's button and editors."""
+class _CardScroll(QScrollArea):
+    """The cards, scrolled when they do not fit: it asks for the height of
+    all its cards - but for no more than a share of the window, so the
+    evidence above keeps its room - and gives way down to about one card."""
 
-    def __init__(self, owner: QWidget, answer: PromptAnswer, check_layout: bool, guard: _WheelGuard) -> None:
+    #: the most of the window's height the cards ask for, and its floor
+    SHARE, FLOOR = 0.36, 200
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.viewport().setAutoFillBackground(False)
+        self._watched: QWidget | None = None
+
+    def cap(self) -> int:
+        """The most height the cards ask for now."""
+        return max(self.FLOOR, int(self.window().height() * self.SHARE))
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        top = self.window()
+        if top is not self._watched and top is not self:
+            if self._watched is not None:
+                self._watched.removeEventFilter(self)
+            top.installEventFilter(self)        # the window's height sets the cap
+            self._watched = top
+        super().showEvent(event)
+
+    def setWidget(self, widget: QWidget) -> None:  # noqa: N802 - Qt override
+        super().setWidget(widget)
+        widget.setAutoFillBackground(False)
+        widget.installEventFilter(self)
+
+    def _content_height(self) -> int:
+        widget = self.widget()
+        width = self.viewport().width()
+        if width <= 0:
+            width = widget.sizeHint().width()
+        if widget.hasHeightForWidth():
+            return widget.heightForWidth(width)
+        return widget.sizeHint().height()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        widget = self.widget()
+        if widget is None:
+            return super().sizeHint()
+        margins = self.contentsMargins()
+        height = min(self._content_height(), self.cap())
+        return QSize(widget.sizeHint().width() + margins.left() + margins.right(),
+                     height + margins.top() + margins.bottom())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        widget = self.widget()
+        if widget is None:
+            return super().minimumSizeHint()
+        return QSize(widget.minimumSizeHint().width(), min(self.sizeHint().height(), 110))
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if watched is self.widget() and event.type() == QEvent.Type.LayoutRequest:
+            self.updateGeometry()               # a card grew (a reason line, a tag): ask again
+        elif watched is self._watched and event.type() == QEvent.Type.Resize:
+            if event.size().height() != event.oldSize().height():
+                self.updateGeometry()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()               # another width wraps the titles otherwise
+
+
+class _AnswerRow:
+    """One answer: its card, its title line (the button) and its editors."""
+
+    def __init__(self, owner: QWidget, answer: PromptAnswer, guard: _WheelGuard) -> None:
         self.answer = answer
-        self.button = QPushButton(button_text(answer.label + (PROPOSAL_MARK if answer.proposal else "")), owner)
-        self.button.setAutoDefault(False)
-        self.button.setDefault(False)
-        self.button.setCheckable(True)
-        if answer.proposal and check_layout:
-            font = QFont(self.button.font())
-            font.setBold(True)
-            self.button.setFont(font)
+        self.card = Card(owner)
+        self.button = TitleButton(button_text(answer.label), answer.label, self.card)
+        self.card.title = self.button
+        self.button.proposed_tag.setVisible(answer.proposal)
+        self.button.note.setVisible(not answer.terminal)
         self.editors: dict[str, QWidget] = {}
         self.labels: dict[str, QLabel] = {}
         self.palettes: dict[str, QPalette] = {}
         self.edited: set[str] = set()
-        for item in answer.fields:
-            caption = QLabel(item.label, owner)
-            caption.setTextFormat(Qt.TextFormat.PlainText)
-            if item.type == "choice":
-                editor: QWidget = QComboBox(owner)
-                editor.setPlaceholderText("choose...")    # before the items: nothing selected
-                editor.addItems(list(item.choices))
-                editor.setCurrentIndex(-1)
-                editor.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-                editor.installEventFilter(guard)
-            else:
-                editor = QLineEdit(owner)
-                editor.setPlaceholderText(_hint(item))
-            editor.setProperty(INVALID_PROPERTY, False)
-            self.editors[item.key] = editor
-            self.labels[item.key] = caption
-            self.palettes[item.key] = QPalette(editor.palette())
+        self.field_area: FieldArea | None = None
+        if answer.fields:
+            self.field_area = FieldArea(self.card)
+            grid = QGridLayout(self.field_area)
+            grid.setContentsMargins(10, 6, 10, 8)
+            grid.setHorizontalSpacing(14)
+            grid.setVerticalSpacing(2)
+            for index, item in enumerate(answer.fields):
+                caption = QLabel(item.label, self.field_area)
+                caption.setTextFormat(Qt.TextFormat.PlainText)
+                if item.type == "choice":
+                    editor: QWidget = QComboBox(self.field_area)
+                    editor.setPlaceholderText("choose...")    # before the items: nothing selected
+                    editor.addItems(list(item.choices))
+                    editor.setCurrentIndex(-1)
+                    editor.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                    editor.installEventFilter(guard)
+                else:
+                    editor = QLineEdit(self.field_area)
+                    editor.setPlaceholderText(_hint(item))
+                editor.setProperty(INVALID_PROPERTY, False)
+                line, column = divmod(index, _FIELDS_PER_LINE)
+                grid.addWidget(caption, 2 * line, column)         # the label directly above its box
+                grid.addWidget(editor, 2 * line + 1, column)
+                self.editors[item.key] = editor
+                self.labels[item.key] = caption
+            for column in range(_FIELDS_PER_LINE):
+                grid.setColumnStretch(column, 1)
+        #: A15: the reason of each field that cannot be sent - hidden when none
+        self.reason_label = QLabel("", self.card)
+        self.reason_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.reason_label.setWordWrap(True)
+        small = QFont(self.reason_label.font())
+        small.setPointSizeF(small.pointSizeF() * 0.92)
+        self.reason_label.setFont(small)
+        self.reason_label.setVisible(False)
+
+        layout = QVBoxLayout(self.card)
+        layout.setContentsMargins(6, 3, 6, 6)
+        layout.setSpacing(3)
+        layout.addWidget(self.button)
+        if self.field_area is not None:
+            inner = QHBoxLayout()
+            inner.setContentsMargins(30, 0, 4, 0)               # under the label, past the mark
+            inner.addWidget(self.field_area)
+            layout.addLayout(inner)
+        reason_row = QHBoxLayout()
+        reason_row.setContentsMargins(32, 0, 4, 0)
+        reason_row.addWidget(self.reason_label)
+        layout.addLayout(reason_row)
+        for key, editor in self.editors.items():
+            self.palettes[key] = QPalette(editor.palette())
 
     def texts(self) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -153,6 +307,23 @@ class _AnswerRow:
 
     def widgets(self) -> list[QWidget]:
         return [self.button] + list(self.editors.values())
+
+    def set_chosen(self, chosen: bool) -> None:
+        self.button.setChecked(chosen)
+        self.button.mark.set_filled(chosen)
+        self.button.chosen_tag.setVisible(chosen)
+        self.card.set_state(chosen=chosen, stop=self.answer.stops)
+
+    def apply_colours(self, colours: QuestionColours) -> None:
+        self.card.set_colours(colours)
+        self.card.set_state(chosen=self.button.isChecked(), stop=self.answer.stops)
+        self.button.set_colours(colours, stop=self.answer.stops)
+        if self.field_area is not None:
+            self.field_area.set_colours(colours)
+        paint_text(self.reason_label, colours.reason)
+        for key, editor in self.editors.items():
+            editor.setPalette(QPalette())       # inherit the window's again ...
+            self.palettes[key] = QPalette(editor.palette())   # ... and keep it as the field's own
 
 
 class AnswerPanel(QWidget):
@@ -173,56 +344,67 @@ class AnswerPanel(QWidget):
         self._waiting = False
         self._last_focus: QWidget | None = None
         self._guard = _WheelGuard(self)
+        self._colours: QuestionColours | None = None
+        self._colouring = False
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         #: everything the operator can touch - disabled as a whole while waiting
         self.controls = QWidget(self)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
+        self._cards = QWidget()
+        cards = QVBoxLayout(self._cards)
+        cards.setContentsMargins(1, 1, 1, 1)
+        cards.setSpacing(8)
         self.rows: list[_AnswerRow] = []
-        for row_index, answer in enumerate(panel.offered(line)):
-            row = _AnswerRow(self.controls, answer, self.layout_name == "check", self._guard)
+        #: A15: the line and heading above the stop answers (None without one)
+        self.stop_rule: Rule | None = None
+        self.stop_heading: QLabel | None = None
+        for answer in panel.offered(line):         # the stop answers come last
+            if answer.stops and self.stop_heading is None:
+                cards.addSpacing(6)
+                self.stop_rule = Rule(self._cards)
+                cards.addWidget(self.stop_rule)
+                self.stop_heading = QLabel(STOP_HEADING, self._cards)
+                self.stop_heading.setTextFormat(Qt.TextFormat.PlainText)
+                heading_font = QFont(self.stop_heading.font())
+                heading_font.setBold(True)
+                self.stop_heading.setFont(heading_font)
+                cards.addWidget(self.stop_heading)
+            row = _AnswerRow(self._cards, answer, self._guard)
             self.rows.append(row)
-            grid.addWidget(row.button, row_index, 0)
-            fields_box = QHBoxLayout()
-            fields_box.setContentsMargins(0, 0, 0, 0)
+            cards.addWidget(row.card)
             for item in answer.fields:
-                fields_box.addWidget(row.labels[item.key])
-                fields_box.addWidget(row.editors[item.key], 1)
                 editor = row.editors[item.key]
                 if isinstance(editor, QComboBox):
                     editor.currentIndexChanged.connect(lambda _i, r=row, k=item.key: self._on_edit(r, k))
                 else:
                     editor.textEdited.connect(lambda _t, r=row, k=item.key: self._on_edit(r, k))
                     editor.textChanged.connect(lambda _t, r=row: self._refresh(r))
-            fields_box.addStretch(1)
-            grid.addLayout(fields_box, row_index, 1)
             row.button.clicked.connect(lambda _c=False, r=row: self._choose(r))
             for widget in row.widgets():
                 widget.installEventFilter(self)
-        grid.setColumnStretch(1, 1)
+        self.none_label: QLabel | None = None
         if not self.rows:
-            none = QLabel("This question line offers none of the answers"
-                          + (" - use \"Other answer...\"." if panel.free_text else "."), self.controls)
-            grid.addWidget(none, 0, 0, 1, 2)
+            self.none_label = QLabel("This question line offers none of the answers"
+                                     + (" - use \"Other answer...\"." if panel.free_text else "."), self._cards)
+            cards.addWidget(self.none_label)
+        cards.addStretch(1)
+        self.cards_scroll = _CardScroll(self.controls)
+        self.cards_scroll.setWidget(self._cards)
 
-        self.will_send = QLabel("", self.controls)
-        self.will_send.setTextFormat(Qt.TextFormat.PlainText)
-        self.will_send.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        self.will_send.setMinimumWidth(1)
-        self.send_button = QPushButton("Send", self.controls)
-        self.send_button.setAutoDefault(False)
+        #: A15: the send bar - always in view under the cards
+        self.send_bar = SendBar(self.controls)
+        #: the text Send would send (A7's "Will send:" label; its caption apart)
+        self.will_send = self.send_bar.value
+        self.send_button = self.send_bar.send_button
         self.send_button.setEnabled(False)
         self.send_button.clicked.connect(self._send_chosen)
         self.send_button.installEventFilter(self)
-        send_row = QHBoxLayout()
-        send_row.addWidget(self.will_send, 1)
-        send_row.addWidget(self.send_button)
 
         controls_layout = QVBoxLayout(self.controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.addLayout(grid)
-        controls_layout.addLayout(send_row)
+        controls_layout.setSpacing(8)
+        controls_layout.addWidget(self.cards_scroll, 1)
+        controls_layout.addWidget(self.send_bar)
 
         # the free line, collapsed (absent with "free_text": false)
         self.other_toggle: QToolButton | None = None
@@ -233,6 +415,7 @@ class AnswerPanel(QWidget):
             self.other_toggle = QToolButton(self.controls)
             self.other_toggle.setText(OTHER_ANSWER)
             self.other_toggle.setCheckable(True)
+            self.other_toggle.setAutoRaise(True)              # A15: lighter than the cards
             self.other_toggle.setArrowType(Qt.ArrowType.RightArrow)
             self.other_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             self.other_toggle.toggled.connect(self._on_other_toggled)
@@ -267,9 +450,14 @@ class AnswerPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.controls)
         layout.addWidget(self.waiting_label)
+        self._set_tab_order()
+        self._apply_colours()
         for row in self.rows:
             self._refresh(row)
         self._show_preview()
+        app = QApplication.instance()
+        if app is not None:
+            app.focusChanged.connect(self._on_focus_changed)
 
     # -- the contract of an answer area (question_view) ---------------------- #
 
@@ -292,19 +480,20 @@ class AnswerPanel(QWidget):
             self.other_toggle.setChecked(False)
 
     def focus(self, restore: bool = False) -> None:
-        """Check layout: the proposal's button takes the focus (Enter sends
+        """Check layout: the proposal's title takes the focus (Enter sends
         it). Decision layout: the panel itself - no button, field or row is
         selected for the operator. *restore* (the same question come back):
         the widget the operator last focused gets it back."""
         last = self._last_focus
         if restore and last is not None and last.isEnabled() and last.isVisibleTo(self):
             last.setFocus(Qt.FocusReason.OtherFocusReason)
-            return
-        proposal = self._proposal_row()
-        if self.layout_name == "check" and proposal is not None and proposal.button.isEnabled():
-            proposal.button.setFocus(Qt.FocusReason.OtherFocusReason)
         else:
-            self.setFocus(Qt.FocusReason.OtherFocusReason)
+            proposal = self._proposal_row()
+            if self.layout_name == "check" and proposal is not None and proposal.button.isEnabled():
+                proposal.button.setFocus(Qt.FocusReason.OtherFocusReason)
+            else:
+                self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._show_enter_hint()
 
     def answer_info(self) -> dict[str, Any] | None:
         """The answer last sent: {"label", "fields" (typed values),
@@ -314,6 +503,7 @@ class AnswerPanel(QWidget):
     # -- public --------------------------------------------------------------- #
 
     def offered_labels(self) -> tuple[str, ...]:
+        """The offered answers' labels as listed (A15: the stop answers last)."""
         return tuple(row.answer.label for row in self.rows)
 
     def chosen(self) -> str | None:
@@ -332,10 +522,33 @@ class AnswerPanel(QWidget):
         return self.row(label).editors[key]
 
     def button(self, label: str) -> QPushButton:
+        """The answer's title line - the button that chooses it."""
         return self.row(label).button
 
+    def card(self, label: str) -> Card:
+        """A15: the answer's card."""
+        return self.row(label).card
+
     def will_send_text(self) -> str:
-        return self.will_send.text()
+        """"Will send: <text>" (A7's form), or "" when nothing is chosen."""
+        value = self.will_send.text()
+        return WILL_SEND + value if value else ""
+
+    def tags(self, label: str) -> tuple[str, ...]:
+        """A15: the tags and the note shown on the answer's title line."""
+        title = self.row(label).button
+        return tuple(item.text() for item in (title.chosen_tag, title.proposed_tag, title.note)
+                     if not item.isHidden())
+
+    def reason_text(self, label: str) -> str:
+        """A15: the reason line under the answer's fields, '' when none."""
+        reason = self.row(label).reason_label
+        return reason.text() if not reason.isHidden() else ""
+
+    def colours(self) -> QuestionColours:
+        """A15: the colours the panel paints with now."""
+        assert self._colours is not None
+        return self._colours
 
     def set_waiting(self, waiting: bool) -> None:
         """After a non-terminal answer: the controls disabled as a whole,
@@ -344,6 +557,7 @@ class AnswerPanel(QWidget):
         self.waiting_label.setVisible(waiting)
         self.controls.setEnabled(not waiting)
         self._show_preview()
+        self._show_enter_hint()
 
     def is_waiting(self) -> bool:
         return self._waiting
@@ -401,10 +615,84 @@ class AnswerPanel(QWidget):
             return False                      # typing in another answer's field
         return self._send_row(proposal)
 
+    def enter_sends_proposal(self) -> bool:
+        """A15: Enter, pressed now where the focus is, would send the check's
+        proposal - the same decision as :meth:`press_enter`, without
+        sending. False when the focus is outside the panel (Enter does not
+        reach it)."""
+        proposal = self._proposal_row()
+        if self.layout_name != "check" or proposal is None or self._waiting or self._chosen is not None:
+            return False
+        if self._current_text(proposal)[0] is None:
+            return False                      # a field of it is not valid: nothing would be sent
+        origin = self.window().focusWidget()  # the window's own, also while it is inactive
+        if origin is None or not (origin is self or self.isAncestorOf(origin)):
+            return False
+        if origin is self.other_toggle or origin in (self.other_edit, self.other_choose):
+            return False
+        origin_row = self._row_of(origin)
+        return origin_row is None or origin_row is proposal
+
     # -- internals ------------------------------------------------------------ #
 
     def _proposal_row(self) -> _AnswerRow | None:
         return next((row for row in self.rows if row.answer.proposal), None)
+
+    def _set_tab_order(self) -> None:
+        """A15: the keyboard goes from top to bottom - each card's title and
+        fields, the stop answers last, then Send, then "Other answer..."."""
+        chain: list[QWidget] = []
+        for row in self.rows:
+            chain.extend(row.widgets())
+        chain.append(self.send_button)
+        if self.other_toggle is not None:
+            chain.extend([self.other_toggle, self.other_edit, self.other_choose])
+        for first, second in zip(chain, chain[1:]):
+            QWidget.setTabOrder(first, second)
+
+    def _apply_colours(self) -> None:
+        """The colours of this palette, on every card, title and label."""
+        self._colouring = True
+        try:
+            colours = question_colours(self.palette())
+            self._colours = colours
+            for row in self.rows:
+                row.apply_colours(colours)
+            if self.stop_rule is not None:
+                self.stop_rule.set_colour(colours.border)
+                paint_text(self.stop_heading, colours.stop)
+            if self.other_toggle is not None:
+                paint_text(self.other_toggle, colours.note)
+                pal = self.other_toggle.palette()
+                for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
+                    pal.setColor(group, QPalette.ColorRole.ButtonText, QColor(colours.note))
+                self.other_toggle.setPalette(pal)
+        finally:
+            self._colouring = False
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.PaletteChange and not self._colouring and self._colours is not None:
+            self._apply_colours()               # a theme change: the tints follow the window
+            for row in self.rows:
+                self._refresh(row)
+        super().changeEvent(event)
+
+    def _on_focus_changed(self, _old, _new) -> None:
+        try:
+            self._show_enter_hint()
+        except RuntimeError:                    # a panel already deleted (deleteLater) - nothing to show
+            pass
+
+    def _show_enter_hint(self) -> None:
+        """A15: a check's proposal reads "proposed — Enter sends it" while
+        Enter would send it, else "proposed"."""
+        proposal = self._proposal_row()
+        if proposal is None:
+            return
+        tag = proposal.button.proposed_tag
+        text = PROPOSED_ENTER_TAG if self.enter_sends_proposal() else PROPOSED_TAG
+        if tag.text() != text:
+            tag.setText(text)
 
     def _on_edit(self, row: _AnswerRow, key: str) -> None:
         row.edited.add(key)
@@ -412,40 +700,50 @@ class AnswerPanel(QWidget):
         self._refresh(row)
 
     def _refresh(self, row: _AnswerRow) -> None:
-        """Mark the row's fields and enable its button from their values."""
+        """Mark the row's fields and enable its title from their values; the
+        reasons of the marked fields go in the line under them (A15)."""
         texts = row.texts()
         _values, problems = row.answer.values(texts)
+        colours = self._colours
+        reasons: list[str] = []
         for key, editor in row.editors.items():
             bad = key in problems and (texts.get(key, "") != "" or key in row.edited)
             editor.setProperty(INVALID_PROPERTY, bad)
             palette = QPalette(row.palettes[key])
-            if bad:
-                palette.setColor(QPalette.ColorRole.Base, _INVALID_BASE)
+            if bad and colours is not None:
+                palette.setColor(QPalette.ColorRole.Base, QColor(colours.invalid_base))
+                palette.setColor(QPalette.ColorRole.Text, QColor(colours.invalid_text))
             editor.setPalette(palette)
             editor.setToolTip(problems.get(key, "") if bad else "")
+            if bad:
+                reasons.append("{0}: {1}".format(row.answer.field(key).label, problems[key]))
+        row.reason_label.setText("; ".join(reasons))
+        row.reason_label.setVisible(bool(reasons))
         row.button.setEnabled(not problems)
         row.button.setToolTip(
             "" if not problems else "Fill in: " + ", ".join(row.answer.field(k).label for k in problems)
         )
         if row is self._chosen:
             self._show_preview()
+        self._show_enter_hint()
 
     def _choose(self, row: _AnswerRow) -> None:
         if self._waiting:
             return
         _values, problems = row.answer.values(row.texts())
         if problems:
-            row.button.setChecked(False)
+            row.set_chosen(row is self._chosen)
             return
         self._set_chosen(row)
 
     def _set_chosen(self, chosen: Any) -> None:
         self._chosen = chosen
         for row in self.rows:
-            row.button.setChecked(row is chosen)
+            row.set_chosen(row is chosen)
         if self.other_choose is not None:
             self.other_choose.setChecked(chosen is _FREE)
         self._show_preview()
+        self._show_enter_hint()
         self.chosen_changed.emit(self.chosen() or "")
 
     def _free_text(self) -> str | None:
@@ -461,7 +759,7 @@ class AnswerPanel(QWidget):
 
     def _show_preview(self) -> None:
         if self._chosen is None or self._waiting:
-            self.will_send.setText("")
+            self.send_bar.set_value("")
             self.send_button.setEnabled(False)
             return
         if self._chosen is _FREE:
@@ -471,10 +769,10 @@ class AnswerPanel(QWidget):
             text, _values = self._current_text(self._chosen)
             problem = "(a field is not valid)"
         if text is None:
-            self.will_send.setText(WILL_SEND + problem)
+            self.send_bar.set_value(problem, problem=True)
             self.send_button.setEnabled(False)
         else:
-            self.will_send.setText(WILL_SEND + shown_text(text))
+            self.send_bar.set_value(shown_text(text))
             self.send_button.setEnabled(True)
 
     def _send_row(self, row: _AnswerRow) -> bool:

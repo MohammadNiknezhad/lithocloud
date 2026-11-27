@@ -107,7 +107,8 @@ def test_one_row_per_offered_answer_and_enabled_when(qtbot) -> None:
     assert panel.offered_labels() == ("Refit with N", "Merge sets", "Undo", "Adopt", "Accept", "Note")
     other = make(qtbot, REVIEW, NO_UNDO_LINE)
     assert "Undo" not in other.offered_labels()
-    assert panel.button("Accept").text() == "Accept  (proposal)"
+    # A15 (spec 2.2): the tag "proposed" replaces the text "(proposal)"
+    assert panel.button("Accept").text() == "Accept" and panel.tags("Accept") == ("proposed",)
 
 
 def test_fields_start_empty_and_buttons_with_fields_disabled(qtbot) -> None:

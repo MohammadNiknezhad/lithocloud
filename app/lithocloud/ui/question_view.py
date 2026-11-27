@@ -29,13 +29,18 @@ Any other question - an entry without answers, an unknown one - keeps the
 V10 line. After a non-terminal answer the window shows
 :meth:`QuestionView.show_waiting_for_engine` until the question comes back.
 
+Amendment A15 (2026-11-27): the look. The panel shows its answers as cards
+with a send bar (ui/question_look.py); the V10 line gets the same bar -
+"Will send:" with what is typed ("(Enter)" for an empty line) and a large
+Send - and the label "Your answer" above its box. Behaviour unchanged.
+
 The view only shows and emits: ``answer_sent(question, text)`` and
 ``cancel_requested``. The reader and the runner decide everything else.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -60,7 +65,9 @@ from PySide6.QtWidgets import (
 from lithocloud.core.prompt_reader import Question
 
 from .evidence_area import EvidenceArea, EvidenceContext
-from .prompt_panel import AnswerPanel
+from .job_runner import one_line_answer
+from .prompt_panel import AnswerPanel, shown_text
+from .question_look import YOUR_ANSWER, SendBar, paint_text
 
 __all__ = ["CONTEXT_TAB", "LineAnswerArea", "QuestionView"]
 
@@ -71,6 +78,9 @@ CONTEXT_TAB = "Context"
 class LineAnswerArea(QWidget):
     """The answer area of this session: one line edit and [Send].
 
+    A15: "Your answer" above the box, then the panel's send bar ("Will
+    send:" with what is typed, "(Enter)" for an empty line; a large Send).
+
     Any widget with a ``submitted = Signal(str)`` can take its place
     (:meth:`QuestionView.set_answer_area`); ``reset()`` and ``focus()`` are
     called when present."""
@@ -79,16 +89,25 @@ class LineAnswerArea(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.label = QLabel(YOUR_ANSWER, self)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.edit = QLineEdit(self)
         self.edit.setPlaceholderText("Your answer - an empty answer is the engine's own Enter")
-        self.send_button = QPushButton("Send", self)
+        self.label.setBuddy(self.edit)
+        self.send_bar = SendBar(self)
+        self.send_button = self.send_bar.send_button
         self.send_button.setDefault(True)
         self.edit.returnPressed.connect(self._submit)
+        self.edit.textChanged.connect(lambda _t: self._show_preview())
         self.send_button.clicked.connect(self._submit)
-        layout = QHBoxLayout(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.edit, 1)
-        layout.addWidget(self.send_button)
+        layout.setSpacing(4)
+        layout.addWidget(self.label)
+        layout.addWidget(self.edit)
+        layout.addSpacing(4)
+        layout.addWidget(self.send_bar)
+        self._show_preview()
 
     def reset(self) -> None:
         """A new question: an empty line - never a guess."""
@@ -96,6 +115,29 @@ class LineAnswerArea(QWidget):
 
     def focus(self) -> None:
         self.edit.setFocus()
+
+    def will_send_text(self) -> str:
+        """A15: "Will send: <text>" as the bar shows it."""
+        return self.send_bar.caption.text() + " " + self.send_bar.value.text()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.PaletteChange:
+            paint_text(self.label, self.send_bar.colours().text)
+        super().changeEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        paint_text(self.label, self.send_bar.colours().text)
+        super().showEvent(event)
+
+    def _show_preview(self) -> None:
+        """What Send sends - the line as typed; a line that holds a break
+        (a paste) is shown so, the runner refuses it as before."""
+        text = self.edit.text()
+        one = one_line_answer(text)
+        if one is None:
+            self.send_bar.set_value("(one line only)", problem=True)
+        else:
+            self.send_bar.set_value(shown_text(one))
 
     def _submit(self) -> None:
         self.submitted.emit(self.edit.text())
@@ -396,6 +438,10 @@ class QuestionView(QWidget):
         # sideways to its end)
         self.context_view.setTextCursor(QTextCursor(document.lastBlock()))
         self.context_view.ensureCursorVisible()
+        # A15: ensureCursorVisible counts a last line cut by the bottom edge
+        # as visible - the end, exactly, so the question line shows whole
+        bar = self.context_view.verticalScrollBar()
+        bar.setValue(bar.maximum())
         self.context_view.horizontalScrollBar().setValue(0)
 
     def _on_submitted(self, text: str) -> None:
