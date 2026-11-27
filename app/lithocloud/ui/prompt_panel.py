@@ -51,7 +51,6 @@ from typing import Any
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import (
-    QAbstractScrollArea,
     QApplication,
     QComboBox,
     QFrame,
@@ -77,6 +76,7 @@ from .question_look import (
     STOP_HEADING,
     WILL_SEND,
     Card,
+    DisclosureButton,
     FieldArea,
     QuestionColours,
     Rule,
@@ -143,15 +143,11 @@ def _hint(item: AnswerField) -> str:
 
 class _WheelGuard(QObject):
     """A list never changes under a passing mouse wheel: only when focused.
-    A15: the wheel scrolls the cards instead."""
+    The wheel event is ignored, so Qt hands it on to the list's parents - A15:
+    the cards scroll, once."""
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
         if event.type() == QEvent.Type.Wheel and not watched.hasFocus():
-            area = watched.parent()
-            while area is not None and not isinstance(area, QAbstractScrollArea):
-                area = area.parent()
-            if area is not None:
-                QApplication.sendEvent(area.verticalScrollBar(), event)
             event.ignore()
             return True
         return False
@@ -207,14 +203,32 @@ class _CardScroll(QScrollArea):
             return super().sizeHint()
         margins = self.contentsMargins()
         height = min(self._content_height(), self.cap())
-        return QSize(widget.sizeHint().width() + margins.left() + margins.right(),
+        return QSize(widget.sizeHint().width() + self._bar() + margins.left() + margins.right(),
                      height + margins.top() + margins.bottom())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
         widget = self.widget()
         if widget is None:
             return super().minimumSizeHint()
-        return QSize(widget.minimumSizeHint().width(), min(self.sizeHint().height(), 110))
+        margins = self.contentsMargins()
+        return QSize(widget.minimumSizeHint().width() + self._bar() + margins.left() + margins.right(),
+                     min(self.sizeHint().height(), 110))
+
+    def _bar(self) -> int:
+        """Room for the scroll bar, which takes it from the cards' width."""
+        return self.verticalScrollBar().sizeHint().width()
+
+    def show_widget(self, widget: QWidget) -> None:
+        """A15: the focus came to *widget* (from anywhere - Tab from outside,
+        the panel's own focus()): it is scrolled into view, its whole card
+        when that fits."""
+        card = widget
+        while card is not None and not isinstance(card, Card):
+            card = card.parentWidget()
+        viewport = self.viewport().height()
+        if card is not None and card.height() <= viewport and widget is not card:
+            self.ensureWidgetVisible(card, 0, 0)
+        self.ensureWidgetVisible(widget, 0, 4)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
         if watched is self.widget() and event.type() == QEvent.Type.LayoutRequest:
@@ -414,12 +428,7 @@ class AnswerPanel(QWidget):
         self.other_edit: QLineEdit | None = None
         self.other_choose: QPushButton | None = None
         if panel.free_text:
-            self.other_toggle = QToolButton(self.controls)
-            self.other_toggle.setText(OTHER_ANSWER)
-            self.other_toggle.setCheckable(True)
-            self.other_toggle.setAutoRaise(True)              # A15: lighter than the cards
-            self.other_toggle.setArrowType(Qt.ArrowType.RightArrow)
-            self.other_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            self.other_toggle = DisclosureButton(OTHER_ANSWER, self.controls)   # A15: lighter than the cards
             self.other_toggle.toggled.connect(self._on_other_toggled)
             self.other_toggle.installEventFilter(self)
             self.other_box = QFrame(self.controls)
@@ -488,13 +497,16 @@ class AnswerPanel(QWidget):
         the widget the operator last focused gets it back."""
         last = self._last_focus
         if restore and last is not None and last.isEnabled() and last.isVisibleTo(self):
-            last.setFocus(Qt.FocusReason.OtherFocusReason)
+            target: QWidget = last
         else:
             proposal = self._proposal_row()
             if self.layout_name == "check" and proposal is not None and proposal.button.isEnabled():
-                proposal.button.setFocus(Qt.FocusReason.OtherFocusReason)
+                target = proposal.button
             else:
-                self.setFocus(Qt.FocusReason.OtherFocusReason)
+                target = self
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+        if self.cards_scroll.isAncestorOf(target):
+            self.cards_scroll.show_widget(target)            # A15: also while the window is inactive
         self._show_enter_hint()
 
     def answer_info(self) -> dict[str, Any] | None:
@@ -665,11 +677,7 @@ class AnswerPanel(QWidget):
                 paint_text(self.stop_heading, colours.stop)
             if self.other_toggle is not None:
                 paint_hint(self.other_edit, colours.hint)
-                paint_text(self.other_toggle, colours.note)
-                pal = self.other_toggle.palette()
-                for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
-                    pal.setColor(group, QPalette.ColorRole.ButtonText, QColor(colours.note))
-                self.other_toggle.setPalette(pal)
+                self.other_toggle.set_colour(colours.note)
         finally:
             self._colouring = False
 
@@ -805,7 +813,6 @@ class AnswerPanel(QWidget):
 
     def _on_other_toggled(self, shown: bool) -> None:
         self.other_box.setVisible(shown)
-        self.other_toggle.setArrowType(Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow)
         if shown:
             self.other_edit.setFocus(Qt.FocusReason.OtherFocusReason)
         elif self._chosen is _FREE:
@@ -823,6 +830,8 @@ class AnswerPanel(QWidget):
             return True                       # never a button press, a list popup or a parent's Enter
         if event.type() == QEvent.Type.FocusIn and isinstance(watched, QWidget):
             self._last_focus = watched
+            if self.cards_scroll.isAncestorOf(watched):
+                self.cards_scroll.show_widget(watched)      # A15: never a card out of view
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override

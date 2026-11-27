@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QToolButton,
     QWidget,
 )
 
@@ -48,6 +49,7 @@ __all__ = [
     "ASKS_AGAIN_NOTE",
     "CHOSEN_TAG",
     "Card",
+    "DisclosureButton",
     "FieldArea",
     "Mark",
     "PROPOSED_ENTER_TAG",
@@ -114,6 +116,7 @@ class QuestionColours:
     invalid_base: str    # an invalid field's box
     invalid_text: str
     hint: str            # a box's hint ("whole number at least 2", "choose...")
+    box_fill: str        # the most a style's see-through box fill moves the field area
 
     def text_pairs(self) -> list[tuple[str, str, str]]:
         """(what, text colour, background) for every text the panel draws."""
@@ -144,6 +147,8 @@ class QuestionColours:
             ("an invalid field", self.invalid_text, self.invalid_base),
             ("a box's hint", self.hint, self.base),
             ("a box's hint, invalid", self.hint, self.invalid_base),
+            ("a box's hint on the field area", self.hint, self.field_bg),
+            ("a box's hint on a see-through box fill", self.hint, self.box_fill),
         ]
 
 
@@ -166,6 +171,7 @@ def question_colours(pal: QPalette) -> QuestionColours:
     field_bg = brand.mix(card, ink, 0.06)
     bar_bg = brand.mix(window, ink, 0.035)
     send_off_bg = brand.mix(window, ink, 0.09)
+    box_fill = brand.mix(field_bg, ink, 0.12)
     on_cards = [card, tint, hover]
     send_fill = brand.CHOSEN
     send_text = brand.readable("#FFFFFF", send_fill)
@@ -193,8 +199,11 @@ def question_colours(pal: QPalette) -> QuestionColours:
         send_off_text=brand.readable(brand.mix(ink, window, 0.45), send_off_bg),
         invalid_base=invalid_base,
         invalid_text=brand.readable(base_ink, invalid_base),
-        # Qt draws a hint in the text colour half transparent - about 4 : 1
-        hint=brand.readable(brand.mix(base_ink, base, 0.42), [base, invalid_base]),
+        # Qt draws a hint in the text colour half transparent - about 4 : 1;
+        # Windows 11 draws a box as a see-through fill over the field area,
+        # a few percent of the text colour (up to 8 % under the mouse)
+        hint=brand.readable(brand.mix(base_ink, base, 0.42), [base, invalid_base, field_bg, box_fill]),
+        box_fill=box_fill,
     )
 
 
@@ -334,7 +343,7 @@ class Tag(Text):
     """A small framed word of a title line ("chosen", "proposed"); it never
     wraps."""
 
-    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+    def __init__(self, text: str, parent: QWidget | None = None, *, also: tuple[str, ...] = ()) -> None:
         super().__init__(text, parent)
         font = QFont(self.font())
         font.setBold(True)
@@ -342,6 +351,16 @@ class Tag(Text):
         self.setFont(font)
         self.setContentsMargins(6, 1, 6, 1)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        #: the other texts it may show: its width is the longest's, so a
+        #: text swapped on a focus change never moves the line (and the
+        #: cards below it) between a press and its release
+        self._also = also
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        across, down = self._extra()
+        metrics = self.fontMetrics()
+        widest = max(metrics.horizontalAdvance(text) for text in (self.text(),) + self._also)
+        return QSize(widest + across + 1, metrics.height() + down)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
         return self.sizeHint()
@@ -349,12 +368,18 @@ class Tag(Text):
     def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt override
         return False
 
+    def frame(self) -> QRectF:
+        """The frame drawn: around the text shown, from the left."""
+        across, _down = self._extra()
+        width = min(self.width(), self.fontMetrics().horizontalAdvance(self.text()) + across + 1)
+        return QRectF(0, 0, width, self.height()).adjusted(0.5, 0.5, -0.5, -0.5)
+
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(QPen(QColor(self.colour()), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+        painter.drawRoundedRect(self.frame(), 4, 4)
         painter.end()
         super().paintEvent(event)
 
@@ -387,7 +412,7 @@ class TitleButton(QPushButton):
         self.title.setFont(bold)
         self.chosen_tag = Tag(CHOSEN_TAG, self)
         self.chosen_tag.setVisible(False)
-        self.proposed_tag = Tag(PROPOSED_TAG, self)
+        self.proposed_tag = Tag(PROPOSED_TAG, self, also=(PROPOSED_ENTER_TAG,))
         self.proposed_tag.setVisible(False)
         self.note = Text(ASKS_AGAIN_NOTE, self)
         small = QFont(self.font())
@@ -454,6 +479,69 @@ class TitleButton(QPushButton):
             painter.setPen(QPen(QColor(colours.text), 1.2, Qt.PenStyle.DotLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(rect, 5, 5)
+
+
+class DisclosureButton(QToolButton):
+    """ "Other answer...": a checkable tool button drawn by itself - an arrow
+    (right closed, down open) and its text, in the note colour, on nothing:
+    lighter than the cards, and no style fill (Windows 11 fills a checked
+    tool button with the accent colour) ever sits behind the grey text."""
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setText(text)
+        self.setCheckable(True)
+        self.setAutoRaise(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._colour = "#606060"
+        self.toggled.connect(lambda _on: self.setArrowType(
+            Qt.ArrowType.DownArrow if self.isChecked() else Qt.ArrowType.RightArrow))
+        self.setArrowType(Qt.ArrowType.RightArrow)
+
+    def colour(self) -> str:
+        return self._colour
+
+    def set_colour(self, colour: str) -> None:
+        self._colour = colour
+        self.update()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        metrics = self.fontMetrics()
+        return QSize(4 + 10 + 6 + metrics.horizontalAdvance(self.text()) + 6, metrics.height() + 8)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return self.sizeHint()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        colour = QColor(self._colour)
+        mid = self.height() / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(colour)
+        path = QPainterPath()
+        if self.isChecked():                     # open: pointing down
+            path.moveTo(4, mid - 2.5)
+            path.lineTo(13, mid - 2.5)
+            path.lineTo(8.5, mid + 3)
+        else:                                    # closed: pointing right
+            path.moveTo(6, mid - 4.5)
+            path.lineTo(11.5, mid)
+            path.lineTo(6, mid + 4.5)
+        path.closeSubpath()
+        painter.drawPath(path)
+        font = QFont(self.font())
+        font.setUnderline(self.isEnabled() and self.underMouse())
+        painter.setFont(font)
+        painter.setPen(colour)
+        text_rect = self.rect().adjusted(20, 0, 0, 0)
+        painter.drawText(text_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self.text())
+        if self.hasFocus():
+            painter.setPen(QPen(colour, 1.0, Qt.PenStyle.DotLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
 
 
 class Card(QFrame):

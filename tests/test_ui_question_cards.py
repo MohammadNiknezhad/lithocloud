@@ -10,9 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QComboBox, QLineEdit, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton, QStyleFactory, QWidget
 
 from lithocloud.core import load_manifest, load_params, parse_prompts
 from lithocloud.core.prompt_reader import Question
@@ -28,7 +29,7 @@ from lithocloud.ui.prompt_panel import (
     WILL_SEND,
     AnswerPanel,
 )
-from lithocloud.ui.question_look import YOUR_ANSWER
+from lithocloud.ui.question_look import YOUR_ANSWER, DisclosureButton
 from lithocloud.ui.question_view import LineAnswerArea, QuestionView
 
 REPO = Path(__file__).resolve().parents[1]
@@ -419,3 +420,145 @@ def test_the_geohazard_questions_build_and_look_as_before_without_the_key(qtbot)
         assert all(editor.text() == "" for row in panel.rows for editor in row.editors.values()
                    if isinstance(editor, QLineEdit))
     assert built >= 10
+
+
+# --------------------------------------------------------------------------- #
+# review round (session L2)
+# --------------------------------------------------------------------------- #
+
+
+def _saturated(image) -> int:
+    """Pixels of a clearly coloured (not grey) shade in *image*."""
+    count = 0
+    for y in range(0, image.height(), 2):
+        for x in range(0, image.width(), 2):
+            colour = image.pixelColor(x, y)
+            if colour.alpha() > 0 and colour.hsvSaturationF() > 0.35 and colour.valueF() > 0.2:
+                count += 1
+    return count
+
+
+def test_other_answer_has_no_style_fill_open_or_closed(qtbot) -> None:
+    panel = make(qtbot, REVIEW, REVIEW_LINE)
+    toggle = panel.other_toggle
+    assert isinstance(toggle, DisclosureButton) and toggle.colour() == panel.colours().note
+    style = QStyleFactory.create("windows11") or QStyleFactory.create("Fusion")
+    toggle.setStyle(style)                         # Windows 11 fills a checked tool button with its accent
+    for checked in (False, True):
+        toggle.setChecked(checked)
+        assert _saturated(toggle.grab().toImage()) == 0, checked
+    assert not panel.other_box.isHidden() and toggle.arrowType() == Qt.ArrowType.DownArrow
+
+
+def test_focus_coming_from_outside_the_cards_brings_its_card_into_view(qtbot) -> None:
+    panel = make(qtbot, REVIEW, REVIEW_LINE, size=(700, 330))
+    scroll = panel.cards_scroll
+    qtbot.waitUntil(lambda: scroll.verticalScrollBar().maximum() > 0)
+    scroll.verticalScrollBar().setValue(0)
+    panel.other_toggle.setFocus()                                      # outside the cards
+    last = panel.row("Abort & clean")
+    last.button.setFocus()                                             # e.g. Shift+Tab from the free line
+
+    def shown(widget: QWidget) -> bool:
+        top = widget.mapTo(scroll.viewport(), QPoint(0, 0)).y()
+        return top >= 0 and top + widget.height() <= scroll.viewport().height()
+
+    assert shown(last.card)
+    scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+    first = panel.row("Refit with N")
+    panel.other_toggle.setFocus()
+    first.editors["n"].setFocus()
+    assert shown(first.editors["n"])
+    check = make(qtbot, SPACING, size=(700, 300))                      # focus() itself, the proposal scrolled away
+    check.cards_scroll.verticalScrollBar().setValue(check.cards_scroll.verticalScrollBar().maximum())
+    check.focus()
+    proposal = check.row("Keep the proposal").button
+    top = proposal.mapTo(check.cards_scroll.viewport(), QPoint(0, 0)).y()
+    assert 0 <= top < check.cards_scroll.viewport().height()
+
+
+LONG_PROPOSAL = "Use the measured spacing of the registered cloud"
+CLICK_ENTRY = parse_prompts({"schema": 1, "prompts": [
+    {"id": "s", "anchor": "spacing", "mode": "check",
+     "answers": [
+         {"label": LONG_PROPOSAL, "template": "", "terminal": True, "proposal": True},
+         {"label": "Edit", "template": "e", "terminal": True},
+         {"label": "Skip", "template": "k", "terminal": True}]}]}, source="p.json").entries[0]
+
+
+def test_the_enter_tag_keeps_one_width_whatever_it_reads(qtbot) -> None:
+    tag = make(qtbot, CLICK_ENTRY).row(LONG_PROPOSAL).button.proposed_tag
+    tag.setText(PROPOSED_TAG)
+    short = tag.sizeHint().width()
+    tag.setText(PROPOSED_ENTER_TAG)
+    assert tag.sizeHint().width() == short                             # the longer text's width, always
+    assert tag.frame().width() < tag.width() + 1                        # the frame goes round the text shown
+
+
+def settle() -> None:
+    """Let every posted layout run - nested layouts post one level at a
+    time (event processing, not a wait)."""
+    for _ in range(6):
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        QApplication.processEvents()
+
+
+@pytest.mark.parametrize("width", list(range(300, 1101, 50)))
+def test_the_enter_tag_never_moves_the_cards_under_a_click(qtbot, width) -> None:
+    """Pressing another title moves the focus, so the proposal's tag goes
+    from "proposed — Enter sends it" to "proposed": nothing may move before
+    the release (a real click lets the layout run in between)."""
+    panel = make(qtbot, CLICK_ENTRY, size=(width, 400))
+    panel.focus()
+    assert panel.tags(LONG_PROPOSAL) == (PROPOSED_ENTER_TAG,)
+    edit_button = panel.button("Edit")
+    settle()
+    top = edit_button.mapTo(panel, QPoint(0, 0)).y()
+    point = edit_button.mapToGlobal(edit_button.rect().center())
+    edit_button.setFocus(Qt.FocusReason.MouseFocusReason)              # what a real press does first
+    QApplication.sendEvent(edit_button, QMouseEvent(
+        QEvent.Type.MouseButtonPress, QPointF(edit_button.mapFromGlobal(point)), QPointF(point),
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+    qtbot.waitUntil(lambda: panel.tags(LONG_PROPOSAL) == (PROPOSED_TAG,))
+    settle()                                                           # the layout runs, as in a real click
+    assert edit_button.mapTo(panel, QPoint(0, 0)).y() == top
+    QApplication.sendEvent(edit_button, QMouseEvent(
+        QEvent.Type.MouseButtonRelease, QPointF(edit_button.mapFromGlobal(point)), QPointF(point),
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+    assert panel.chosen() == "Edit"
+
+
+def test_a_wheel_over_an_unfocused_list_is_left_to_the_cards_once(qtbot) -> None:
+    panel = make(qtbot, REVIEW, REVIEW_LINE, size=(700, 330))
+    combo = panel.editor("Adopt", "method")
+    bar = panel.cards_scroll.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 0)
+    before = bar.value()
+    event = QWheelEvent(QPointF(5, 5), QPointF(combo.mapToGlobal(QPoint(5, 5))), QPoint(0, 0), QPoint(0, -120),
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(combo, event)
+    # the list did not change and the guard did not scroll: the ignored event
+    # goes on to the cards' scroll area, which scrolls once (a real wheel)
+    assert combo.currentIndex() == -1 and bar.value() == before and not event.isAccepted()
+
+
+def test_at_its_narrowest_every_card_border_stays_in_view(qtbot) -> None:
+    """Three long-labelled fields make the cards the widest thing in the
+    panel; at the panel's narrowest the scroll bar must not cover them."""
+    long = "A long field label to make the card wide"
+    entry = parse_prompts({"schema": 1, "prompts": [
+        {"id": "w", "anchor": "wide", "mode": "decision",
+         "answers": [{"label": "Set three values", "template": "{a} {b} {c}", "terminal": True,
+                      "fields": [{"key": key, "label": long, "type": "int"} for key in "abc"]}]
+                    + [{"label": "Answer {0}".format(i), "template": str(i), "terminal": True} for i in range(8)]}]},
+        source="p.json").entries[0]
+    panel = make(qtbot, entry, size=(1800, 330))
+    scroll = panel.cards_scroll
+    assert scroll.widget().minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width() <= \
+        panel.minimumSizeHint().width()                                 # the cards set the panel's narrowest
+    panel.resize(panel.minimumSizeHint().width(), 330)
+    qtbot.waitUntil(lambda: scroll.verticalScrollBar().maximum() > 0 and scroll.verticalScrollBar().isVisible())
+    viewport = scroll.viewport()
+    for row in panel.rows:
+        right = row.card.mapTo(viewport, QPoint(row.card.width(), 0)).x()
+        assert right <= viewport.width(), (row.answer.label, right, viewport.width())
