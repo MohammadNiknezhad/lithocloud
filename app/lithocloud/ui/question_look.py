@@ -61,6 +61,7 @@ __all__ = [
     "TitleButton",
     "WILL_SEND",
     "YOUR_ANSWER",
+    "paint_hint",
     "paint_text",
     "question_colours",
 ]
@@ -91,6 +92,7 @@ class QuestionColours:
     """Every colour the question panel paints ("#RRGGBB")."""
 
     window: str          # the panel's background
+    base: str            # a box's background (the palette's)
     card: str            # a card's background
     text: str            # titles, field labels, the send bar's text, "Your answer"
     border: str          # a card's border, the send bar's frame, the stop line
@@ -111,6 +113,7 @@ class QuestionColours:
     send_off_text: str
     invalid_base: str    # an invalid field's box
     invalid_text: str
+    hint: str            # a box's hint ("whole number at least 2", "choose...")
 
     def text_pairs(self) -> list[tuple[str, str, str]]:
         """(what, text colour, background) for every text the panel draws."""
@@ -139,6 +142,8 @@ class QuestionColours:
             ("'Other answer...'", self.note, self.window),
             ("'Your answer' and the panel's lines", self.text, self.window),
             ("an invalid field", self.invalid_text, self.invalid_base),
+            ("a box's hint", self.hint, self.base),
+            ("a box's hint, invalid", self.hint, self.invalid_base),
         ]
 
 
@@ -167,6 +172,7 @@ def question_colours(pal: QPalette) -> QuestionColours:
     invalid_base = brand.mix(base, brand.ETS_RED, 0.18)
     return QuestionColours(
         window=window,
+        base=base,
         card=card,
         text=brand.readable(ink, on_cards + [window, bar_bg]),
         border=brand.mix(window, ink, 0.32),
@@ -187,7 +193,17 @@ def question_colours(pal: QPalette) -> QuestionColours:
         send_off_text=brand.readable(brand.mix(ink, window, 0.45), send_off_bg),
         invalid_base=invalid_base,
         invalid_text=brand.readable(base_ink, invalid_base),
+        # Qt draws a hint in the text colour half transparent - about 4 : 1
+        hint=brand.readable(brand.mix(base_ink, base, 0.42), [base, invalid_base]),
     )
+
+
+def paint_hint(widget: QWidget, colour: str) -> None:
+    """*widget*'s hint colour (PlaceholderText) in every colour group."""
+    pal = widget.palette()
+    for group in _GROUPS:
+        pal.setColor(group, QPalette.ColorRole.PlaceholderText, QColor(colour))
+    widget.setPalette(pal)
 
 
 def paint_text(widget: QWidget, colour: str) -> None:

@@ -152,6 +152,21 @@ def test_the_panel_paints_with_its_colours(qtbot, theme) -> None:
         assert panel.stop_heading.palette().color(group, QPalette.ColorRole.WindowText).name().upper() == colours.stop
     bar = panel.send_bar
     assert bar.colours() == colours and colours.send_fill in panel.send_button.styleSheet()
+    for editor in (panel.editor("Refit with N", "n"), panel.other_edit):   # the boxes' hints read too
+        for group in GROUPS:
+            assert editor.palette().color(group, QPalette.ColorRole.PlaceholderText).name().upper() == colours.hint
+
+
+@pytest.mark.parametrize("theme", ["light (Windows 11)", "dark (Windows 11)"])
+def test_the_v10_line_paints_its_label_and_hint(qtbot, theme) -> None:
+    host = themed(qtbot, theme)
+    line = LineAnswerArea(host)
+    host.layout().addWidget(line)
+    host.show()
+    colours = question_colours(make_palette(THEMES[theme]))
+    assert line.label.palette().color(QPalette.ColorRole.WindowText).name().upper() == colours.text
+    assert line.edit.palette().color(QPalette.ColorRole.PlaceholderText).name().upper() == colours.hint
+    assert line.send_bar.colours() == colours
 
 
 @pytest.mark.parametrize("theme", ["light (Windows 11)", "dark (Windows 11)"])

@@ -82,6 +82,7 @@ from .question_look import (
     Rule,
     SendBar,
     TitleButton,
+    paint_hint,
     paint_text,
     question_colours,
 )
@@ -323,6 +324,7 @@ class _AnswerRow:
         paint_text(self.reason_label, colours.reason)
         for key, editor in self.editors.items():
             editor.setPalette(QPalette())       # inherit the window's again ...
+            paint_hint(editor, colours.hint)    # (its hint readable on its box)
             self.palettes[key] = QPalette(editor.palette())   # ... and keep it as the field's own
 
 
@@ -662,6 +664,7 @@ class AnswerPanel(QWidget):
                 self.stop_rule.set_colour(colours.border)
                 paint_text(self.stop_heading, colours.stop)
             if self.other_toggle is not None:
+                paint_hint(self.other_edit, colours.hint)
                 paint_text(self.other_toggle, colours.note)
                 pal = self.other_toggle.palette()
                 for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):

@@ -67,7 +67,7 @@ from lithocloud.core.prompt_reader import Question
 from .evidence_area import EvidenceArea, EvidenceContext
 from .job_runner import one_line_answer
 from .prompt_panel import AnswerPanel, shown_text
-from .question_look import YOUR_ANSWER, SendBar, paint_text, question_colours
+from .question_look import YOUR_ANSWER, SendBar, paint_hint, paint_text, question_colours
 
 __all__ = ["CONTEXT_TAB", "LineAnswerArea", "QuestionView"]
 
@@ -122,13 +122,18 @@ class LineAnswerArea(QWidget):
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
         if event.type() == QEvent.Type.PaletteChange:
-            # its own palette: the bar, a child, hears of the change after it
-            paint_text(self.label, question_colours(self.palette()).text)
+            self._colour()
         super().changeEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt override
-        paint_text(self.label, question_colours(self.palette()).text)
+        self._colour()
         super().showEvent(event)
+
+    def _colour(self) -> None:
+        # its own palette: the bar, a child, hears of a change after it
+        colours = question_colours(self.palette())
+        paint_text(self.label, colours.text)
+        paint_hint(self.edit, colours.hint)
 
     def _show_preview(self) -> None:
         """What Send sends - the line as typed; a line that holds a break
