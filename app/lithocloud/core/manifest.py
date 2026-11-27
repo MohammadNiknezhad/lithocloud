@@ -34,6 +34,12 @@ in ``docs/examples/``::
                                       # engine folder - the action runs
                                       # DRIVEN over pipes (amendment A6,
                                       # 2026-11-26; core/prompts.py)
+        live_outputs: {file, poll_ms?}
+                                      # optional, actions with outputs only:
+                                      # the file a running engine keeps of
+                                      # the results written so far - listed
+                                      # live, never registered (amendment
+                                      # A14, 2026-11-27; core/live_outputs.py)
     run:
       command: str          # template; see FIXED_PLACEHOLDERS
       cwd: str              # relative to the engine folder
@@ -50,6 +56,7 @@ from typing import Any, Mapping, Sequence, Union
 import jsonschema
 import yaml
 
+from .live_outputs import LiveOutputsError, LiveOutputsSpec
 from .progress import ProgressError, ProgressSpec
 
 __all__ = [
@@ -202,6 +209,10 @@ ENGINE_SCHEMA: dict[str, Any] = {
                     # relative to the engine folder; its contents are
                     # core/prompts.py's (read when the action runs driven).
                     "prompts": {"type": "string", "minLength": 1},
+                    # A14 (2026-11-27): the live file of a running engine;
+                    # its rules are in core/live_outputs.py, which names the
+                    # key in each refusal.
+                    "live_outputs": {"type": "object"},
                 },
             },
         },
@@ -308,10 +319,14 @@ class Action:
     #: A6: the prompts file (relative to the engine folder) of an interactive
     #: action that runs DRIVEN over pipes, or None - a console window, as before
     prompts: str | None = None
+    #: A14: the live file a running engine keeps of the results written so far,
+    #: or None - results are listed only once the run has registered them
+    live_outputs: LiveOutputsSpec | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "Action":
-        """Raises :class:`ProgressError` for a bad ``progress:`` block
+        """Raises :class:`ProgressError` for a bad ``progress:`` block and
+        :class:`LiveOutputsError` for a bad ``live_outputs:`` block
         (load_manifest names the file and the action)."""
         return cls(
             id=data["id"],
@@ -328,6 +343,9 @@ class Action:
             preflight=data.get("preflight"),
             import_config=data.get("import_config"),
             prompts=data.get("prompts"),
+            live_outputs=(
+                LiveOutputsSpec.from_dict(data["live_outputs"]) if "live_outputs" in data else None
+            ),
         )
 
     def input(self, key: str) -> IOSpec:
@@ -482,6 +500,10 @@ def load_manifest(path: PathLike) -> Engine:
             raise ManifestError(
                 "{0}: action {1!r}: progress: {2}".format(path, item.get("id"), exc)
             ) from exc
+        except LiveOutputsError as exc:
+            raise ManifestError(
+                "{0}: action {1!r}: live_outputs: {2}".format(path, item.get("id"), exc)
+            ) from exc
 
     engine = Engine(
         id=raw["id"],
@@ -631,6 +653,12 @@ def _check_semantics(engine: Engine, path: Path) -> None:
 
         _check_action_commands(action, prefix)
         _check_action_prompts(action, prefix)
+        if action.live_outputs is not None and not action.outputs:
+            # A14: a live result is one of the action's outputs, listed early
+            raise ManifestError(
+                prefix + "action {0!r}: live_outputs: the action declares no outputs - a live "
+                "result is one of its declared outputs".format(action.id)
+            )
 
     _check_command_template(engine, prefix)
 

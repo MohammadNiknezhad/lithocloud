@@ -21,6 +21,8 @@ engine_check the engine's check before a run and its reader of a config file:
 prompts    the prompts file of a driven action (A6)
 prompt_panel the panel keys of a prompts entry and their rules (A7)
 evidence   a panel's evidence: glob tabs and the command's evidence.json (A7)
+live_outputs the live file of a running engine: its block, the reader of the
+           results written so far, the runs that did not finish (A14)
 """
 
 from .artifacts import (
@@ -112,6 +114,16 @@ from .prompts import (
     PromptSpec,
     load_prompts,
     parse_prompts,
+)
+from .live_outputs import (
+    LiveFile,
+    LiveOutputsError,
+    LiveOutputsReader,
+    LiveOutputsSpec,
+    LiveResult,
+    LiveRun,
+    incomplete_runs,
+    run_status_word,
 )
 from .progress import (
     PROGRESS_SLOTS,
@@ -229,6 +241,15 @@ __all__ = [
     "ProgressSpec",
     "find_progress_file",
     "read_snapshot",
+    # live results (A14)
+    "LiveFile",
+    "LiveOutputsError",
+    "LiveOutputsReader",
+    "LiveOutputsSpec",
+    "LiveResult",
+    "LiveRun",
+    "incomplete_runs",
+    "run_status_word",
     # prompts (A6)
     "PROMPT_MODES",
     "PROMPTS_SCHEMA_VERSION",
