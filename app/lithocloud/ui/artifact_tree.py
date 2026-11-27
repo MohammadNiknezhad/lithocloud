@@ -198,33 +198,43 @@ class ArtifactTree(QWidget):
     def update_live_run(self, run: LiveRun) -> None:
         """A14: one live run's new reading. Only its row changes - in place
         when its results are the same ones, else its children are laid out
-        again with the selection and the scroll position kept; a run not
-        listed yet is added (the first reading of a job)."""
+        again (a heading the operator closed stays closed; the current row
+        and the place in the list are kept); a run not listed yet is put in
+        as the first row, every other row untouched (the first reading of a
+        job)."""
         known = [index for index, item in enumerate(self._live_runs) if item.run_name == run.run_name]
         if known:
             self._live_runs[known[0]] = run
         else:
             self._live_runs.insert(0, run)
         item = self.run_item(run.run_name)
-        if item is None or item.data(0, _LIVE_ROLE) is None:
-            self._rebuild(keep_scroll=True)
+        if item is not None and item.data(0, _LIVE_ROLE) is None:
+            self._rebuild(keep_scroll=True)     # a registered run of that name - never a running job's
             return
         self._rebuilding = True
         try:
+            if item is None:
+                self._insert_live_row(run)
+                return
             item.setText(0, self._live_title(run))
             item.setToolTip(0, plain_tooltip(live_run_tooltip(run)))
             entries = self._live_entries(run)
             if item.data(0, _LAYOUT_ROLE) == self._layout(entries):
                 self._refresh_live_items(item, run, {e.artifact.artifact_id: e for e in entries})
             else:
-                selected = self.selected_artifact()
-                inside = self._tree.currentItem() is not None and self._inside(self._tree.currentItem(), item)
+                current = self._tree.currentItem()
+                current_key = self._item_key(current) if current is not None and self._inside(current, item) else None
+                closed = {item.child(index).text(0) for index in range(item.childCount())
+                          if item.child(index).childCount() and not item.child(index).isExpanded()}
                 scroll = self._scroll_position()
                 while item.childCount():
                     item.removeChild(item.child(0))
                 self._fill_live(item, run, entries)
-                if inside and selected is not None:
-                    found = self.item_for(selected.artifact_id)
+                for index in range(item.childCount()):
+                    if item.child(index).text(0) in closed:
+                        item.child(index).setExpanded(False)
+                if current_key is not None:
+                    found = self._item_by_key(current_key)
                     self._tree.setCurrentItem(found if found is not None and self._shown(found) else item)
                 self._restore_scroll(scroll)
         finally:
@@ -305,9 +315,7 @@ class ArtifactTree(QWidget):
             for index, row in enumerate(rows):
                 if isinstance(row, LiveRun):
                     name = row.run_name
-                    run_item = QTreeWidgetItem([self._live_title(row)])
-                    run_item.setToolTip(0, plain_tooltip(live_run_tooltip(row)))
-                    run_item.setData(0, _LIVE_ROLE, name)
+                    run_item = self._new_live_row(row)
                 else:
                     name = row.run_name
                     run_item = QTreeWidgetItem([name])
@@ -348,6 +356,31 @@ class ArtifactTree(QWidget):
     @staticmethod
     def _live_title(run: LiveRun) -> str:
         return run.run_name + (RUNNING_SUFFIX if run.status == "running" else INCOMPLETE_SUFFIX)
+
+    def _new_live_row(self, run: LiveRun) -> QTreeWidgetItem:
+        run_item = QTreeWidgetItem([self._live_title(run)])
+        run_item.setToolTip(0, plain_tooltip(live_run_tooltip(run)))
+        run_item.setData(0, _LIVE_ROLE, run.run_name)
+        run_item.setData(0, _RUN_ROLE, run.run_name)
+        run_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        return run_item
+
+    def _insert_live_row(self, run: LiveRun) -> None:
+        """The running run's first row, put in at the top: nothing else in
+        the list is touched - its headings, its current row, the operator's
+        place. Opened as a new newest run is (A9), unless closed before."""
+        scroll = self._scroll_position()
+        name = run.run_name
+        run_item = self._new_live_row(run)
+        self._tree.insertTopLevelItem(0, run_item)
+        self._fill_live(run_item, run, self._live_entries(run))
+        known = self._known_runs if self._known_runs is not None else set()
+        fresh = name not in known
+        run_item.setExpanded(name in self._expanded_runs or fresh)
+        if fresh:
+            self._expanded_runs.add(name)
+        self._known_runs = known | {name}
+        self._restore_scroll(scroll)
 
     def _live_entries(self, run: LiveRun) -> list[ResultEntry]:
         """The run's results as entries, grouped and ordered as A9's."""

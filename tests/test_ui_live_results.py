@@ -36,6 +36,8 @@ from lithocloud.ui.live_results import (
     NOT_REGISTERED_YET,
     NO_RESULT_YET,
     RUNNING_SUFFIX,
+    in_progress_text,
+    not_finished_text,
 )
 from lithocloud.ui.main_window import MainWindow
 
@@ -296,6 +298,60 @@ def test_a_closed_running_run_stays_closed(qtbot, window) -> None:
     window.live.shutdown()
 
 
+def test_the_first_reading_leaves_every_other_row_alone(qtbot, tmp_path) -> None:
+    win = make_window(qtbot, tmp_path, before=lambda workspace: registered_run(
+        workspace, "2026-11-20_0800_demo_run", "2026-11-20T08:00:00Z"))
+    tree = win.tree.tree_widget()
+    heading = win.tree.run_item("2026-11-20_0800_demo_run").child(0)
+    assert heading.text(0) == "Key results" and heading.isExpanded()
+    heading.setExpanded(False)                                           # the operator closes a heading
+    tree.setCurrentItem(heading)
+    job = live_job(win)
+    win.live.start(job)                                                  # the running run comes in on top
+    assert rows(win) == [job.run_dir.name + RUNNING_SUFFIX, "2026-11-20_0800_demo_run"]
+    assert win.tree.run_item("2026-11-20_0800_demo_run").child(0) is heading    # the same row, untouched
+    assert not heading.isExpanded() and tree.currentItem() is heading
+    win.live.shutdown()
+
+
+def test_a_heading_closed_in_the_running_run_stays_closed(qtbot, window) -> None:
+    job = live_job(window)
+    name = job.run_dir.name
+    window.live.start(job)
+    png(job.run_dir / "figure.png", "red")
+    publish(job.run_dir, {"figure": ["figure.png"]})
+    window.live.poll_now()
+    window.live.poll_now()
+    key_heading = window.tree.run_item(name).child(0)
+    assert key_heading.text(0) == "Key results"
+    key_heading.setExpanded(False)
+    window.tree.tree_widget().setCurrentItem(key_heading)
+    (job.run_dir / "table.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    publish(job.run_dir, {"figure": ["figure.png"], "table": ["table.csv"]})
+    window.live.poll_now()
+    window.live.poll_now()                                               # a new result: its rows laid out again
+    run = window.tree.run_item(name)
+    assert [run.child(i).text(0) for i in range(run.childCount())] == ["Key results", "Other results"]
+    assert not run.child(0).isExpanded() and run.child(1).isExpanded()
+    current = window.tree.tree_widget().currentItem()
+    assert current is not None and current.text(0) == "Key results" and current.parent() is run
+    window.live.shutdown()
+
+
+def test_the_fixed_texts_are_the_spec_words() -> None:
+    """Spec 1.9, word for word (the other tests use the constants)."""
+    assert RUNNING_SUFFIX == "  ·  running" and INCOMPLETE_SUFFIX == "  ·  incomplete"
+    assert NO_RESULT_YET == "no result yet"
+    assert NOT_REGISTERED_YET == "run in progress — not registered yet"
+    assert re.fullmatch(r"Run in progress — this result can still change\. Updated \d\d:\d\d:\d\d\.",
+                        in_progress_text(1_800_000_000.0))
+    assert BEING_WRITTEN_TEXT == "being written — it opens when the engine has finished writing it"
+    for ending in ("failed", "cancelled", "interrupted"):
+        assert not_finished_text(ending) == (
+            "This run did not finish ({0}). The result is incomplete and is not registered: "
+            "it cannot be used as an input.".format(ending))
+
+
 # --------------------------------------------------------------------------- #
 # The Results tab
 # --------------------------------------------------------------------------- #
@@ -338,6 +394,29 @@ def test_the_results_tab_opens_a_live_result_and_follows_it(qtbot, window) -> No
                     and viewer.view.scene().items()[0].pixmap().toImage().pixelColor(0, 0) == QColor("blue"),
                     timeout=TIMEOUT_MS)
     assert viewer.view.scale_factor() == pytest.approx(zoom) and not viewer.view.fit_mode()
+    window.live.shutdown()
+
+
+def test_the_file_shown_stays_selected_when_files_come_in_before_it(qtbot, window) -> None:
+    job = live_job(window)
+    name = job.run_dir.name
+    window.live.start(job)
+    png(job.run_dir / "a.png", "red")
+    png(job.run_dir / "b.png", "green")
+    publish(job.run_dir, {"figure": ["a.png", "b.png"]})
+    window.live.poll_now()
+    window.live.poll_now()
+    window.tree.artifact_activated.emit(window.tree.item_for(name + "__figure").data(0, _ROLE))
+    view = window.results_view
+    view.select_file(1)                                                  # the operator looks at b.png
+    assert view.current_file() == (job.run_dir / "b.png").resolve()
+    png(job.run_dir / "new.png", "blue")
+    publish(job.run_dir, {"figure": ["new.png", "a.png", "b.png"]})
+    window.live.poll_now()
+    window.live.poll_now()
+    assert view.file_names() == ["new.png", "a.png", "b.png"]
+    assert view.current_file() == (job.run_dir / "b.png").resolve()     # by the file, not by its row
+    qtbot.waitUntil(lambda: not view.file_viewer.is_busy(), timeout=TIMEOUT_MS)
     window.live.shutdown()
 
 
