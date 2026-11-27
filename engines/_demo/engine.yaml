@@ -8,8 +8,9 @@
 # (A10, 2026-11-25) record rows and number tuples; (A11, 2026-11-25) the
 # engine's own check before a run, the config view and an import; (A6,
 # 2026-11-26) driven mode - questions answered in the studio; (A7) the prompt
-# panel: typed answers, check and decision layouts, evidence - with zero
-# science logic.
+# panel: typed answers, check and decision layouts, evidence; (A14,
+# 2026-11-27) live results - a live file kept up to date while the run goes
+# on - with zero science logic.
 id: demo
 name: Demo Engine (dev only)
 version: 0.1.0
@@ -171,6 +172,33 @@ actions:
     # file; the other demo actions declare neither, and Run starts them at once
     preflight: "{python} demo_engine.py preflight --params {params_file} --out {run_dir}"
     import_config: "{python} demo_engine.py import --json {json_file} --out {run_dir}"
+  - id: live
+    label: Write results as it goes (A14)
+    description: >
+      Writes a figure, then a table, then rewrites the figure, pausing
+      between them and keeping outputs.live.json up to date, so its results
+      can be opened in the Results tab while the run goes on (A14). 'How it
+      ends' = Failure ends the run with exit code 1: its results stay listed
+      as incomplete and are never registered.
+    interactive: false
+    outputs:
+      - key: figure
+        type: figure
+        label: Live figure
+        caption: >
+          Drawn first and drawn again near the end of the run, at the same
+          size - a zoom set while the run goes on is kept when it is read again.
+        first: true
+      - key: table
+        type: table
+        label: Live table
+        caption: One row per bar of the figure, written in the middle of the run.
+    params: params_live.json
+    # A14 (2026-11-27): the file this action keeps of the results written so
+    # far; the other demo actions declare no block.
+    live_outputs:
+      file: outputs.live.json
+      poll_ms: 1000
 run:
   # --previous={...} (embedded style) so an omitted optional input leaves no
   # dangling flag: the engine receives --previous= and treats empty as absent.

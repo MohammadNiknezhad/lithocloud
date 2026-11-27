@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "fields": [
+    {
+      "key": "pause_s",
+      "label": "Pause between steps (s)",
+      "type": "float",
+      "default": 4.0,
+      "min": 0.0,
+      "max": 60.0,
+      "help": "How long the engine waits after each file it writes, so the results can be opened while the run goes on."
+    },
+    {
+      "key": "end",
+      "label": "How it ends",
+      "type": "choice",
+      "default": "ok",
+      "choices": ["ok", "fail"],
+      "choice_labels": ["Success", "Failure"],
+      "help": "Failure ends the run with exit code 1: its results stay listed as incomplete and are never registered."
+    }
+  ]
+}

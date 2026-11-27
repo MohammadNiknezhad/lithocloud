@@ -6,8 +6,9 @@ action writes one file of each kind the Results view shows (A9); 'progress'
 writes a progress file (A8); 'fields' echoes record rows and number tuples
 (A10); 'check' runs like 'run' after the engine's own check, whose
 'preflight' and 'import' commands are here too (A11); 'ask' asks four
-questions a driven run answers in the studio (A6). Stdlib only: this file
-must run under any Python the studio hands it.
+questions a driven run answers in the studio (A6); 'live' keeps a live file
+of the results written so far (A14). Stdlib only: this file must run under
+any Python the studio hands it.
 
 Called by the studio as (see engine.yaml):
 
@@ -457,6 +458,55 @@ def action_progress(run_dir: Path, params: dict, previous: str) -> int:
     return 0
 
 
+LIVE_FILE = "outputs.live.json"
+
+
+def write_live(run_dir: Path, mapping: dict) -> None:
+    """A14: the live file - the results written so far, in outputs.json's
+    shape - written whole and replaced in one step."""
+    temporary = run_dir / (LIVE_FILE + ".tmp")
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(mapping, handle, indent=2)
+    os.replace(temporary, run_dir / LIVE_FILE)
+
+
+def action_live(run_dir: Path, params: dict, previous: str) -> int:
+    """A14: a figure, then a table, then the figure drawn again (same
+    size), with pauses, the live file kept up to date; 'end' = 'fail' ends
+    with exit code 1 and no outputs.json."""
+    pause = max(0.0, float(params.get("pause_s", 4.0)))
+    bars = [3, 7, 4, 8, 5]
+    live: dict = {}
+
+    write_png(run_dir / "figure.png", 320, 200, bars_pixel(bars, 320, 200))
+    live["figure"] = ["figure.png"]
+    write_live(run_dir, live)
+    print("demo (live): figure written", flush=True)
+    time.sleep(pause)
+
+    with open(run_dir / "table.csv", "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("bar,height\n")
+        for index, value in enumerate(bars, 1):
+            handle.write("{0},{1}\n".format(index, value))
+    live["table"] = ["table.csv"]
+    write_live(run_dir, live)
+    print("demo (live): table written", flush=True)
+    time.sleep(pause)
+
+    write_png(run_dir / "figure.png", 320, 200, bars_pixel(list(reversed(bars)), 320, 200))
+    write_live(run_dir, live)
+    print("demo (live): figure drawn again", flush=True)
+    time.sleep(pause)
+
+    if params.get("end") == "fail":
+        print("demo (live): ending with a failure, as asked ('How it ends' = Failure)", file=sys.stderr,
+              flush=True)
+        return 1
+    write_outputs(run_dir, live)
+    print("demo (live): finished", flush=True)
+    return 0
+
+
 def action_fields(run_dir: Path, params: dict, previous: str) -> int:
     """A10: echo the record rows and the number tuples as received."""
     received = {key: params.get(key) for key in ("sets", "point", "face")}
@@ -556,7 +606,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
-        choices=["run", "ask", "results", "progress", "fields", "check", "preflight", "import", "evidence"],
+        choices=["run", "ask", "results", "progress", "fields", "check", "preflight", "import", "evidence",
+                 "live"],
     )
     parser.add_argument("--params", default="")
     parser.add_argument("--json", default="")
@@ -584,6 +635,8 @@ def main(argv: list[str] | None = None) -> int:
         return action_progress(run_dir, params, args.previous)
     if args.action == "fields":
         return action_fields(run_dir, params, args.previous)
+    if args.action == "live":
+        return action_live(run_dir, params, args.previous)
     return action_ask(run_dir, params, args.previous)
 
 
