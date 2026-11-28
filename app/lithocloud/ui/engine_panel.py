@@ -24,6 +24,20 @@ run then starts exactly as before, with the values that were checked.
 read-only, with Export (``ui/config_view.py``). "Import..." hands a file to
 the engine's ``import_config`` command and applies the values it returns as
 a whole new form, like a preset - or shows its refusal, changing nothing.
+
+User presets (amendment A12, 2026-11-27; docs/specs/shell-user-presets.md):
+in the Preset row, "Save as preset…" keeps the whole form (every field,
+hidden ones included) under a name the operator chooses, in
+``<workspace>/presets/<engine>/<action>.json`` (``core.user_presets``);
+the list shows the engine's presets, a separator, then the user presets by
+name - one that no longer fits greyed, its reasons in the tooltip, never
+chosen, never disabling Run; "Delete…" removes one. A chosen user preset
+applies all its values; its base engine preset stays the one in effect:
+:meth:`EnginePanel.current_preset` names it, so params.json, the
+pre-flight, the import, the evidence command, the run folder and
+visible_when get exactly what they get for that engine preset. Only the
+run manifest and the form state name the user preset
+(:meth:`EnginePanel.current_user_preset`).
 """
 
 from __future__ import annotations
@@ -65,16 +79,27 @@ from lithocloud.core import (
     PreflightResult,
     PresetSpec,
     PresetsError,
+    UserPreset,
+    UserPresetFile,
+    UserPresetsError,
     action_key,
     artifact_entry,
+    delete_user_preset,
     entry_target,
     file_entry,
     load_params,
     load_presets,
+    name_problem,
+    new_user_preset,
+    preset_values,
     purge_stale_check_dirs,
+    read_user_presets,
     restore_preset,
     restore_values,
+    save_user_preset,
     usable_input_entries,
+    user_preset_line,
+    user_presets_path,
 )
 
 from .check_dialogs import BusyLine, PreflightDialog, TextsDialog
@@ -86,6 +111,16 @@ from .job_runner import JobRequest
 from . import palette
 from .elided_label import ElidedLabel
 from .param_form import ParamForm
+from .preset_dialogs import DeletePresetDialog, SavePresetDialog, not_fitting_tip
+
+#: Amendment A12 (2026-11-27): the user presets' buttons in the Preset row
+SAVE_AS_PRESET = "Save as preset…"
+DELETE_PRESET = "Delete…"
+#: the combo item role holding a user preset's name (an engine preset's item
+#: holds its name as the item data, as since A4; a user preset's item none)
+USER_PRESET_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+#: the tooltip of the two buttons without a project to keep presets in
+NO_PROJECT_TIP = "Open a project: your presets are kept in it."
 
 #: Amendment A13 (2026-11-24): the line beside Run when a required field is
 #: empty - at most this many labels, then "+ n more"
@@ -583,6 +618,22 @@ class EnginePanel(QWidget):
         self._preset_status: QLabel | None = None
         self._preset_warning: QLabel | None = None
         self._preset_modified = False
+        # -- user presets (amendment A12) -------------------------------------
+        #: the engine preset in effect: the chosen one, or the chosen user
+        #: preset's base - what every engine side receives
+        self._base_preset: str | None = None
+        #: the chosen user preset (None while an engine preset is chosen)
+        self._user_preset: UserPreset | None = None
+        #: the action's user presets file as read (None without a project)
+        self._user_file: UserPresetFile | None = None
+        self._preset_engine: Engine | None = None
+        self._user_note: QLabel | None = None
+        self._save_preset_button: QPushButton | None = None
+        self._delete_preset_button: QPushButton | None = None
+        self._save_dialog: SavePresetDialog | None = None
+        self._delete_dialog: DeletePresetDialog | None = None
+        #: the problems of user presets files already logged (once each)
+        self._logged_user_problems: set[str] = set()
         # -- the engine's own commands (amendment A11) -------------------------
         #: the project's workspace (scratch folders go in it) and the python a
         #: command runs with - both bound by the main window
@@ -772,9 +823,15 @@ class EnginePanel(QWidget):
         notes, self._import_dialog = self._import_dialog, None
         if notes is not None:
             notes.reject()
+        for preset_dialog in (self._save_dialog, self._delete_dialog):
+            if preset_dialog is not None:
+                preset_dialog.reject()           # A12: nothing is saved or deleted
 
     def _flow_active(self) -> bool:
-        return self._command is not None or self._preflight_dialog is not None
+        # A12: a user preset's dialog counts too - the form it is about
+        # stays as it is until the dialog is over
+        return (self._command is not None or self._preflight_dialog is not None
+                or self._save_dialog is not None or self._delete_dialog is not None)
 
     def _end_flow(self) -> None:
         """A command or its dialog is over: a refresh held back runs now,
@@ -981,11 +1038,10 @@ class EnginePanel(QWidget):
             )
             return
         # a full replacement, like choosing a preset; the preset row reads
-        # "<name> (modified)"
+        # "<name> (modified)" - a chosen user preset stays chosen (A12)
         self._form.set_values(dict(result.values))
-        preset = self.current_preset()
-        if preset is not None:
-            self._show_preset_status(preset[0], True)
+        if self.current_preset() is not None:
+            self._show_preset_status(True)
         self._set_note(0)
         self._status.setText("Imported {0}.".format(name))
         if result.notes:
@@ -1127,6 +1183,7 @@ class EnginePanel(QWidget):
             inputs=old.inputs,
             preset=preset[0] if preset else None,
             preset_modified=preset[1] if preset else False,
+            preset_user=self.current_user_preset(),
         )
         dialog.set_busy(True)
         self._start_command(
@@ -1156,13 +1213,18 @@ class EnginePanel(QWidget):
         self._remember_shown(persist=True)
 
     def reset_form(self) -> None:
-        """'Reset to preset' / 'Reset form': the chosen preset's values (the
+        """'Reset to preset' / 'Reset form': the chosen preset's values - an
+        engine preset's, or a user preset's (A12) - (the
         params defaults for an action without presets) again, "(modified)"
         cleared. Input slots are not touched."""
         if self._form is None:
             return
         if self._presets is not None and self._preset_combo is not None:
-            self._apply_preset(str(self._preset_combo.currentData()))
+            if self._user_preset is not None:
+                self._apply_user_preset(self._user_preset)     # A12: the chosen user preset
+            else:
+                self._apply_preset(self._chosen_engine_preset())
+            self._select_current_preset()
         else:
             self._form.reset_to_defaults()
         self._set_note(0)
@@ -1321,6 +1383,8 @@ class EnginePanel(QWidget):
         self._presets_broken = False
         self._preset_combo = self._preset_status = self._preset_warning = None
         self._preset_modified = False
+        self._base_preset = self._user_preset = self._user_file = self._preset_engine = None
+        self._user_note = self._save_preset_button = self._delete_preset_button = None
         self._state_note = self._reset_button = None
         self._note_text = ""
         if not same:
@@ -1491,6 +1555,7 @@ class EnginePanel(QWidget):
             preset_modified=preset[1] if preset else False,
             values=self._form.raw_values() if self._form is not None else {},
             inputs=inputs,
+            preset_user=self.current_user_preset(),
         )
 
     def _remember_shown(self, *, persist: bool) -> None:
@@ -1533,13 +1598,33 @@ class EnginePanel(QWidget):
                 base = None
                 name = None
                 as_preset = None
+                user: "UserPreset | None" = None
+                user_lost = False
                 if self._presets is not None and self._preset_combo is not None:
                     name, lost = restore_preset(
                         self._presets.names, self._presets.default, state.preset
                     )
                     dropped += lost
-                    base = self._form.spec.validate(dict(self._presets.get(name).values))
-                    self._preset_combo.setCurrentIndex(self._presets.names.index(name))
+                    if state.preset_user is not None:
+                        # A12: the chosen user preset - gone or no longer
+                        # fitting, its base engine preset with the remembered
+                        # values and "(modified)", counted in the note
+                        found = self._user_file.get(state.preset_user) if self._user_file is not None else None
+                        # its base must still be the remembered one: another
+                        # studio may have replaced it on another engine preset,
+                        # which must never switch the engine preset by itself
+                        # (review V13-1)
+                        if found is not None and found.usable and found.based_on == name:
+                            user = found
+                        else:
+                            user_lost = True
+                            dropped += 1
+                    self._user_preset, self._base_preset = user, name
+                    if user is not None:
+                        base = preset_values(user, self._form.spec, self._presets)
+                    else:
+                        base = self._form.spec.validate(dict(self._presets.get(name).values))
+                    self._select_current_preset()
                     self._form.set_preset_name(name)
                     # the preset as the widgets hold it (a spin box rounds), to
                     # tell below whether the restored form still is the preset
@@ -1555,8 +1640,9 @@ class EnginePanel(QWidget):
                     # since): a run must never be recorded as an unmodified
                     # preset with other values
                     differs = self._form.raw_values() != as_preset
-                    seen = state.preset_modified and name == state.preset
-                    self._show_preset_status(name, seen or differs)
+                    seen = (state.preset_modified and name == state.preset
+                            and (user.name if user is not None else None) == state.preset_user)
+                    self._show_preset_status(seen or differs or user_lost)
             for key, picker in self._pickers.items():
                 if live_inputs is not None and key not in self._pending_inputs:
                     value = _refreshed(picker, live_inputs.get(key))
@@ -1654,6 +1740,8 @@ class EnginePanel(QWidget):
             self._presets_broken = True
             return
         self._presets = presets
+        self._preset_engine = engine
+        self._base_preset = presets.default
 
         host = QWidget(self._detail_host)
         column = QVBoxLayout(host)
@@ -1661,19 +1749,26 @@ class EnginePanel(QWidget):
         row = QHBoxLayout()
         row.addWidget(QLabel("Preset", host))
         combo = QComboBox(host)
-        for preset in presets:
-            combo.addItem(preset.label, userData=preset.name)
-            combo.setItemData(combo.count() - 1, preset.name, Qt.ItemDataRole.ToolTipRole)
-        combo.setCurrentIndex(presets.names.index(presets.default))
+        self._preset_combo = combo
         row.addWidget(combo, stretch=1)
         status = QLabel("", host)
         status.setObjectName("presetStatus")
+        status.setTextFormat(Qt.TextFormat.PlainText)   # A12: a user preset's name is free text
         row.addWidget(status)
         column.addLayout(row)
         # A5: 'Reset to preset', right-aligned on its own line under the row -
         # in the row itself it would widen a narrow panel into a horizontal
-        # scrollbar (the layout policy of 2026-11-09 forbids that)
+        # scrollbar (the layout policy of 2026-11-09 forbids that). A12: the
+        # user presets' two buttons on the same line, to its left
         tools = QHBoxLayout()
+        save = QPushButton(SAVE_AS_PRESET, host)
+        save.setObjectName("presetSave")
+        save.clicked.connect(self.save_as_preset)
+        delete = QPushButton(DELETE_PRESET, host)
+        delete.setObjectName("presetDelete")
+        delete.clicked.connect(self.delete_preset)
+        tools.addWidget(save)
+        tools.addWidget(delete)
         tools.addStretch(1)
         tools.addWidget(self._make_reset_button("Reset to preset", host))
         column.addLayout(tools)
@@ -1683,9 +1778,20 @@ class EnginePanel(QWidget):
         warning.setStyleSheet("color: #9a6700;")   # amber: a caution, not an error
         warning.setVisible(False)
         column.addWidget(warning)
+        # A12: the grey line of a chosen user preset
+        note = QLabel("", host)
+        note.setObjectName("userPresetNote")
+        note.setWordWrap(True)
+        note.setTextFormat(Qt.TextFormat.PlainText)     # a name is free text
+        note.setStyleSheet("color: {0};".format(palette.TAGLINE_GREY))
+        note.setVisible(False)
+        column.addWidget(note)
         self._detail_layout.addWidget(host)
 
-        self._preset_combo, self._preset_status, self._preset_warning = combo, status, warning
+        self._preset_status, self._preset_warning, self._user_note = status, warning, note
+        self._save_preset_button, self._delete_preset_button = save, delete
+        self._user_file = self._read_user_presets(engine, action, spec)
+        self._fill_preset_combo()
         # 'activated' fires on every pick by the operator, the current entry
         # included - choosing a preset again re-applies it and clears "(modified)"
         combo.activated.connect(self._on_preset_chosen)
@@ -1694,8 +1800,21 @@ class EnginePanel(QWidget):
         """Select and apply a preset by name - what a pick in the combo does."""
         if self._presets is None or self._preset_combo is None:
             raise ValueError("the current action has no presets")
-        self._preset_combo.setCurrentIndex(self._presets.names.index(name))
+        self._presets.names.index(name)              # an unknown name: ValueError, as before A12
         self._apply_preset(name)
+        self._select_current_preset()
+
+    def choose_user_preset(self, name: str) -> None:
+        """Select and apply one of the operator's own presets by name (A12) -
+        what a pick in the combo does. One that no longer fits cannot be
+        chosen (ValueError)."""
+        user = self._user_file.get(name) if self._user_file is not None else None
+        if self._presets is None or self._preset_combo is None or user is None:
+            raise ValueError("no user preset {0!r} for the current action".format(name))
+        if not user.usable:
+            raise ValueError("the user preset {0!r} no longer fits the form".format(name))
+        self._apply_user_preset(user)
+        self._select_current_preset()
 
     def _apply_preset(self, name: str) -> None:
         """Set the form from a preset: its values through set_values (hidden
@@ -1703,24 +1822,303 @@ class EnginePanel(QWidget):
         params default), the virtual 'preset' field, the status and warning."""
         assert self._form is not None and self._presets is not None
         preset = self._presets.get(name)
+        self._user_preset, self._base_preset = None, name
         self._form.set_preset_name(name)
         self._form.set_values(dict(preset.values))
-        self._show_preset_status(name, False)
+        self._show_preset_status(False)
 
-    def _show_preset_status(self, name: str, modified: bool) -> None:
-        """The status text beside the combo and the preset's warning line."""
+    def _apply_user_preset(self, user: UserPreset) -> None:
+        """A12: set the form from a user preset - all its values, a newer
+        field the base preset's value or the params default - with the
+        virtual 'preset' field holding its base engine preset."""
+        assert self._form is not None and self._presets is not None
+        self._user_preset, self._base_preset = user, user.based_on
+        self._form.set_preset_name(user.based_on)
+        self._form.set_values(preset_values(user, self._form.spec, self._presets))
+        self._show_preset_status(False)
+
+    def _show_preset_status(self, modified: bool) -> None:
+        """The status text beside the combo, the base preset's warning line
+        and - while a user preset is chosen - its grey line (A12)."""
         assert self._presets is not None
         self._preset_modified = modified
+        base = self._chosen_engine_preset()
+        name = self._user_preset.name if self._user_preset is not None else base
         self._preset_status.setText("{0} (modified)".format(name) if modified else name)
-        warning = self._presets.get(name).warning
+        warning = self._presets.get(base).warning
         self._preset_warning.setText(warning)
         self._preset_warning.setVisible(bool(warning))
+        if self._user_note is not None:
+            line = ""
+            if self._user_preset is not None and self._preset_engine is not None:
+                line = user_preset_line(
+                    self._user_preset, base_label=self._presets.get(base).label,
+                    engine_name=self._preset_engine.name, engine_version=self._preset_engine.version)
+            self._user_note.setText(line)
+            self._user_note.setVisible(bool(line))
 
     def _on_preset_chosen(self, index: int) -> None:
         if self._preset_combo is None or index < 0:
             return
-        self._apply_preset(str(self._preset_combo.itemData(index)))
+        user_name = self._preset_combo.itemData(index, USER_PRESET_ROLE)
+        if user_name is not None:
+            user = self._user_file.get(str(user_name)) if self._user_file is not None else None
+            if user is None or not user.usable:
+                self._select_current_preset()          # never chosen: the row stays as it was
+                return
+            self._apply_user_preset(user)
+        else:
+            name = self._preset_combo.itemData(index)
+            if name is None:
+                return                                 # the separator
+            self._apply_preset(str(name))
         self._set_note(0)
+
+    # -- user presets (amendment A12, 2026-11-27) ------------------------------ #
+
+    def _chosen_engine_preset(self) -> str:
+        """The engine preset in effect (a chosen user preset's base)."""
+        assert self._presets is not None
+        return self._base_preset if self._base_preset is not None else self._presets.default
+
+    def current_user_preset(self) -> "str | None":
+        """The name of the chosen user preset (A12); None while an engine
+        preset is chosen, or for an action without presets."""
+        if self._presets is None or self._preset_combo is None or self._user_preset is None:
+            return None
+        return self._user_preset.name
+
+    @property
+    def user_presets(self) -> "UserPresetFile | None":
+        """The action's user presets file as read (None without a project or
+        for an action without presets)."""
+        return self._user_file
+
+    @property
+    def save_dialog(self) -> "SavePresetDialog | None":
+        return self._save_dialog
+
+    @property
+    def delete_dialog(self) -> "DeletePresetDialog | None":
+        return self._delete_dialog
+
+    def user_preset_note(self) -> str:
+        """The grey line under the Preset row ('' when it is hidden)."""
+        note = self._user_note
+        return note.text() if note is not None and not note.isHidden() else ""
+
+    def _read_user_presets(self, engine: Engine, action: Action, spec) -> "UserPresetFile | None":
+        """The action's user presets, checked against today's form: what the
+        rules refuse and what the form's widgets cannot hold exactly. A file
+        that cannot be read is said once in the log; None without a project."""
+        if self._workspace is None or self._presets is None:
+            return None
+        found = read_user_presets(user_presets_path(self._workspace, engine.id, action.id), spec, self._presets)
+        if self._form is not None:
+            found = found.replace(tuple(
+                preset.with_problems(self._form.unfit(dict(preset.values))) if preset.usable else preset
+                for preset in found))
+        for problem in (found.problem, self._unnamed_text(found)):
+            if problem and problem not in self._logged_user_problems:
+                self._logged_user_problems.add(problem)
+                self.log_message.emit("user presets: " + problem)
+        return found
+
+    @staticmethod
+    def _unnamed_text(found: UserPresetFile) -> str:
+        if not found.unnamed:
+            return ""
+        return "{0}: {1} entr{2} without a name, not listed (kept in the file)".format(
+            found.path, found.unnamed, "y" if found.unnamed == 1 else "ies")
+
+    def _fill_preset_combo(self) -> None:
+        """The list: the engine's presets as since A4, then - when the action
+        has user presets - a separator and the user presets by name, one that
+        no longer fits greyed with its reasons as tooltip. Then the current
+        entry and the two buttons follow."""
+        combo, presets = self._preset_combo, self._presets
+        assert combo is not None and presets is not None
+        combo.clear()
+        for preset in presets:
+            combo.addItem(preset.label, userData=preset.name)
+            combo.setItemData(combo.count() - 1, preset.name, Qt.ItemDataRole.ToolTipRole)
+        users = tuple(self._user_file) if self._user_file is not None else ()
+        if users:
+            combo.insertSeparator(combo.count())
+        model = combo.model()
+        for user in users:
+            combo.addItem(user.name)
+            index = combo.count() - 1
+            combo.setItemData(index, user.name, USER_PRESET_ROLE)
+            if user.usable:
+                tip = "Your preset, based on {0}".format(
+                    presets.get(user.based_on).label)
+            else:
+                tip = not_fitting_tip(user)
+                item = model.item(index) if hasattr(model, "item") else None
+                if item is not None:
+                    item.setEnabled(False)             # greyed: it cannot be chosen
+            combo.setItemData(index, tip, Qt.ItemDataRole.ToolTipRole)
+        self._select_current_preset()
+        self._refresh_user_buttons()
+
+    def _select_current_preset(self) -> None:
+        """Show the chosen preset - user or engine - as the combo's entry."""
+        combo = self._preset_combo
+        if combo is None or self._presets is None:
+            return
+        if self._user_preset is not None:
+            for index in range(combo.count()):
+                if combo.itemData(index, USER_PRESET_ROLE) == self._user_preset.name:
+                    combo.setCurrentIndex(index)
+                    return
+        combo.setCurrentIndex(self._presets.names.index(self._chosen_engine_preset()))
+
+    def _refresh_user_buttons(self) -> None:
+        save, delete = self._save_preset_button, self._delete_preset_button
+        if save is None or delete is None:
+            return
+        found = self._user_file
+        if found is None:
+            for button in (save, delete):
+                button.setEnabled(False)
+                button.setToolTip(NO_PROJECT_TIP)
+            return
+        save.setEnabled(True)
+        save.setToolTip("Keep every field of the form as one of your presets, in this project.")
+        # a file that cannot be read: enabled, so its refusal is said
+        delete.setEnabled(not found.readable or len(found) > 0)
+        delete.setToolTip("Delete one of your presets of this action.")
+
+    def _reload_user_presets(self) -> None:
+        """Read the file again (after a save or a delete) and show it; a
+        chosen user preset that is no longer there leaves its base engine
+        preset chosen, the form as it is, "(modified)"."""
+        engine, action = self._preset_engine, self.current_action()
+        if engine is None or action is None or self._form is None:
+            return
+        self._user_file = self._read_user_presets(engine, action, self._form.spec)
+        if self._user_preset is not None:
+            fresh = self._user_file.get(self._user_preset.name) if self._user_file is not None else None
+            changed = fresh != self._user_preset         # another studio replaced it meanwhile
+            if fresh is None or not fresh.usable or fresh.based_on != self._user_preset.based_on:
+                # gone, no longer fitting, or on another base now: its base
+                # stays in effect, as after a delete (review V13-2)
+                self._user_preset = None
+                self._show_preset_status(True)
+            else:
+                # the form holds the values it had: "(modified)" if they may
+                # no longer be the preset's
+                self._user_preset = fresh
+                self._show_preset_status(self._preset_modified or changed)
+        self._fill_preset_combo()
+
+    def save_as_preset(self) -> None:
+        """'Save as preset…': the form's values - every field, hidden ones
+        included - checked as Run checks them (an empty field is saved
+        empty), then the name dialog. Refused, said in the status line, when
+        the action's presets file cannot be read or a field cannot be read."""
+        if self._presets is None or self._form is None or self._user_file is None or self._flow_active():
+            return
+        if not self._user_file.readable:
+            self._status.setText("Not saved: {0}".format(self._user_file.problem))
+            return
+        try:
+            values = self._form.values()
+        except ParamsError as exc:
+            key = self._form.problem_key()
+            hidden = self._form.hidden_note(key) if key is not None else ""
+            self._status.setText("Not saved as a preset: " + str(exc) + (" - " + hidden if hidden else ""))
+            if key is not None and not hidden:
+                self._reveal(key)
+            return
+        found, presets = self._user_file, self._presets
+
+        def existing(text: str) -> "str | None":
+            match = found.find(text)
+            return match.name if match is not None else None
+
+        dialog = SavePresetDialog(
+            refusal=lambda text: name_problem(text, presets),
+            existing=existing,
+            base_label=presets.get(self._chosen_engine_preset()).label,
+            parent=self,
+        )
+        if self._user_preset is not None:
+            dialog.set_name(self._user_preset.name)     # saving it again asks "Replace it?"
+            dialog.line_edit.selectAll()
+        self._status.setText("")
+        key = self._shown_key
+        dialog.finished.connect(lambda code, d=dialog, v=values, k=key: self._on_save_dialog_finished(d, code, v, k))
+        self._save_dialog = dialog
+        dialog.open()
+
+    def _on_save_dialog_finished(self, dialog: SavePresetDialog, code: int, values: dict, key) -> None:
+        if dialog is self._save_dialog:
+            self._save_dialog = None
+        dialog.deleteLater()
+        try:
+            if (code != QDialog.DialogCode.Accepted or key != self._shown_key or self._presets is None
+                    or self._user_file is None or self._preset_engine is None):
+                return
+            entry = new_user_preset(dialog.name(), self._chosen_engine_preset(), self._preset_engine.version, values)
+            try:
+                save_user_preset(self._user_file.path, entry, replace=dialog.replacing())
+            except UserPresetsError as exc:
+                self._status.setText("Not saved: {0}".format(exc))
+                self._reload_user_presets()
+                return
+            self._reload_user_presets()
+            saved = self._user_file.get(entry["name"]) if self._user_file is not None else None
+            if saved is not None and saved.usable:
+                self._user_preset = saved              # the chosen one now, not modified
+                self._show_preset_status(False)
+                self._select_current_preset()
+            self._status.setText("Saved as your preset “{0}”.".format(entry["name"]))
+        finally:
+            self._end_flow()
+
+    def delete_preset(self) -> None:
+        """'Delete…': the list of the action's user presets, those that no
+        longer fit included; the dialog asks for confirmation."""
+        if self._presets is None or self._user_file is None or self._flow_active():
+            return
+        if not self._user_file.readable:
+            self._status.setText("Nothing deleted: {0}".format(self._user_file.problem))
+            return
+        if not len(self._user_file):
+            return
+        dialog = DeletePresetDialog(tuple(self._user_file), self)
+        self._status.setText("")
+        key = self._shown_key
+        dialog.finished.connect(lambda code, d=dialog, k=key: self._on_delete_dialog_finished(d, code, k))
+        self._delete_dialog = dialog
+        dialog.open()
+
+    def _on_delete_dialog_finished(self, dialog: DeletePresetDialog, code: int, key) -> None:
+        if dialog is self._delete_dialog:
+            self._delete_dialog = None
+        dialog.deleteLater()
+        try:
+            name = dialog.chosen()
+            if (code != QDialog.DialogCode.Accepted or name is None or key != self._shown_key
+                    or self._presets is None or self._user_file is None):
+                return
+            try:
+                delete_user_preset(self._user_file.path, name)
+            except UserPresetsError as exc:
+                self._status.setText("Nothing deleted: {0}".format(exc))
+                self._reload_user_presets()
+                return
+            if self._user_preset is not None and self._user_preset.name == name:
+                # the base engine preset is chosen again; the form keeps its
+                # values and reads "(modified)"
+                self._user_preset = None
+                self._show_preset_status(True)
+            self._reload_user_presets()
+            self._status.setText("Deleted your preset “{0}”.".format(name))
+        finally:
+            self._end_flow()
 
     def _on_marks_changed(self) -> None:
         """A13: the "Fill first" line follows every change of the form - an
@@ -1733,7 +2131,7 @@ class EnginePanel(QWidget):
         """Any field edited by the operator after a preset was applied."""
         if self._presets is None or self._preset_modified or self._preset_combo is None:
             return
-        self._show_preset_status(str(self._preset_combo.currentData()), True)
+        self._show_preset_status(True)
 
     # -- required fields (amendment A13) ---------------------------------------- #
 
@@ -1803,10 +2201,15 @@ class EnginePanel(QWidget):
 
     def current_preset(self) -> "tuple[str, bool] | None":
         """``(name, modified)`` of the preset row; ``None`` when the action has
-        no presets (or its presets file is broken)."""
+        no presets (or its presets file is broken). *name* is always an
+        ENGINE preset: while a user preset is chosen (A12) it is that
+        preset's base - what params.json, the pre-flight, the import, the
+        evidence command, the run folder and visible_when get - and
+        *modified* is against the user preset's values
+        (:meth:`current_user_preset` names it)."""
         if self._presets is None or self._preset_combo is None:
             return None
-        return str(self._preset_combo.currentData()), self._preset_modified
+        return self._chosen_engine_preset(), self._preset_modified
 
     def _checked_params(self) -> "dict[str, Any] | None":
         """The form's values for a run, or None when Run stops here: a params
@@ -1893,6 +2296,7 @@ class EnginePanel(QWidget):
             inputs=inputs,
             preset=preset[0] if preset else None,
             preset_modified=preset[1] if preset else False,
+            preset_user=self.current_user_preset(),
         )
         if action.preflight:
             # A11: the engine's own check first; the run starts from its outcome
