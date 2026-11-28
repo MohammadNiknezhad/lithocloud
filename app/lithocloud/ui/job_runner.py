@@ -23,12 +23,18 @@ One job at a time (16 GB RAM); further requests queue. Every run:
    R5, 2026-11-09): the run is recorded as
    CANCELLED, not FAILED, the file is echoed to the log, and - as for every
    non-zero exit - nothing registers and no ``_DONE.json`` is written. The
-   file is ignored after a zero exit.
+   file is ignored after a zero exit. A driven job (10.) has no window of its
+   own: the operator ended it with a quit answer in the Question tab, and the
+   log says so ("cancelled by your answer to the engine's question").
 9. Presets (amendment A4, 2026-11-09): when the request carries a preset
    name, ``params.json`` gains ``"preset": "<name>"`` (adapters ignore unknown
    keys), ``manifest.json`` gains ``preset`` and ``preset_modified``, and the
    run folder name ends in ``_<preset>``. An action without presets gets none
-   of it.
+   of it. A run from one of the operator's own presets (amendment A12,
+   2026-11-27) carries its BASE engine preset as ``preset`` everywhere - the
+   params.json an engine reads is exactly that of a run from the base - and
+   only ``manifest.json`` gains ``preset_user`` and ``preset_origin: "user"``
+   (``preset_modified`` is then against the user preset's values).
 10. Driven mode (amendment A6, 2026-11-26): an interactive action that
    declares ``prompts:`` runs over pipes instead of a console window (unless
    Settings asks for the console): ``QProcess`` with separate channels and
@@ -64,6 +70,7 @@ from typing import Any, Callable, Mapping
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from lithocloud.core import (
+    PRESET_ORIGIN_USER,
     Action,
     Artifact,
     Engine,
@@ -112,6 +119,12 @@ _PROMPT_POLL_MS = 50  # how often a driven job asks its reader for a question
 #: how many times in a row the same question (same entry, same line) is
 #: answered by itself; asked once more, it goes to the operator
 AUTO_REPEAT_LIMIT = 3
+#: the log line of a driven job the operator ended by a quit answer (the
+#: engine wrote adapter_cancelled.txt and exited non-zero); a console-window
+#: job keeps "cancelled in the engine's own window"
+DRIVEN_QUIT_LINE = (
+    "=== cancelled by your answer to the engine's question (exit code {0}) - nothing registered ==="
+)
 
 
 def answered_line(line: str, answer: str, by: str) -> str:
@@ -196,6 +209,10 @@ class JobRequest:
     #: without presets) and whether a field was edited after applying it.
     preset: str | None = None
     preset_modified: bool = False
+    #: amendment A12: the name of the operator's own preset the form was set
+    #: from (``preset`` is then its BASE engine preset, and preset_modified is
+    #: against the user preset's values); None for an engine preset
+    preset_user: str | None = None
 
     def input_ids(self) -> dict[str, Any]:
         """Input ids per key, as recorded in the run manifest.
@@ -731,6 +748,9 @@ class JobRunner(QObject):
         if request.preset is not None:
             extra["preset"] = request.preset
             extra["preset_modified"] = bool(request.preset_modified)
+            if request.preset_user:                 # A12: the shell's record only, never params.json
+                extra["preset_user"] = request.preset_user
+                extra["preset_origin"] = PRESET_ORIGIN_USER
         if prompts is not None:                     # A6: driven runs only
             extra["driven"] = True
             extra["prompts"] = action.prompts
@@ -791,6 +811,10 @@ class JobRunner(QObject):
 
         if job.cancelled:
             self.job_log.emit("=== cancelled (exit code {0}) ===".format(exit_code))
+        elif job.engine_cancelled and job.driven:
+            # A12 session's wording fix: a driven job has no window of its own
+            # - the operator ended it with a quit answer in the Question tab
+            self.job_log.emit(DRIVEN_QUIT_LINE.format(exit_code))
         elif job.engine_cancelled:
             self.job_log.emit(
                 "=== cancelled in the engine's own window (exit code {0}) - nothing "

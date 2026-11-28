@@ -9,6 +9,10 @@ Amendment A6 (2026-11-26): when a driven job fails, the engine's message -
 ``adapter_error.txt`` or the stderr it wrote - is shown unchanged, monospace,
 in a box under the log, named by its run, until the operator starts another
 run (a run waiting in the queue does not hide it).
+
+Amendment A12 (2026-11-27): the history row of a run from one of the
+operator's own presets says so in its tooltip - "preset: <name> (your
+preset, based on <base>)", from the run's manifest.
 """
 
 from __future__ import annotations
@@ -36,6 +40,16 @@ from .progress_display import ProgressDisplay
 _MAX_LOG_BLOCKS = 20_000  # keep memory bounded on chatty engines
 #: the history tooltip's line for the last progress state (A8)
 LAST_PROGRESS_PREFIX = "last progress: "
+#: the history tooltip's line of a run from one of the operator's own presets (A12)
+USER_PRESET_TIP = "preset: {name} (your preset, based on {base})"
+
+
+def user_preset_tip(record: RunRecord) -> str:
+    """A12: "preset: <name> (your preset, based on <base>)" for a run from a
+    user preset, as its manifest records it; '' for any other run."""
+    if not record.preset_user:
+        return ""
+    return USER_PRESET_TIP.format(name=record.preset_user, base=record.preset)
 
 
 class JobPanel(QWidget):
@@ -185,10 +199,12 @@ class JobPanel(QWidget):
         for record in reversed(list_runs(workspace)):  # newest first
             item = self._history_item(record)
             last = self._last_progress.get(record.name)
-            if last:
-                tip = LAST_PROGRESS_PREFIX + last
+            lines = [line for line in (user_preset_tip(record), LAST_PROGRESS_PREFIX + last if last else "")
+                     if line]
+            if lines:
                 if record.problem:
-                    tip = record.problem + "\n" + tip
+                    lines.insert(0, record.problem)
+                tip = "\n".join(lines)
                 for column in range(item.columnCount()):
                     item.setToolTip(column, tip)
             self._history.addTopLevelItem(item)
