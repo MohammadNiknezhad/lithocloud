@@ -18,7 +18,15 @@ One file per project, inside the workspace, never in QSettings::
      "actions": {"<engine>/<action>": {"preset": "<name>" | null,
                                         "preset_modified": false,
                                         "values": {"<field key>": <value>},
-                                        "inputs": {"<slot key>": <entry> | [<entry>, ...] | null}}}}
+                                        "inputs": {"<slot key>": <entry> | [<entry>, ...] | null},
+                                        "preset_user": "<name>"}}}
+
+``preset_user`` (amendment A12, 2026-11-27: user presets) is written only
+while one of the operator's own presets is chosen - ``preset`` is then its
+base engine preset; an action showing an engine preset is recorded as
+before. On restore the engine panel falls back to that base engine preset
+with the remembered values and "(modified)" when the user preset is gone or
+no longer fits, counted in its one-line note.
 
 An input ``entry`` is ``{"artifact": "<artifact id>"}`` or
 ``{"file": "<absolute path>"}``; a ``multiple`` slot holds the ordered list.
@@ -169,14 +177,20 @@ class ActionState:
     values: Mapping[str, Any] = field(default_factory=dict)
     #: slot key -> entry, or the ordered list of entries of a ``multiple`` slot
     inputs: Mapping[str, Any] = field(default_factory=dict)
+    #: amendment A12: the chosen user preset's name (``preset`` is then its
+    #: base engine preset); ``None`` when an engine preset is chosen
+    preset_user: "str | None" = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "preset": self.preset,
             "preset_modified": bool(self.preset_modified),
             "values": dict(self.values),
             "inputs": dict(self.inputs),
         }
+        if self.preset_user is not None:
+            out["preset_user"] = self.preset_user   # A12: only then - an engine preset's record is as before
+        return out
 
     @classmethod
     def from_dict(cls, data: Any) -> "ActionState":
@@ -186,11 +200,13 @@ class ActionState:
         preset = data.get("preset")
         values = data.get("values")
         inputs = data.get("inputs")
+        user = data.get("preset_user")
         return cls(
             preset=preset if isinstance(preset, str) and preset else None,
             preset_modified=data.get("preset_modified") is True,
             values=dict(values) if isinstance(values, Mapping) else {},
             inputs=dict(inputs) if isinstance(inputs, Mapping) else {},
+            preset_user=user if isinstance(user, str) and user.strip() else None,
         )
 
 

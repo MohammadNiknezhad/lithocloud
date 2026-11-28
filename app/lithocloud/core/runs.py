@@ -6,7 +6,9 @@ This generalises the convention geohazard-pipeline and ricp already use
 * one folder per engine run, **never** overwritten - a name that is already
   taken gets a ``_2``, ``_3``, ... suffix;
 * an action run under a preset (amendment A4, 2026-11-09) adds ``_<preset>``
-  before that suffix: ``..._geohazard_run_audited``;
+  before that suffix: ``..._geohazard_run_audited``; a run from one of the
+  operator's own presets (amendment A12, 2026-11-27) adds its BASE engine
+  preset's name - an engine side predicts the folder's name from it;
 * ``manifest.json`` records engine id and version, action, params, input
   artifact ids, timestamps and the exit code;
 * ``_DONE.json`` is written **only** when the run succeeded, so a folder
@@ -290,6 +292,10 @@ class RunRecord:
     done: bool = False
     cancelled: bool = False
     problem: str = ""
+    #: the run's engine preset (A4) and, for a run from one of the operator's
+    #: own presets, its name (A12); '' when the manifest records none
+    preset: str = ""
+    preset_user: str = ""
 
     @property
     def succeeded(self) -> bool:
@@ -337,8 +343,15 @@ def list_runs(workspace: PathLike) -> list[RunRecord]:
                 exit_code=data.get("exit_code"),
                 done=done,
                 cancelled=bool(data.get("cancelled", False)),
+                preset=_text(data.get("preset")),
+                preset_user=_text(data.get("preset_user")),
             )
         )
     return records
+
+
+def _text(value: Any) -> str:
+    """A manifest's text value; '' for anything else."""
+    return value if isinstance(value, str) else ""
 
 
