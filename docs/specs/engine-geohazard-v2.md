@@ -414,6 +414,8 @@ Manifest `preflight:` and `import_config:` command templates. Run → the engine
 
 ### 2.7 A12 — User presets (size M; GA1 §10.4)
 
+Replaced by `docs/specs/shell-user-presets.md` (session V13, done 2026-11-27; architecture §28).
+
 "Save as preset…" / "Delete" beside the Preset row; stored in
 `<workspace>/presets/<engine>/<action>.json` as full snapshots with `based_on`; listed after the
 engine's presets; a user preset that no longer validates is listed disabled with the reason and
@@ -443,7 +445,7 @@ UI.
 | **L1** | shell | A14 live results (`live_outputs:`; the running run's results listed and opened before they are registered; incomplete runs) - spec `shell-live-results-question-look.md` §1 | V4 |
 | **L2** | shell | A15 the look of the question panel (cards, the send bar, `"role": "stop"`, the state colours) - same spec §2 | V11 |
 | **L3** | plug | Live results and stop answers on geohazard (1.10.0): `live_outputs` on run and redo_stage, the adapter's live file (the method folders while 03 waits), `"role": "stop"` from EI through the overlay - same spec §3 | L1, L2, V12 |
-| **V13** | shell | A12 user presets | — |
+| **V13** | shell | A12 user presets (Save as preset… / Delete… in the Preset row, kept in `<workspace>/presets/<engine>/<action>.json`; every engine side gets the base engine preset) - spec `shell-user-presets.md`; done 2026-11-27 | — |
 
 Each session ends with the usual report, which Mohammad pastes into the design chat for review
 before the next one starts.

@@ -1515,3 +1515,142 @@ Code: `core/prompt_panel.py` (`role`, `ROLES`, `PromptAnswer.stops`,
 colours, `Card`, `TitleButton`, `Text`, `Tag`, `FieldArea`, `Rule`,
 `SendBar`), `ui/prompt_panel.py`, `ui/question_view.py`. The `_demo`
 engine's `confirm` question lists its "Quit" under "Stop the run".
+
+## 28. Amendment A12 (2026-11-27) — user presets
+
+**Problem found in use.** An engine ships a few presets (geohazard: Audited,
+Legacy reproduction, Working set). The operator's own settings for a site -
+the ones found after several runs - could only be kept by leaving the form
+as it is (A5, §18): they could not be named, kept two at a time, or come
+back to after trying something else.
+
+**Decision (Mohammad, 2026-11-27; spec `docs/specs/shell-user-presets.md`,
+which replaces the paragraph of `docs/specs/engine-geohazard-v2.md` §2.7).**
+In the Preset row of an action with engine presets (A4, §17), **Save as
+preset…** keeps the whole form under a name the operator chooses; the user
+presets are listed after the engine's; **Delete…** removes one. They are
+kept in the project, so they travel with it. User presets sit on top of A4
+and A5 and change neither: an engine never learns that they exist, the
+engine presets, their files and their rules are unchanged, and an action
+without a Preset row is unchanged.
+
+**File.** `<workspace>/presets/<engine>/<action>.json`, one per action -
+never QSettings: they are site records and belong to the project.
+
+```json
+{"schema": 1,
+ "presets": [{"name": "Francon bench 3", "based_on": "audited", "engine_version": "1.10.0",
+              "created": "2026-11-27T18:04:11Z", "values": {"kinematics_friction_deg": 34.0}}]}
+```
+
+**Rules.**
+
+* `values` is a full snapshot - every field of the form, hidden ones
+  included, as the form held them - so a later change of an engine default
+  never changes a saved preset. `based_on` is the engine preset in effect
+  when it was saved (the chosen engine preset, or the base of the chosen
+  user preset). `name` is one line, 1 to 40 characters after trimming, free
+  text; unique among the action's user presets without regard to case;
+  never an engine preset's name or label. The file is written whole and
+  replaced in one step; a save or a delete rewrites only the preset it
+  concerns over the file as it is on disk (two studios on one project keep
+  each other's presets, as A5), and an entry the studio cannot read is kept
+  as it is.
+* The list: the engine's presets as before, a separator, then the user
+  presets by name. An engine preset stays the default; a user preset is
+  never applied by itself. Choosing one applies all its values; the virtual
+  field `preset` holds its `based_on`, so that engine preset's rows stay
+  visible. Under the row: the base preset's `warning`, if any, and one grey
+  line, "Your preset — based on <base label>, saved <local date> with
+  <engine name> <version>." - "; the engine is now <version>." when the
+  engine's version differs, and "<n> newer setting(s) take the base
+  preset's values." for fields the engine added since, which take the base
+  preset's value, else the params default. "(modified)" and **Reset to
+  preset** work as for an engine preset.
+* **Save as preset…** first checks the form as Run does: a field whose text
+  cannot be read refuses the save and is named; an empty field, required or
+  not, is saved empty. The name dialog says each refusal of the rules; an
+  existing user preset's name asks "Replace it?" in the dialog, and Save
+  becomes Replace. After saving, the new preset is the chosen one, not
+  modified. **Delete…** lists the action's user presets, those that no
+  longer fit included, asks for confirmation and removes one; when it was
+  the chosen one, the row goes back to its base engine preset, the form
+  keeps its values and reads "(modified)". Delete is disabled when there is
+  none.
+* A user preset that no longer fits - a key the form no longer has, a value
+  its field now refuses, a `based_on` the engine no longer ships - is listed
+  greyed and cannot be chosen; its tooltip gives the reasons, each naming
+  the key. It never disables Run, never affects another preset, and can be
+  deleted. A file that cannot be read (corrupt, or another schema - a newer
+  one included) is ignored with one log line naming it, never fatal, and
+  left untouched: Save as preset… and Delete… are then refused with a
+  message naming the file.
+* The form remembers (A5): `form_state.json` gains `"preset_user":
+  "<name>"` for the action while a user preset is chosen (`preset` is then
+  its base); an action showing an engine preset is recorded as before. On
+  restore, a user preset that is gone or no longer fits falls back to its
+  base engine preset with the remembered values and "(modified)", counted
+  in the panel's one-line note.
+
+**Record.** Every engine side receives exactly what it receives for the base
+engine preset: `params.json`'s `preset`, the pre-flight's and the import's
+params (§23), the evidence command (§25: it reads the run's params.json),
+the run folder's suffix `_<base>` (an engine side predicts the folder's name
+from it - geohazard's path-length check does) and `visible_when`. Only the
+run `manifest.json` names the user preset: beside `preset` (the base) and
+`preset_modified` (against the user preset's values) it gains `preset_user`
+and `preset_origin: "user"`. A run from an engine preset records exactly
+what it did before - no new key. The run's tooltip in the History tab adds
+"preset: <name> (your preset, based on <base>)".
+
+**In the same session** (spec §5): a driven job (§24) the operator ended by
+a quit answer in the Question tab no longer logs "cancelled in the engine's
+own window" - it has no window of its own - but "=== cancelled by your
+answer to the engine's question (exit code N) - nothing registered ===". A
+job in its own console window keeps its line.
+
+Decided in session V13 where the spec conflicts or is silent:
+
+* the spec's `"preset_user"` in `params.json` ("adapters ignore unknown
+  keys") is dropped - Mohammad, 2026-11-27: the geohazard plug copies
+  params.json into `form_values.json`, and its "Same as the continued run"
+  refuses every key it does not know, so a later redo of a run made from a
+  user preset would have been refused. params.json stays byte for byte that
+  of a run from the base engine preset;
+* an engine preset's name or label is compared without regard to case, as
+  the user presets' names are; refusals are said in the dialog's line, Save
+  disabled meanwhile (Enter does nothing);
+* the grey line's date is the local `YYYY-MM-DD` (unreadable: "(date
+  unknown)"), and the version clause is joined with "; ";
+* a value its field accepts but the form's box cannot hold exactly also
+  makes a preset no longer fit (A11's rule: nothing is clamped or rounded
+  silently);
+* a name a hand-edited file holds twice: the later entry no longer fits;
+  Replace puts the new preset in place of the first and drops the other;
+  Delete removes the entries of exactly that name. An entry without a name
+  is not listed, kept in the file and said once in the log;
+* a name another studio saved meanwhile is not replaced without asking:
+  nothing is saved and the status line says so;
+* the chosen user preset replaced by another studio (review round): a
+  rebuild or a restore keeps it only while its `based_on` is still the
+  remembered base - otherwise the base stays in effect with the form's
+  values, "(modified)", counted in the note, so the engine preset never
+  changes by itself; when the panel reads the file again after a save or a
+  delete, the same holds, and a replaced preset on the same base stays
+  chosen, "(modified)";
+* a user preset's name is plain text wherever it is shown (never markup);
+* saving while a user preset is chosen offers its name in the dialog (which
+  then asks "Replace it?"); without a project both buttons are disabled
+  ("Open a project: your presets are kept in it."); Delete stays enabled for
+  a file that cannot be read, so that its refusal is said; the refusals and
+  outcomes of Save and Delete are said in the panel's status line;
+* a dialog of a user preset holds back a rebuild of the form, as an engine
+  command does (§23);
+* the History tooltip names the base by its name: the manifest records no
+  label.
+
+Code: `core/user_presets.py` (new), `core/form_state.py` (`preset_user`),
+`core/runs.py` (`RunRecord.preset`, `RunRecord.preset_user`),
+`ui/preset_dialogs.py` (new), `ui/engine_panel.py` (the Preset row,
+`current_user_preset`), `ui/job_runner.py` (`JobRequest.preset_user`, the
+manifest keys, `DRIVEN_QUIT_LINE`), `ui/job_panel.py` (the tooltip).
