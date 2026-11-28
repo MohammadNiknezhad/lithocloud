@@ -9,6 +9,7 @@ Modules
 manifest   load + validate ``engine.yaml``; discover engines
 params     load + validate the per-action params JSON the UI turns into a form
 presets    load + validate an action's named presets against its params (A4)
+user_presets the operator's own presets of an action, kept in the project (A12)
 runs       create run folders, write ``manifest.json`` / ``_DONE.json``
 artifacts  write + read ``provenance.json``; scan a workspace for lineage
 project    create / load ``project.json``
@@ -155,6 +156,23 @@ from .runs import (
     run_dir_name,
     write_run_manifest,
 )
+from .user_presets import (
+    PRESET_ORIGIN_USER,
+    USER_PRESET_NAME_MAX,
+    USER_PRESETS_DIRNAME,
+    USER_PRESETS_SCHEMA,
+    UserPreset,
+    UserPresetFile,
+    UserPresetsError,
+    delete_user_preset,
+    name_problem,
+    new_user_preset,
+    preset_values,
+    read_user_presets,
+    save_user_preset,
+    user_preset_line,
+    user_presets_path,
+)
 
 __all__ = [
     # manifest
@@ -194,6 +212,22 @@ __all__ = [
     "PresetsError",
     "load_presets",
     "parse_presets",
+    # user presets (A12)
+    "PRESET_ORIGIN_USER",
+    "USER_PRESET_NAME_MAX",
+    "USER_PRESETS_DIRNAME",
+    "USER_PRESETS_SCHEMA",
+    "UserPreset",
+    "UserPresetFile",
+    "UserPresetsError",
+    "delete_user_preset",
+    "name_problem",
+    "new_user_preset",
+    "preset_values",
+    "read_user_presets",
+    "save_user_preset",
+    "user_preset_line",
+    "user_presets_path",
     # runs
     "DONE_NAME",
     "MANIFEST_NAME",
