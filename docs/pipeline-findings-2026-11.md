@@ -62,8 +62,15 @@ lithocloud repo. EI = the pipeline's `docs/engine_interface.json`.
 9. **`random_seed` and `stereonet.dpi`:** their EI descriptions leave out
    stages that read them.
 10. **Three refusals are not listed in EI `cli.refusals`.** (GA1 names them.)
-11. **No check that stage 04 was built on the stage 03 being used.** A
-    computed stage does not verify the lineage of what it reads.
+11. **A reused stage 04 is not checked against the stage 03 in use.**
+    A default-mode 04 does verify the 03 it reads when it is built, and
+    records it (`stats.facets_upstream`; `FACETS_UPSTREAM_RULE`,
+    `s3_edges.py`). Two gaps remain: a legacy-mode 04 checks and records
+    nothing; and later stages (05, 06) that reuse a 04 from an older run
+    never compare that record with the 03 they resolve — only the edge-free
+    stereonets tool does (`edge_free_stereonets.py`, 614–623). So after a
+    `--redo 03`, a continued run can pair the new 03 with an old 04 without
+    a refusal (GA1 §8.4, §8.6 item 5).
     *Today:* the plug checks the run card's hashes before a redo.
 12. **`ADOPTION_RULE` text disagrees with what Enter records** on an
     automatic model.
