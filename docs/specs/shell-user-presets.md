@@ -92,13 +92,16 @@ travel with it.
 
 ## 3. What a run records
 
-* `params.json`: `"preset"` is the **base engine preset's name**, as for a
-  run from that engine preset — adapters read it — plus `"preset_user":
-  "<name>"` (adapters ignore unknown keys).
+* `params.json` is **byte for byte** what a run from the base engine preset
+  writes: `"preset"` is the base engine preset's name and no key is added.
+  (Corrected 2026-11-27 during V13, Mohammad's decision: the first version
+  of this spec added `"preset_user"` there, wrongly assuming adapters ignore
+  unknown keys. Geohazard copies params.json into its record of the form
+  and "Same as the continued run" refuses a key it does not know.)
 * Run `manifest.json`: `preset` (the base name), `preset_modified` (against
   the user preset's values), plus `preset_user` and `preset_origin:
-  "user"`. A run from an engine preset records exactly what it does today —
-  no new key.
+  "user"` — the only place that names the user preset. A run from an engine
+  preset records exactly what it does today — no new key.
 * The run folder's name ends in `_<base engine preset>`, as today. (GA1
   §10.4 proposed the user's name as the suffix and the `[a-z0-9_]+` rule for
   it. Both are dropped: an engine side predicts the folder's name from the
